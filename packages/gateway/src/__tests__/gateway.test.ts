@@ -64,7 +64,13 @@ let workspace: string;
 let handle: GatewayHandle;
 let clients: TestClient[] = [];
 
-async function start(extra: { provider?: LlmProvider; model?: string } = {}): Promise<void> {
+type StartExtra = {
+  provider?: LlmProvider;
+  model?: string;
+  approvalTimeoutMs?: number;
+};
+
+async function start(extra: StartExtra = {}): Promise<void> {
   handle = await createGateway({
     workspaceRoot: workspace,
     token: TOKEN,
@@ -74,7 +80,7 @@ async function start(extra: { provider?: LlmProvider; model?: string } = {}): Pr
   });
 }
 
-async function restart(extra: { provider?: LlmProvider; model?: string } = {}): Promise<void> {
+async function restart(extra: StartExtra = {}): Promise<void> {
   await handle.close();
   await start(extra);
 }
@@ -95,6 +101,26 @@ async function connect(token = TOKEN): Promise<TestClient> {
   const c = await TestClient.connect(handle.port, token);
   clients.push(c);
   return c;
+}
+
+async function waitForEvent(
+  c: TestClient,
+  event: string,
+  predicate?: (params: Record<string, unknown>) => boolean,
+  timeoutMs = 1000
+): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = c.events.find(
+      (e) =>
+        e.method === "event" &&
+        e.params?.event === event &&
+        (!predicate || predicate(e.params ?? {}))
+    );
+    if (found) return found.params ?? {};
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`Timed out waiting for event ${event}`);
 }
 
 describe("gateway authentication", () => {
@@ -279,19 +305,43 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     expect(hits[0].sessionId).toBe("web-1");
   });
 
-  it("ingests, lists, verifies against and removes validated sources", async () => {
+  it("enforces policy on validated sources and records gateway provenance", async () => {
     const c = await connect();
+
+    const blockedIngest = await c.rpc("sources.ingest", {
+      title: "Privilege Policy",
+      text: "Least privilege is mandatory for privileged accounts.",
+    });
+    expect(blockedIngest.error?.code).toBe(-32000);
+    expect(blockedIngest.error?.message).toContain("filesystem.writeWorkspace");
+
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const startedAt = Date.now();
     const ingest = await c.rpc("sources.ingest", {
       title: "Privilege Policy",
       text: "Least privilege is mandatory for privileged accounts.",
       approvedBy: "ciso",
+      approvedAt: "1999-01-01T00:00:00.000Z",
     });
     const result = ingest.result as {
-      source: { id: string; sha256: string };
+      source: {
+        id: string;
+        sha256: string;
+        approvedBy: string;
+        approvedAt: string;
+      };
       chunkCount: number;
     };
     expect(result.source.id).toBe("SRC-101");
     expect(result.source.sha256).toHaveLength(64);
+    expect(result.source.approvedBy).toBe("operator");
+    expect(result.source.approvedAt).not.toBe("1999-01-01T00:00:00.000Z");
+    expect(Date.parse(result.source.approvedAt)).toBeGreaterThanOrEqual(startedAt - 1000);
     expect(result.chunkCount).toBeGreaterThan(0);
 
     const list = await c.rpc("sources.list");
@@ -302,6 +352,22 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     });
     expect((verify.result as { passed: boolean }).passed).toBe(true);
 
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: false,
+    });
+    const blockedRemove = await c.rpc("sources.remove", { id: "SRC-101" });
+    expect(blockedRemove.error?.code).toBe(-32000);
+    expect(blockedRemove.error?.message).toContain("filesystem.writeWorkspace");
+    expect(
+      ((await c.rpc("sources.list")).result as { sources: unknown[] }).sources
+    ).toHaveLength(1);
+
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
     const removed = await c.rpc("sources.remove", { id: "SRC-101" });
     expect((removed.result as { removed: boolean }).removed).toBe(true);
     expect((removed.result as { sources: unknown[] }).sources).toEqual([]);
@@ -360,5 +426,491 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
 
     const deleted = await c.rpc("cron.delete", { id: createdResult.job.id });
     expect((deleted.result as { deleted: boolean }).deleted).toBe(true);
+  });
+
+  it("resolves ask-mode approvals for every scheduler write operation", async () => {
+    await restart({ provider: mockProvider("Scheduled output."), model: "mock-model" });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+    });
+
+    const seenApprovalIds = new Set<string>();
+    async function nextApproval(
+      toolName: string,
+      predicate?: (approval: Record<string, unknown>) => boolean
+    ): Promise<Record<string, unknown>> {
+      const params = await waitForEvent(
+        c,
+        "approval.requested",
+        (p) => {
+          const approval = p.approval as Record<string, unknown> | undefined;
+          return (
+            typeof approval?.id === "string" &&
+            !seenApprovalIds.has(approval.id as string) &&
+            approval.toolName === toolName &&
+            (!predicate || predicate(approval))
+          );
+        },
+        2000
+      );
+      const approval = params.approval as Record<string, unknown>;
+      seenApprovalIds.add(approval.id as string);
+      return approval;
+    }
+
+    const createPromise = c.rpc("cron.create", {
+      name: "ask-job",
+      cronExpr: "0 2 * * *",
+      prompt: "run",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const createApproval = await nextApproval("cron.create");
+    expect(createApproval.args).toEqual({
+      name: "ask-job",
+      cronExpr: "0 2 * * *",
+      timezone: "UTC",
+      prompt: "run",
+      regulatoryMode: false,
+      targetChannel: "web",
+      targetRecipient: null,
+    });
+    expect(createApproval.agentId).toBe("operator");
+    expect(createApproval.sessionId).toBe("gateway");
+    expect(createApproval.backend).toBe("local");
+    expect(createApproval.source).toBe("scheduler");
+    expect(createApproval.riskLevel).toBe("medium");
+    expect(String(createApproval.summary)).toContain("scheduler.cronWrite");
+
+    const pending = await c.rpc("approval.list");
+    expect(
+      (pending.result as { approvals: Array<{ id: string }> }).approvals.map(
+        (a) => a.id
+      )
+    ).toContain(createApproval.id);
+
+    const answered = await c.rpc("approval.respond", {
+      id: createApproval.id,
+      approved: true,
+    });
+    expect((answered.result as { resolved: boolean }).resolved).toBe(true);
+    expect(
+      (answered.result as { approval: { status: string } }).approval.status
+    ).toBe("approved");
+
+    const created = await createPromise;
+    const createdResult = created.result as {
+      created: boolean;
+      job: { id: string };
+    };
+    expect(createdResult.created).toBe(true);
+    const jobId = createdResult.job.id;
+
+    const disablePromise = c.rpc("cron.setEnabled", { id: jobId, enabled: false });
+    const disableApproval = await nextApproval("cron.setEnabled");
+    expect(disableApproval.args).toEqual({
+      id: jobId,
+      name: "ask-job",
+      enabled: false,
+    });
+    await c.rpc("approval.respond", { id: disableApproval.id, approved: true });
+    const disabled = await disablePromise;
+    expect((disabled.result as { updated: boolean }).updated).toBe(true);
+    expect(
+      (disabled.result as { jobs: Array<{ enabled: boolean }> }).jobs[0].enabled
+    ).toBe(false);
+
+    const enablePromise = c.rpc("cron.setEnabled", { id: jobId, enabled: true });
+    const enableApproval = await nextApproval("cron.setEnabled");
+    await c.rpc("approval.respond", { id: enableApproval.id, approved: true });
+    const enabled = await enablePromise;
+    expect((enabled.result as { updated: boolean }).updated).toBe(true);
+    expect(
+      (enabled.result as { jobs: Array<{ enabled: boolean }> }).jobs[0].enabled
+    ).toBe(true);
+
+    const triggerPromise = c.rpc("cron.trigger", { id: jobId });
+    const triggerApproval = await nextApproval("cron.trigger");
+    await c.rpc("approval.respond", { id: triggerApproval.id, approved: true });
+    const trigger = await triggerPromise;
+    const triggerResult = trigger.result as {
+      executed: boolean;
+      delivered: boolean;
+      output: string;
+    };
+    expect(triggerResult.executed).toBe(true);
+    expect(triggerResult.delivered).toBe(true);
+    expect(triggerResult.output).toBe("Scheduled output.");
+
+    const denyPromise = c.rpc("cron.delete", { id: jobId });
+    const denyApproval = await nextApproval("cron.delete");
+    await c.rpc("approval.respond", { id: denyApproval.id, approved: false });
+    const denied = await denyPromise;
+    expect((denied.result as { deleted: boolean }).deleted).toBe(false);
+    expect((denied.result as { blockedReason: string }).blockedReason).toContain(
+      "denied"
+    );
+    expect((denied.result as { jobs: unknown[] }).jobs).toHaveLength(1);
+
+    const deletePromise = c.rpc("cron.delete", { id: jobId });
+    const deleteApproval = await nextApproval("cron.delete");
+    await c.rpc("approval.respond", { id: deleteApproval.id, approved: true });
+    const deleted = await deletePromise;
+    expect((deleted.result as { deleted: boolean }).deleted).toBe(true);
+    expect((deleted.result as { jobs: unknown[] }).jobs).toEqual([]);
+
+    const unknown = await c.rpc("approval.respond", {
+      id: "apr_does_not_exist",
+      approved: true,
+    });
+    expect(unknown.error?.code).toBe(-32602);
+  });
+
+  it("fails closed when an approval times out", async () => {
+    await restart({
+      provider: mockProvider("Scheduled output."),
+      model: "mock-model",
+      approvalTimeoutMs: 40,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+    });
+
+    const createPromise = c.rpc("cron.create", {
+      name: "timeout-job",
+      cronExpr: "0 2 * * *",
+      prompt: "run",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const requested = await waitForEvent(c, "approval.requested");
+    const approval = requested.approval as { id: string };
+    const created = await createPromise;
+    const result = created.result as { created: boolean; blockedReason?: string };
+    expect(result.created).toBe(false);
+    expect(result.blockedReason).toBeTruthy();
+
+    await new Promise((r) => setTimeout(r, 30));
+    const resolved = await waitForEvent(
+      c,
+      "approval.resolved",
+      (p) => p.approvalId === approval.id,
+      1000
+    );
+    expect(resolved.status).toBe("expired");
+    expect(resolved.approved).toBe(false);
+
+    const pending = await c.rpc("approval.list");
+    expect((pending.result as { approvals: unknown[] }).approvals).toEqual([]);
+  });
+
+  it("blocks cron delete, trigger, and enable/disable when cronWrite is OFF", async () => {
+    await restart({ provider: mockProvider("Scheduled output."), model: "mock-model" });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "allow",
+    });
+    const created = await c.rpc("cron.create", {
+      name: "gated-ops",
+      cronExpr: "0 2 * * *",
+      prompt: "run",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const jobId = (created.result as { job: { id: string } }).job.id;
+
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: false,
+    });
+
+    const disable = await c.rpc("cron.setEnabled", { id: jobId, enabled: false });
+    expect((disable.result as { updated: boolean }).updated).toBe(false);
+    expect(
+      (disable.result as { blockedReason: string }).blockedReason
+    ).toContain("scheduler.cronWrite");
+
+    const trigger = await c.rpc("cron.trigger", { id: jobId });
+    expect((trigger.result as { executed: boolean }).executed).toBe(false);
+    expect(
+      (trigger.result as { blockedReason: string }).blockedReason
+    ).toContain("scheduler.cronWrite");
+
+    const removed = await c.rpc("cron.delete", { id: jobId });
+    expect((removed.result as { deleted: boolean }).deleted).toBe(false);
+    expect(
+      (removed.result as { blockedReason: string }).blockedReason
+    ).toContain("scheduler.cronWrite");
+    expect((removed.result as { jobs: unknown[] }).jobs).toHaveLength(1);
+  });
+
+  it("registers core tools and resolves ask-mode agent.prompt approvals", async () => {
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "alpha\nbeta\n");
+    const seenToolNames: string[][] = [];
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        seenToolNames.push((req.tools ?? []).map((t) => t.name));
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "tc-1", name: "fs_read", arguments: { path: "notes.txt" } },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "read complete", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 2000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "ask",
+    });
+
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-tools",
+      prompt: "read notes",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "fs_read",
+      2000
+    );
+    const approval = requested.approval as {
+      id: string;
+      toolName: string;
+      args: Record<string, unknown>;
+      agentId: string;
+      sessionId: string;
+      backend: string;
+      source: string;
+      riskLevel: string;
+      summary: string;
+    };
+    expect(approval.toolName).toBe("fs_read");
+    expect(approval.args).toEqual({ path: "notes.txt" });
+    expect(approval.agentId).toBe("primary");
+    expect(approval.sessionId).toBe("web-tools");
+    expect(approval.backend).toBe("local");
+    expect(approval.source).toBe("agent.prompt");
+    expect(approval.riskLevel).toBe("medium");
+    expect(approval.summary).toContain("filesystem.readWorkspace");
+
+    const answered = await c.rpc("approval.respond", {
+      id: approval.id,
+      approved: true,
+    });
+    expect((answered.result as { approval: { status: string } }).approval.status).toBe(
+      "approved"
+    );
+
+    const result = await promptPromise;
+    expect((result.result as { output: string }).output).toBe("read complete");
+    expect((result.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
+    expect(seenToolNames[0]).toEqual([
+      "fs_read",
+      "fs_write",
+      "shell_exec",
+      "web_fetch",
+    ]);
+    expect(toolMessages[0]).toContain("alpha");
+    expect(toolMessages[0]).toContain("beta");
+
+    const audit = await c.rpc("audit.tail", { limit: 20 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((e) => e.code === "APPROVAL_GRANTED")).toBe(true);
+  });
+
+  it("blocks registered agent.prompt tools through policy when capability is OFF", async () => {
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "alpha\nbeta\n");
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "tc-1", name: "fs_read", arguments: { path: "notes.txt" } },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "blocked complete", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-off",
+      prompt: "read notes",
+    });
+    const body = result.result as {
+      output: string;
+      blockedTools: Array<{ toolName: string; code: string; reason: string }>;
+    };
+    expect(body.output).toBe("blocked complete");
+    expect(body.blockedTools).toHaveLength(1);
+    expect(body.blockedTools[0].toolName).toBe("fs_read");
+    expect(body.blockedTools[0].code).toBe("CAPABILITY_DISABLED");
+    expect(body.blockedTools[0].reason).toContain("filesystem.readWorkspace");
+    expect(toolMessages[0]).toContain("CAPABILITY_DISABLED");
+    expect(toolMessages[0]).not.toContain("alpha");
+    expect(
+      c.events.some(
+        (e) => e.method === "event" && e.params?.event === "approval.requested"
+      )
+    ).toBe(false);
+  });
+
+  it("shows a diff preview for fs_write approvals and skips writes when denied", async () => {
+    fs.writeFileSync(path.join(workspace, "draft.txt"), "old\n");
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-write",
+                name: "fs_write",
+                arguments: { path: "draft.txt", content: "new\n" },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "write handled", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 2000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+    });
+
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-write",
+      prompt: "write draft",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "fs_write",
+      2000
+    );
+    const approval = requested.approval as {
+      id: string;
+      args: Record<string, unknown>;
+      diffPreview?: string;
+    };
+    expect(approval.args).toEqual({ path: "draft.txt", content: "new\n" });
+    expect(approval.diffPreview).toContain("--- a/draft.txt");
+    expect(approval.diffPreview).toContain("+++ b/draft.txt");
+    expect(approval.diffPreview).toContain("-old");
+    expect(approval.diffPreview).toContain("+new");
+
+    await c.rpc("approval.respond", { id: approval.id, approved: false });
+    const result = await promptPromise;
+    const body = result.result as {
+      output: string;
+      blockedTools: Array<{ toolName: string; code: string }>;
+    };
+    expect(body.output).toBe("write handled");
+    expect(body.blockedTools[0]).toMatchObject({
+      toolName: "fs_write",
+      code: "APPROVAL_REQUIRED",
+    });
+    expect(toolMessages[0]).toContain("pendingApproval");
+    expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe("old\n");
+
+    const audit = await c.rpc("audit.tail", { limit: 20 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((e) => e.code === "APPROVAL_DENIED")).toBe(true);
+  });
+
+  it("fails closed when an agent.prompt tool approval times out", async () => {
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "alpha\nbeta\n");
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "tc-1", name: "fs_read", arguments: { path: "notes.txt" } },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "timeout complete", toolCalls: [] };
+      },
+    };
+    await restart({
+      provider,
+      model: "mock-model",
+      approvalTimeoutMs: 40,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "ask",
+    });
+
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-timeout",
+      prompt: "read notes",
+    });
+    const body = result.result as {
+      output: string;
+      blockedTools: Array<{ toolName: string; code: string }>;
+    };
+    expect(body.output).toBe("timeout complete");
+    expect(body.blockedTools[0]).toMatchObject({
+      toolName: "fs_read",
+      code: "APPROVAL_REQUIRED",
+    });
+    expect(toolMessages[0]).toContain("pendingApproval");
+    expect(toolMessages[0]).not.toContain("alpha");
+
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { sessionId?: string }).sessionId === "web-timeout"
+    );
+    const approval = requested.approval as { id: string };
+    const resolved = await waitForEvent(
+      c,
+      "approval.resolved",
+      (p) => p.approvalId === approval.id,
+      1000
+    );
+    expect(resolved.status).toBe("expired");
   });
 });

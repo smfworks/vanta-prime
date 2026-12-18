@@ -107,7 +107,7 @@ describe("CronScheduler", () => {
       enabled: true,
     });
 
-    expect(scheduler.deleteJob(ok.job!.id)).toBe(true);
+    expect((await scheduler.deleteJob(ok.job!.id)).deleted).toBe(true);
     expect(scheduler.listJobs()).toEqual([]);
     scheduler.close();
   });
@@ -247,6 +247,85 @@ describe("CronScheduler", () => {
     });
     expect(approval).toHaveBeenCalled();
     expect(res.created).toBe(true);
+    scheduler.close();
+  });
+
+  it("blocks delete, enable/disable, and trigger while scheduler.cronWrite is OFF", async () => {
+    const { scheduler, policy, executeJob } = makeScheduler({
+      capabilities: { "scheduler.cronWrite": { enabled: true, approval: "allow" } },
+    });
+    const created = await scheduler.createJob({
+      agentId: "primary",
+      sessionId: "s1",
+      name: "gated-ops",
+      cronExpr: "0 2 * * *",
+      prompt: "p",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    expect(created.created).toBe(true);
+    const id = created.job!.id;
+
+    policy.updateSettings(
+      applySettingsPatch(
+        policy.getSettings(),
+        { capabilities: { "scheduler.cronWrite": { enabled: false } } },
+        dir
+      )
+    );
+
+    const disabled = await scheduler.setEnabled(id, false);
+    expect(disabled.updated).toBe(false);
+    expect(disabled.blockedReason).toContain("scheduler.cronWrite");
+    expect(scheduler.getJob(id)?.enabled).toBe(true);
+
+    const triggered = await scheduler.triggerJob(id);
+    expect(triggered.executed).toBe(false);
+    expect(triggered.blockedReason).toContain("scheduler.cronWrite");
+    expect(executeJob).not.toHaveBeenCalled();
+
+    const deleted = await scheduler.deleteJob(id);
+    expect(deleted.deleted).toBe(false);
+    expect(deleted.blockedReason).toContain("scheduler.cronWrite");
+    expect(scheduler.listJobs()).toHaveLength(1);
+    scheduler.close();
+  });
+
+  it("routes delete, enable/disable, and trigger through the approval resolver in ask mode", async () => {
+    const seen: string[] = [];
+    const approval = vi.fn(async (req: { toolName: string }) => {
+      seen.push(req.toolName);
+      return true;
+    });
+    const { scheduler } = makeScheduler(
+      { capabilities: { "scheduler.cronWrite": { enabled: true } } },
+      approval
+    );
+    const created = await scheduler.createJob({
+      agentId: "primary",
+      sessionId: "s1",
+      name: "ask-ops",
+      cronExpr: "0 2 * * *",
+      prompt: "p",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    expect(created.created).toBe(true);
+    const id = created.job!.id;
+
+    expect((await scheduler.setEnabled(id, false)).updated).toBe(true);
+    expect((await scheduler.setEnabled(id, true)).updated).toBe(true);
+    const trigger = await scheduler.triggerJob(id);
+    expect(trigger.executed).toBe(true);
+    expect((await scheduler.deleteJob(id)).deleted).toBe(true);
+
+    expect(seen).toEqual([
+      "cron.create",
+      "cron.setEnabled",
+      "cron.setEnabled",
+      "cron.trigger",
+      "cron.delete",
+    ]);
     scheduler.close();
   });
 });

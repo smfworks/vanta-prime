@@ -1,0 +1,193 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { confineToWorkspace } from "@vanta-prime/policy";
+
+export type ApprovalRisk = "medium" | "high";
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+export type ApprovalBackend = "local" | "docker" | "ssh";
+
+export interface ApprovalRequestInput {
+  toolName: string;
+  args: Record<string, unknown>;
+  summary: string;
+  riskLevel: ApprovalRisk;
+  agentId?: string;
+  sessionId?: string;
+  backend?: ApprovalBackend;
+  source?: string;
+}
+
+export interface ApprovalRecord extends ApprovalRequestInput {
+  id: string;
+  status: ApprovalStatus;
+  createdAt: string;
+  expiresAt: string;
+  diffPreview?: string;
+}
+
+interface PendingApproval {
+  record: ApprovalRecord;
+  resolve: (approved: boolean) => void;
+  timer: NodeJS.Timeout;
+}
+
+export interface ApprovalBrokerOptions {
+  workspaceRoot: string;
+  timeoutMs?: number;
+  blockedPathPatterns?: () => readonly string[];
+  onRequest?: (record: ApprovalRecord) => void;
+  onResolved?: (record: ApprovalRecord) => void;
+}
+
+function makeUnifiedDiff(
+  relPath: string,
+  before: string,
+  after: string
+): string | undefined {
+  if (before === after) return undefined;
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) {
+    start++;
+  }
+  let endA = a.length - 1;
+  let endB = b.length - 1;
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--;
+    endB--;
+  }
+
+  const context = 3;
+  const fromA = Math.max(0, start - context);
+  const toA = Math.min(a.length, endA + context + 1);
+  const fromB = Math.max(0, start - context);
+  const toB = Math.min(b.length, endB + context + 1);
+
+  const lines: string[] = [
+    `--- a/${relPath}`,
+    `+++ b/${relPath}`,
+    `@@ -${fromA + 1},${Math.max(1, toA - fromA)} +${fromB + 1},${Math.max(1, toB - fromB)} @@`,
+  ];
+  for (let i = fromA; i < start; i++) lines.push(` ${a[i]}`);
+  for (let i = start; i <= endA; i++) lines.push(`-${a[i]}`);
+  for (let i = start; i <= endB; i++) lines.push(`+${b[i]}`);
+  const tailLen = Math.min(context, a.length - 1 - endA, b.length - 1 - endB);
+  for (let i = 1; i <= tailLen; i++) {
+    lines.push(` ${a[endA + i]}`);
+  }
+
+  let diff = lines.join("\n");
+  if (diff.length > 8000) {
+    diff = `${diff.slice(0, 8000)}\n… diff truncated`;
+  }
+  return diff;
+}
+
+function previewDiff(
+  workspaceRoot: string,
+  input: ApprovalRequestInput,
+  blockedPatterns: readonly string[]
+): string | undefined {
+  const target = input.args.path;
+  const next = input.args.content;
+  if (typeof target !== "string" || typeof next !== "string") return undefined;
+  if (!["fs_write", "skill_create", "skill_refine"].includes(input.toolName)) {
+    return undefined;
+  }
+
+  const confined = confineToWorkspace(workspaceRoot, target, blockedPatterns);
+  if (!confined.ok) {
+    return `Diff preview unavailable: ${confined.reason}`;
+  }
+  const rel = path
+    .relative(fs.realpathSync(workspaceRoot), confined.resolved)
+    .replaceAll(path.sep, "/");
+  let before = "";
+  try {
+    before = fs.readFileSync(confined.resolved, "utf8");
+  } catch {
+    // New file: every line is an addition.
+  }
+  const diff = makeUnifiedDiff(rel, before, next);
+  if (!diff) return "No textual changes.";
+  return diff;
+}
+
+/**
+ * Connects policy "ask" decisions to the authenticated operator. Every
+ * approval request is broadcast on the gateway event stream, recorded in the
+ * audit log, and settles on `approval.respond` or fail-closed timeout.
+ */
+export class ApprovalBroker {
+  private readonly pending = new Map<string, PendingApproval>();
+  private readonly timeoutMs: number;
+  private closed = false;
+
+  constructor(private readonly options: ApprovalBrokerOptions) {
+    this.timeoutMs = options.timeoutMs ?? 300_000;
+  }
+
+  get pendingCount(): number {
+    return this.pending.size;
+  }
+
+  list(): ApprovalRecord[] {
+    return [...this.pending.values()].map((p) => ({ ...p.record }));
+  }
+
+  request(input: ApprovalRequestInput): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false);
+
+    const now = Date.now();
+    const record: ApprovalRecord = {
+      ...input,
+      id: `apr_${crypto.randomBytes(8).toString("hex")}`,
+      status: "pending",
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + this.timeoutMs).toISOString(),
+    };
+    const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
+    record.diffPreview = previewDiff(
+      this.options.workspaceRoot,
+      record,
+      blockedPatterns
+    );
+
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.finish(record.id, false, "expired");
+      }, this.timeoutMs);
+      timer.unref?.();
+      this.pending.set(record.id, { record, resolve, timer });
+      this.options.onRequest?.({ ...record });
+    });
+  }
+
+  resolve(id: string, approved: boolean): ApprovalRecord | undefined {
+    return this.finish(id, approved, approved ? "approved" : "denied");
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const id of [...this.pending.keys()]) {
+      this.finish(id, false, "denied");
+    }
+  }
+
+  private finish(
+    id: string,
+    approved: boolean,
+    status: Exclude<ApprovalStatus, "pending">
+  ): ApprovalRecord | undefined {
+    const pending = this.pending.get(id);
+    if (!pending) return undefined;
+    clearTimeout(pending.timer);
+    this.pending.delete(id);
+    pending.record.status = status;
+    this.options.onResolved?.({ ...pending.record });
+    pending.resolve(approved);
+    return { ...pending.record };
+  }
+}

@@ -55,6 +55,9 @@ importers:
 
   packages/gateway:
     dependencies:
+      '@vanta-prime/backends':
+        specifier: workspace:*
+        version: link:../backends
       '@vanta-prime/memory':
         specifier: workspace:*
         version: link:../memory

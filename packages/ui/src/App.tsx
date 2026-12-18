@@ -88,6 +88,22 @@ interface TriggerResult {
   blockedReason?: string;
 }
 
+interface ApprovalRecord {
+  id: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  summary: string;
+  riskLevel: "medium" | "high";
+  agentId?: string;
+  sessionId?: string;
+  backend?: string;
+  source?: string;
+  status?: string;
+  createdAt?: string;
+  expiresAt?: string;
+  diffPreview?: string;
+}
+
 const RISK_STYLES: Record<string, string> = {
   low: "border-vp-verified/50 text-vp-verified",
   medium: "border-vp-warn/60 text-vp-warn",
@@ -112,6 +128,7 @@ export function App() {
   const [sources, setSources] = useState<SourceShape[]>([]);
   const [audit, setAudit] = useState<AuditShape[]>([]);
   const [jobs, setJobs] = useState<CronShape[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [stream, setStream] = useState<StreamItem[]>([
     { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
   ]);
@@ -122,7 +139,6 @@ export function App() {
   const [srcTitle, setSrcTitle] = useState("");
   const [srcVersion, setSrcVersion] = useState("1");
   const [srcUri, setSrcUri] = useState("");
-  const [srcApprovedBy, setSrcApprovedBy] = useState("operator");
   const [srcText, setSrcText] = useState("");
 
   const [cronName, setCronName] = useState("");
@@ -163,24 +179,39 @@ export function App() {
           `Scheduled delivery [${String(params.channel ?? "")}]: ${String(params.message ?? "")}`
         );
       }
+      if (event === "approval.requested" && params.approval) {
+        const next = params.approval as ApprovalRecord;
+        setApprovals((prev) => [
+          ...prev.filter((item) => item.id !== next.id),
+          next,
+        ]);
+        pushStream("info", `Approval requested: ${next.summary}`);
+      }
+      if (event === "approval.resolved" && typeof params.approvalId === "string") {
+        setApprovals((prev) =>
+          prev.filter((item) => item.id !== params.approvalId)
+        );
+      }
     });
 
     client
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron] = await Promise.all([
+        const [caps, st, src, aud, cron, pending] = await Promise.all([
           client.request<CapMeta[]>("policy.capabilities"),
           client.request<SettingsShape>("settings.get"),
           client.request<{ sources: SourceShape[] }>("sources.list"),
           client.request<{ events: AuditShape[] }>("audit.tail", { limit: 50 }),
           client.request<{ jobs: CronShape[] }>("cron.list"),
+          client.request<{ approvals: ApprovalRecord[] }>("approval.list"),
         ]);
         setMeta(caps);
         setSettings(st);
         setSources(src.sources);
         setAudit(aud.events);
         setJobs(cron.jobs);
+        setApprovals(pending.approvals);
       })
       .catch((err: unknown) => {
         setStatus("offline");
@@ -271,7 +302,6 @@ export function App() {
         text: srcText,
         uri: srcUri || undefined,
         version: srcVersion || undefined,
-        approvedBy: srcApprovedBy || "operator",
       });
       if (res) {
         setSources(res.sources);
@@ -341,12 +371,53 @@ export function App() {
 
   async function deleteCron(id: string): Promise<void> {
     try {
-      const res = await clientRef.current?.request<{ jobs: CronShape[] }>("cron.delete", {
-        id,
-      });
-      if (res) setJobs(res.jobs);
+      const res = await clientRef.current?.request<{
+        deleted: boolean;
+        blockedReason?: string;
+        jobs: CronShape[];
+      }>("cron.delete", { id });
+      if (res) {
+        setJobs(res.jobs);
+        if (!res.deleted && res.blockedReason) {
+          pushStream("block", `Cron delete blocked: ${res.blockedReason}`);
+        }
+      }
     } catch (err: unknown) {
       pushStream("error", err instanceof Error ? err.message : "Cron delete failed");
+    }
+  }
+
+  async function setCronEnabled(id: string, enabled: boolean): Promise<void> {
+    try {
+      const res = await clientRef.current?.request<{
+        updated: boolean;
+        blockedReason?: string;
+        jobs: CronShape[];
+      }>("cron.setEnabled", { id, enabled });
+      if (res) {
+        setJobs(res.jobs);
+        if (!res.updated && res.blockedReason) {
+          pushStream("block", `Cron update blocked: ${res.blockedReason}`);
+        }
+      }
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Cron update failed");
+    }
+  }
+
+  async function respondApproval(id: string, approved: boolean): Promise<void> {
+    try {
+      const res = await clientRef.current?.request<{
+        resolved: boolean;
+        approval: ApprovalRecord;
+      }>("approval.respond", { id, approved });
+      if (res) {
+        setApprovals((prev) => prev.filter((item) => item.id !== id));
+        pushStream("info", `Approval ${res.approval.status}: ${res.approval.toolName}`);
+      }
+      await refreshAudit();
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Approval failed");
     }
   }
 
@@ -578,6 +649,55 @@ export function App() {
             </form>
           </div>
 
+          {approvals.length > 0 && (
+            <div className="bg-vp-surface border border-vp-warn/60 rounded-xl p-5 space-y-3">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-vp-warn">
+                Approval Requests ({approvals.length})
+              </h2>
+              {approvals.map((apr) => (
+                <div
+                  key={apr.id}
+                  className="bg-vp-void border border-vp-border rounded-lg p-3 space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-vp-electric">{apr.toolName}</span>
+                    <span className="text-vp-muted">
+                      {apr.agentId} / {apr.sessionId} → {apr.backend}
+                    </span>
+                    <span className={apr.riskLevel === "high" ? "text-vp-block" : "text-vp-warn"}>
+                      {apr.riskLevel}
+                    </span>
+                  </div>
+                  <p className="text-vp-text">{apr.summary}</p>
+                  <pre className="bg-vp-surface border border-vp-border rounded p-2 overflow-x-auto text-[11px] text-vp-muted">
+{JSON.stringify(apr.args, null, 2)}
+                  </pre>
+                  {apr.diffPreview && (
+                    <pre className="bg-vp-void border border-vp-border rounded p-2 overflow-x-auto text-[11px] text-vp-text">
+{apr.diffPreview}
+                    </pre>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void respondApproval(apr.id, true)}
+                      className="text-[10px] text-vp-verified border border-vp-verified/50 rounded px-2 py-1 cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void respondApproval(apr.id, false)}
+                      className="text-[10px] text-vp-block border border-vp-block/50 rounded px-2 py-1 cursor-pointer"
+                    >
+                      Deny
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="bg-vp-surface border border-vp-border rounded-xl p-5 space-y-4">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-vp-electric">
               Validated Sources
@@ -611,7 +731,7 @@ export function App() {
             </div>
 
             <form onSubmit={(e) => void ingestSource(e)} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   value={srcTitle}
                   onChange={(e) => setSrcTitle(e.target.value)}
@@ -622,12 +742,6 @@ export function App() {
                   value={srcVersion}
                   onChange={(e) => setSrcVersion(e.target.value)}
                   placeholder="Version"
-                  className="bg-vp-void border border-vp-border rounded px-3 py-2 text-xs text-vp-text placeholder:text-vp-muted focus:outline-none focus:border-vp-electric"
-                />
-                <input
-                  value={srcApprovedBy}
-                  onChange={(e) => setSrcApprovedBy(e.target.value)}
-                  placeholder="Approved by"
                   className="bg-vp-void border border-vp-border rounded px-3 py-2 text-xs text-vp-text placeholder:text-vp-muted focus:outline-none focus:border-vp-electric"
                 />
               </div>
@@ -670,11 +784,21 @@ export function App() {
                     <span className="font-semibold">{job.name}</span>{" "}
                     <span className="font-mono text-vp-muted">{job.cronExpr}</span>{" "}
                     <span className="text-vp-muted">→ {job.targetChannel}</span>
+                    {!job.enabled && (
+                      <span className="ml-1 text-vp-warn font-mono">disabled</span>
+                    )}
                     {job.regulatoryMode && (
                       <span className="ml-1 text-vp-verified font-mono">regulatory</span>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void setCronEnabled(job.id, !job.enabled)}
+                      className="text-[10px] text-vp-muted border border-vp-border rounded px-2 py-0.5 cursor-pointer"
+                    >
+                      {job.enabled ? "disable" : "enable"}
+                    </button>
                     <button
                       type="button"
                       onClick={() => void triggerCron(job.id)}

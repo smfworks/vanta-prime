@@ -25,7 +25,10 @@ import {
   OpenAiCompatibleProvider,
   type LlmProvider,
 } from "@vanta-prime/runtime";
+import { LocalBackend } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
+import { ApprovalBroker } from "./approvals.js";
+import { registerCoreTools } from "./tools.js";
 
 export const GATEWAY_VERSION = "0.1.0";
 
@@ -39,6 +42,8 @@ export interface GatewayOptions {
   model?: string;
   llmBaseUrl?: string;
   llmApiKey?: string;
+  /** How long an unanswered approval request waits before failing closed. */
+  approvalTimeoutMs?: number;
 }
 
 export interface GatewayHandle {
@@ -146,6 +151,41 @@ export async function createGateway(
     registry,
   });
 
+  const localBackend = new LocalBackend();
+  await localBackend.init(workspaceRoot);
+  registerCoreTools(runtime, localBackend);
+
+  const approvals = new ApprovalBroker({
+    workspaceRoot,
+    timeoutMs: options.approvalTimeoutMs ?? 300_000,
+    blockedPathPatterns: () => policy.getSettings().blockedPathPatterns,
+    onRequest: (record) => {
+      broadcast("approval.requested", { approval: record });
+    },
+    onResolved: (record) => {
+      broadcast("approval.resolved", {
+        approvalId: record.id,
+        toolName: record.toolName,
+        status: record.status,
+        approved: record.status === "approved",
+      });
+      audit.append({
+        sessionId: record.sessionId ?? "gateway",
+        agentId: record.agentId ?? "operator",
+        toolName: record.toolName,
+        hookId: "approval",
+        outcome: record.status === "approved" ? "allow" : "block",
+        code:
+          record.status === "approved"
+            ? "APPROVAL_GRANTED"
+            : record.status === "expired"
+              ? "APPROVAL_TIMEOUT"
+              : "APPROVAL_DENIED",
+        reason: record.summary,
+      });
+    },
+  });
+
   const wss = new WebSocketServer({ host, port });
 
   await new Promise<void>((resolve, reject) => {
@@ -207,6 +247,14 @@ export async function createGateway(
         agentId: "scheduler",
         userPrompt: job.prompt,
         settings: jobSettings,
+        requestApproval: (req) =>
+          approvals.request({
+            ...req,
+            agentId: "scheduler",
+            sessionId: `cron_${job.id}`,
+            backend: "local",
+            source: "cron.execute",
+          }),
       });
       return result.output;
     },
@@ -224,7 +272,20 @@ export async function createGateway(
         );
       }
     },
-    { dbPath: path.join(workspaceRoot, "vanta.db") }
+    {
+      dbPath: path.join(workspaceRoot, "vanta.db"),
+      approval: (req) =>
+        approvals.request({
+          toolName: req.toolName,
+          args: req.args,
+          summary: req.summary,
+          riskLevel: req.riskLevel,
+          agentId: req.agentId ?? "scheduler",
+          sessionId: req.sessionId ?? "scheduler",
+          backend: req.backend ?? "local",
+          source: "scheduler",
+        }),
+    }
   );
   scheduler.startAll();
 
@@ -246,6 +307,57 @@ export async function createGateway(
       approvedBy: s.approvedBy,
       approvedAt: s.approvedAt,
     }));
+  }
+
+  async function authorizeOperatorAction(
+    toolName: string,
+    requiredCapability: CapabilityKey,
+    args: Record<string, unknown>
+  ): Promise<
+    | { allowed: true; args: Record<string, unknown> }
+    | { allowed: false; reason: string }
+  > {
+    const verdict = await policy.evaluate({
+      agentId: "operator",
+      sessionId: "gateway",
+      toolName,
+      requiredCapability,
+      args,
+      backend: "local",
+      regulatoryMode: settings.regulatory.enabled,
+    });
+    if (verdict.action === "block") {
+      return {
+        allowed: false,
+        reason: verdict.blockedBy?.reason ?? "Blocked by policy",
+      };
+    }
+    if (verdict.action === "require_approval") {
+      const approval = verdict.approval;
+      if (!approval) {
+        return { allowed: false, reason: "Operator approval required" };
+      }
+      const ok = await approvals.request({
+        toolName,
+        args: verdict.args,
+        summary: approval.summary,
+        riskLevel: approval.riskLevel,
+        agentId: "operator",
+        sessionId: "gateway",
+        backend: "local",
+        source: toolName,
+      });
+      if (!ok) return { allowed: false, reason: "Approval denied or timed out" };
+    }
+    return { allowed: true, args: verdict.args };
+  }
+
+  function schedulerGateContext() {
+    return {
+      agentId: "operator",
+      sessionId: "gateway",
+      regulatoryMode: settings.regulatory.enabled,
+    };
   }
 
   type Handler = (
@@ -418,6 +530,25 @@ export async function createGateway(
       sendResult(ws, id, audit.verifyChain());
     },
 
+    "approval.list"(ws, id) {
+      sendResult(ws, id, { approvals: approvals.list() });
+    },
+
+    "approval.respond"(ws, id, params) {
+      const approvalId = typeof params.id === "string" ? params.id : "";
+      const approved = params.approved;
+      if (!approvalId || typeof approved !== "boolean") {
+        sendError(ws, id, -32602, "id and boolean approved are required.");
+        return;
+      }
+      const record = approvals.resolve(approvalId, approved);
+      if (!record) {
+        sendError(ws, id, -32602, "Unknown or already resolved approval.");
+        return;
+      }
+      sendResult(ws, id, { resolved: true, approval: record });
+    },
+
     async "agent.prompt"(ws, id, params) {
       const prompt = typeof params.prompt === "string" ? params.prompt : "";
       if (!prompt.trim()) {
@@ -428,11 +559,21 @@ export async function createGateway(
         typeof params.sessionId === "string" && params.sessionId.length > 0
           ? params.sessionId
           : "web";
+      const agentId =
+        typeof params.agentId === "string" ? params.agentId : "primary";
       const result = await runtime.runTurn({
         sessionId,
-        agentId: typeof params.agentId === "string" ? params.agentId : "primary",
+        agentId,
         userPrompt: prompt,
         settings,
+        requestApproval: (req) =>
+          approvals.request({
+            ...req,
+            agentId,
+            sessionId,
+            backend: "local",
+            source: "agent.prompt",
+          }),
       });
       sendResult(ws, id, result);
     },
@@ -454,7 +595,7 @@ export async function createGateway(
       sendResult(ws, id, { sources: registry.listSources() });
     },
 
-    "sources.ingest"(ws, id, params) {
+    async "sources.ingest"(ws, id, params) {
       const title = typeof params.title === "string" ? params.title.trim() : "";
       const text = typeof params.text === "string" ? params.text : "";
       if (!title || !text.trim()) {
@@ -469,25 +610,40 @@ export async function createGateway(
         typeof params.uri === "string" && params.uri.trim().length > 0
           ? params.uri.trim()
           : `vanta://sources/${sourceId}`;
-      const approvedBy =
-        typeof params.approvedBy === "string" && params.approvedBy.trim().length > 0
-          ? params.approvedBy.trim()
-          : "operator";
+      const version =
+        typeof params.version === "string" ? params.version : undefined;
+      const effectiveDate =
+        typeof params.effectiveDate === "string"
+          ? params.effectiveDate
+          : undefined;
+      const gate = await authorizeOperatorAction(
+        "sources.ingest",
+        "filesystem.writeWorkspace",
+        {
+          id: sourceId,
+          title,
+          uri,
+          version,
+          effectiveDate,
+          text,
+        }
+      );
+      if (!gate.allowed) {
+        sendError(ws, id, -32000, gate.reason);
+        return;
+      }
       try {
         const result = registry.ingestText({
           id: sourceId,
           title,
           text,
           uri,
-          version:
-            typeof params.version === "string" ? params.version : undefined,
-          effectiveDate:
-            typeof params.effectiveDate === "string"
-              ? params.effectiveDate
-              : undefined,
-          approvedBy,
-          approvedAt:
-            typeof params.approvedAt === "string" ? params.approvedAt : undefined,
+          version,
+          effectiveDate,
+          // Provenance comes from the authenticated gateway session, never
+          // from caller-supplied request fields.
+          approvedBy: "operator",
+          approvedAt: new Date().toISOString(),
         });
         broadcast("sourcesChanged", { sources: registry.listSources() });
         sendResult(ws, id, {
@@ -505,10 +661,19 @@ export async function createGateway(
       }
     },
 
-    "sources.remove"(ws, id, params) {
+    async "sources.remove"(ws, id, params) {
       const sourceId = typeof params.id === "string" ? params.id : "";
       if (!sourceId) {
         sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      const gate = await authorizeOperatorAction(
+        "sources.remove",
+        "filesystem.writeWorkspace",
+        { id: sourceId }
+      );
+      if (!gate.allowed) {
+        sendError(ws, id, -32000, gate.reason);
         return;
       }
       const removed = registry.removeSource(sourceId);
@@ -546,6 +711,7 @@ export async function createGateway(
           typeof params.timezone === "string" ? params.timezone : undefined,
         prompt,
         regulatoryMode: params.regulatoryMode === true,
+        gateRegulatoryMode: settings.regulatory.enabled,
         targetChannel:
           typeof params.targetChannel === "string" ? params.targetChannel : "web",
         targetRecipient:
@@ -557,15 +723,42 @@ export async function createGateway(
       sendResult(ws, id, result);
     },
 
-    "cron.delete"(ws, id, params) {
+    async "cron.delete"(ws, id, params) {
       const jobId = typeof params.id === "string" ? params.id : "";
       if (!jobId) {
         sendError(ws, id, -32602, "id is required.");
         return;
       }
-      const deleted = scheduler.deleteJob(jobId);
-      if (deleted) broadcast("cronChanged", { jobs: scheduler.listJobs() });
-      sendResult(ws, id, { deleted, jobs: scheduler.listJobs() });
+      const result = await scheduler.deleteJob(
+        jobId,
+        schedulerGateContext()
+      );
+      if (result.deleted) broadcast("cronChanged", { jobs: scheduler.listJobs() });
+      sendResult(ws, id, {
+        deleted: result.deleted,
+        blockedReason: result.blockedReason,
+        jobs: scheduler.listJobs(),
+      });
+    },
+
+    async "cron.setEnabled"(ws, id, params) {
+      const jobId = typeof params.id === "string" ? params.id : "";
+      const enabled = params.enabled;
+      if (!jobId || typeof enabled !== "boolean") {
+        sendError(ws, id, -32602, "id and boolean enabled are required.");
+        return;
+      }
+      const result = await scheduler.setEnabled(
+        jobId,
+        enabled,
+        schedulerGateContext()
+      );
+      if (result.updated) broadcast("cronChanged", { jobs: scheduler.listJobs() });
+      sendResult(ws, id, {
+        updated: result.updated,
+        blockedReason: result.blockedReason,
+        jobs: scheduler.listJobs(),
+      });
     },
 
     async "cron.trigger"(ws, id, params) {
@@ -574,7 +767,10 @@ export async function createGateway(
         sendError(ws, id, -32602, "id is required.");
         return;
       }
-      const result = await scheduler.triggerJob(jobId);
+      const result = await scheduler.triggerJob(
+        jobId,
+        schedulerGateContext()
+      );
       sendResult(ws, id, result);
     },
   };
@@ -650,6 +846,7 @@ export async function createGateway(
       }
     }
     clients.clear();
+    approvals.close();
     scheduler.close();
     memory.close();
     registry.close();

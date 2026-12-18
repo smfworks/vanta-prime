@@ -30,6 +30,15 @@ export interface SchedulerApprovalRequest {
   args: Record<string, unknown>;
   summary: string;
   riskLevel: "medium" | "high";
+  agentId?: string;
+  sessionId?: string;
+  backend?: "local" | "docker" | "ssh";
+}
+
+export interface SchedulerGateContext {
+  agentId?: string;
+  sessionId?: string;
+  regulatoryMode?: boolean;
 }
 
 export type SchedulerApprovalResolver = (
@@ -82,9 +91,9 @@ function rowToJob(r: CronRow): CronJobRecord {
 
 /**
  * Persistent cron scheduler. Jobs live in SQLite (cron_jobs), execute inside
- * the Gateway daemon, and route output to a registered channel. Creation is
- * gated by scheduler.cronWrite; delivery to external channels is gated by
- * channels.externalSend.
+ * the Gateway daemon, and route output to a registered channel. Create, edit
+ * (enable/disable), delete, and manual trigger are gated by scheduler.cronWrite;
+ * delivery to external channels is gated by channels.externalSend.
  */
 export class CronScheduler {
   private readonly db: Database.Database;
@@ -170,6 +179,9 @@ export class CronScheduler {
         args: ctx.args,
         summary: verdict.approval.summary,
         riskLevel: verdict.approval.riskLevel,
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        backend: "local",
       });
       return ok
         ? { allowed: true }
@@ -186,6 +198,8 @@ export class CronScheduler {
     timezone?: string;
     prompt: string;
     regulatoryMode: boolean;
+    /** Policy Mode for the creation gate; defaults to the job's mode. */
+    gateRegulatoryMode?: boolean;
     targetChannel: string;
     targetRecipient?: string;
   }): Promise<{
@@ -196,14 +210,18 @@ export class CronScheduler {
     const gate = await this.gate({
       agentId: params.agentId,
       sessionId: params.sessionId,
-      toolName: "schedule_create",
+      toolName: "cron.create",
       requiredCapability: "scheduler.cronWrite",
       args: {
         name: params.name,
         cronExpr: params.cronExpr,
+        timezone: params.timezone ?? "UTC",
+        prompt: params.prompt,
+        regulatoryMode: params.regulatoryMode,
         targetChannel: params.targetChannel,
+        targetRecipient: params.targetRecipient ?? null,
       },
-      regulatoryMode: params.regulatoryMode,
+      regulatoryMode: params.gateRegulatoryMode ?? params.regulatoryMode,
     });
     if (!gate.allowed) {
       return {
@@ -257,16 +275,47 @@ export class CronScheduler {
     return { created: true, job };
   }
 
-  deleteJob(id: string): boolean {
+  async deleteJob(
+    id: string,
+    ctx?: SchedulerGateContext
+  ): Promise<{ deleted: boolean; blockedReason?: string }> {
+    const job = this.getJob(id);
+    if (!job) return { deleted: false, blockedReason: "Unknown job" };
+    const gate = await this.gate({
+      agentId: ctx?.agentId ?? "operator",
+      sessionId: ctx?.sessionId ?? "gateway",
+      toolName: "cron.delete",
+      requiredCapability: "scheduler.cronWrite",
+      args: { id: job.id, name: job.name, cronExpr: job.cronExpr },
+      regulatoryMode: ctx?.regulatoryMode ?? false,
+    });
+    if (!gate.allowed) {
+      return { deleted: false, blockedReason: gate.reason ?? "Blocked by policy" };
+    }
     this.timers.get(id)?.stop();
     this.timers.delete(id);
     const info = this.db.prepare("DELETE FROM cron_jobs WHERE id = ?").run(id);
-    return info.changes > 0;
+    return { deleted: info.changes > 0 };
   }
 
-  setEnabled(id: string, enabled: boolean): boolean {
+  async setEnabled(
+    id: string,
+    enabled: boolean,
+    ctx?: SchedulerGateContext
+  ): Promise<{ updated: boolean; blockedReason?: string }> {
     const job = this.getJob(id);
-    if (!job) return false;
+    if (!job) return { updated: false, blockedReason: "Unknown job" };
+    const gate = await this.gate({
+      agentId: ctx?.agentId ?? "operator",
+      sessionId: ctx?.sessionId ?? "gateway",
+      toolName: "cron.setEnabled",
+      requiredCapability: "scheduler.cronWrite",
+      args: { id: job.id, name: job.name, enabled },
+      regulatoryMode: ctx?.regulatoryMode ?? false,
+    });
+    if (!gate.allowed) {
+      return { updated: false, blockedReason: gate.reason ?? "Blocked by policy" };
+    }
     this.db
       .prepare("UPDATE cron_jobs SET enabled = ? WHERE id = ?")
       .run(enabled ? 1 : 0, id);
@@ -277,7 +326,7 @@ export class CronScheduler {
       timer?.stop();
       this.timers.delete(id);
     }
-    return true;
+    return { updated: true };
   }
 
   startAll(): void {
@@ -310,10 +359,31 @@ export class CronScheduler {
 
   /**
    * Executes a job immediately and routes its output through channel delivery.
+   * The manual trigger is itself a scheduler.cronWrite operation.
    */
-  async triggerJob(id: string): Promise<TriggerResult> {
+  async triggerJob(id: string, ctx?: SchedulerGateContext): Promise<TriggerResult> {
     const job = this.getJob(id);
     if (!job) return { executed: false, delivered: false, blockedReason: "Unknown job" };
+    const gate = await this.gate({
+      agentId: ctx?.agentId ?? "operator",
+      sessionId: ctx?.sessionId ?? "gateway",
+      toolName: "cron.trigger",
+      requiredCapability: "scheduler.cronWrite",
+      args: {
+        id: job.id,
+        name: job.name,
+        cronExpr: job.cronExpr,
+        targetChannel: job.targetChannel,
+      },
+      regulatoryMode: ctx?.regulatoryMode ?? false,
+    });
+    if (!gate.allowed) {
+      return {
+        executed: false,
+        delivered: false,
+        blockedReason: gate.reason ?? "Blocked by policy",
+      };
+    }
     return this.executeAndDeliver(id);
   }
 
