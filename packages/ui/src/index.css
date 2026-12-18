@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@theme {
+  --color-vp-void: #050507;
+  --color-vp-surface: #0c0f17;
+  --color-vp-elevated: #131826;
+  --color-vp-border: #1a2233;
+  --color-vp-electric: #00d2ff;
+  --color-vp-deep: #0070f3;
+  --color-vp-text: #f0f4f8;
+  --color-vp-muted: #8a99b3;
+  --color-vp-verified: #00e5a0;
+  --color-vp-warn: #ffb020;
+  --color-vp-block: #ff3366;
+}

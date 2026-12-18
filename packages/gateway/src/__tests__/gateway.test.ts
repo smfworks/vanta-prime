@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { LlmProvider } from "@vanta-prime/runtime";
 import { createGateway, type GatewayHandle } from "../server.js";
 
 const TOKEN = "test-gateway-token-0123456789";
@@ -63,13 +64,19 @@ let workspace: string;
 let handle: GatewayHandle;
 let clients: TestClient[] = [];
 
-async function start(): Promise<void> {
+async function start(extra: { provider?: LlmProvider; model?: string } = {}): Promise<void> {
   handle = await createGateway({
     workspaceRoot: workspace,
     token: TOKEN,
     host: "127.0.0.1",
     port: 0,
+    ...extra,
   });
+}
+
+async function restart(extra: { provider?: LlmProvider; model?: string } = {}): Promise<void> {
+  await handle.close();
+  await start(extra);
 }
 
 beforeEach(async () => {
@@ -248,5 +255,110 @@ describe("gateway RPC surface", () => {
     expect((res.result as { formattedOutput: string }).formattedOutput).toContain(
       "REGULATORY_HOLD"
     );
+  });
+});
+
+describe("gateway runtime, sources and scheduler RPCs", () => {
+  const mockProvider = (content: string): LlmProvider => ({
+    id: "mock",
+    complete: async () => ({ content, toolCalls: [] }),
+  });
+
+  it("answers agent.prompt through the runtime and indexes the transcript", async () => {
+    await restart({ provider: mockProvider("Hello from mock."), model: "mock-model" });
+    const c = await connect();
+    const res = await c.rpc("agent.prompt", {
+      sessionId: "web-1",
+      prompt: "say hello",
+    });
+    expect((res.result as { output: string }).output).toBe("Hello from mock.");
+
+    const search = await c.rpc("memory.search", { query: "hello mock" });
+    const hits = (search.result as { hits: Array<{ sessionId: string }> }).hits;
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0].sessionId).toBe("web-1");
+  });
+
+  it("ingests, lists, verifies against and removes validated sources", async () => {
+    const c = await connect();
+    const ingest = await c.rpc("sources.ingest", {
+      title: "Privilege Policy",
+      text: "Least privilege is mandatory for privileged accounts.",
+      approvedBy: "ciso",
+    });
+    const result = ingest.result as {
+      source: { id: string; sha256: string };
+      chunkCount: number;
+    };
+    expect(result.source.id).toBe("SRC-101");
+    expect(result.source.sha256).toHaveLength(64);
+    expect(result.chunkCount).toBeGreaterThan(0);
+
+    const list = await c.rpc("sources.list");
+    expect((list.result as { sources: unknown[] }).sources).toHaveLength(1);
+
+    const verify = await c.rpc("regulatory.verify", {
+      draft: "Least privilege is mandatory for privileged accounts [SRC-101].",
+    });
+    expect((verify.result as { passed: boolean }).passed).toBe(true);
+
+    const removed = await c.rpc("sources.remove", { id: "SRC-101" });
+    expect((removed.result as { removed: boolean }).removed).toBe(true);
+    expect((removed.result as { sources: unknown[] }).sources).toEqual([]);
+  });
+
+  it("creates, lists, triggers and deletes cron jobs with capability gating", async () => {
+    await restart({ provider: mockProvider("Scheduled output."), model: "mock-model" });
+    const c = await connect();
+
+    const blocked = await c.rpc("cron.create", {
+      name: "job",
+      cronExpr: "0 2 * * *",
+      prompt: "run",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    expect((blocked.result as { created: boolean }).created).toBe(false);
+
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const created = await c.rpc("cron.create", {
+      name: "job",
+      cronExpr: "0 2 * * *",
+      prompt: "run",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const createdResult = created.result as {
+      created: boolean;
+      job: { id: string };
+    };
+    expect(createdResult.created).toBe(true);
+
+    const list = await c.rpc("cron.list");
+    expect((list.result as { jobs: unknown[] }).jobs).toHaveLength(1);
+
+    const trig = await c.rpc("cron.trigger", { id: createdResult.job.id });
+    const trigResult = trig.result as {
+      executed: boolean;
+      delivered: boolean;
+      output: string;
+    };
+    expect(trigResult.executed).toBe(true);
+    expect(trigResult.delivered).toBe(true);
+    expect(trigResult.output).toBe("Scheduled output.");
+
+    await new Promise((r) => setTimeout(r, 40));
+    const delivery = c.events.find(
+      (e) => e.method === "event" && e.params?.event === "cron.delivery"
+    );
+    expect(delivery?.params?.message).toBe("Scheduled output.");
+
+    const deleted = await c.rpc("cron.delete", { id: createdResult.job.id });
+    expect((deleted.result as { deleted: boolean }).deleted).toBe(true);
   });
 });

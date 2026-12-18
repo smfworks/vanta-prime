@@ -2,7 +2,7 @@
 
 Vanta Prime is a local-first, secure-by-default autonomous agent platform built by **SMF Works**. It is an original codebase written for Linux first, licensed MIT (`Copyright (c) 2026 SMF Works`).
 
-## What is here today (Phase 1)
+## What is here today (Phases 1–4)
 
 - `@vanta-prime/policy` — the security core.
   - Twelve capability selectors (`filesystem.readWorkspace`, `filesystem.writeWorkspace`, `shell.localExec`, `backends.docker`, `backends.ssh`, `network.outboundHttp`, `subagents.spawn`, `skills.selfModify`, `scheduler.cronWrite`, `channels.externalSend`, `acp.remoteTransport`, `memory.autoPersist`). Every selector is **OFF** on a fresh install.
@@ -18,8 +18,9 @@ Vanta Prime is a local-first, secure-by-default autonomous agent platform built 
 - `@vanta-prime/skills` — disk-backed skill registry in the agentskills.io layout (`workspace/skills/<name>/SKILL.md`), progressive disclosure (name/description indexed at startup, body loaded on demand), schema validation, and policy-gated `saveSkill` (`skills.selfModify`, OFF by default).
 - `@vanta-prime/memory` — append-only JSONL transcripts (`workspace/sessions/<id>.jsonl`), `MEMORY.md`, dated notes, and a SQLite FTS5 index with sanitized queries. Durable note writes are gated by `memory.autoPersist`.
 - `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability snapshot taken at spawn so children cannot escalate later).
-
-Later phases (not yet built): cron scheduler, ACP server, Black & Electric Blue Operator Console.
+- `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
+- `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update` chunks), forwarding prompts to the gateway's `agent.prompt` RPC. stdout carries protocol messages only; diagnostics go to stderr.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, 12 capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, operator stream, cron job manager, and the policy audit trail with chain verification.
 
 ## Quickstart
 
@@ -31,15 +32,30 @@ pnpm -r build
 pnpm test
 ```
 
-Start the gateway (defaults to `ws://127.0.0.1:4110`, workspace `./workspace`):
+Start the gateway (defaults to `ws://127.0.0.1:4110`, workspace `./workspace`, OpenAI-compatible model endpoint `http://127.0.0.1:11434/v1`):
 
 ```bash
-VANTA_WORKSPACE=./workspace pnpm dev:gateway
+VANTA_WORKSPACE=./workspace \
+VANTA_LLM_BASE_URL=http://127.0.0.1:11434/v1 \
+VANTA_LLM_MODEL=your-model \
+pnpm dev:gateway
 ```
 
 If `VANTA_GATEWAY_TOKEN` is unset, an ephemeral token is generated and written to `<workspace>/.gateway-token` (mode `0600`). Every connection must present `Authorization: Bearer <token>` or `?token=<token>`.
 
-RPC methods: `ping`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.verify`.
+Open the Operator Console (dev server on port 4111, or `pnpm --filter @vanta-prime/ui preview` for the built bundle) and enter the gateway token:
+
+```bash
+pnpm dev:ui
+```
+
+Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<workspace>/.gateway-token`):
+
+```bash
+VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
+```
+
+RPC methods: `ping`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.verify`, `agent.prompt`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
@@ -56,6 +72,9 @@ packages/
   skills/    @vanta-prime/skills    SKILL.md loader/validator, policy-gated self-modify
   memory/    @vanta-prime/memory    JSONL transcripts, MEMORY.md, FTS5 session search
   backends/  @vanta-prime/backends  local/docker/ssh execution + subagent manager
+  scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
+  acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
+  ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 
 ## Regulatory Mode

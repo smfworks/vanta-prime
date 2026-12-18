@@ -12,6 +12,8 @@
   "scripts": {
     "build": "pnpm -r build",
     "dev:gateway": "pnpm --filter @vanta-prime/gateway dev",
+    "dev:acp": "pnpm --filter @vanta-prime/acp-server dev",
+    "dev:ui": "pnpm --filter @vanta-prime/ui dev",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest"

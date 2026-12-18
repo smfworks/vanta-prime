@@ -14,8 +14,18 @@ import {
   verifyRegulatoryOutput,
   type ApprovalMode,
   type CapabilityKey,
+  type ValidatedSource,
   type VantaSecuritySettings,
 } from "@vanta-prime/policy";
+import { ValidatedSourceRegistry } from "@vanta-prime/sources";
+import { SkillRegistry } from "@vanta-prime/skills";
+import { MemoryStore } from "@vanta-prime/memory";
+import {
+  AgentRuntime,
+  OpenAiCompatibleProvider,
+  type LlmProvider,
+} from "@vanta-prime/runtime";
+import { CronScheduler } from "@vanta-prime/scheduler";
 
 export const GATEWAY_VERSION = "0.1.0";
 
@@ -24,6 +34,11 @@ export interface GatewayOptions {
   token: string;
   host?: string;
   port?: number;
+  /** Injectable model provider (tests); defaults to an OpenAI-compatible endpoint. */
+  provider?: LlmProvider;
+  model?: string;
+  llmBaseUrl?: string;
+  llmApiKey?: string;
 }
 
 export interface GatewayHandle {
@@ -104,6 +119,33 @@ export async function createGateway(
   const policy = new PolicyEngine(settings, { audit });
   const clients = new Set<WebSocket>();
 
+  const registry = new ValidatedSourceRegistry(
+    path.join(workspaceRoot, "sources.db")
+  );
+  const skills = new SkillRegistry(workspaceRoot, policy);
+  await skills.reloadIndex();
+  const memory = new MemoryStore(workspaceRoot, policy, {
+    dbPath: path.join(workspaceRoot, "vanta.db"),
+  });
+  const provider =
+    options.provider ??
+    new OpenAiCompatibleProvider({
+      baseUrl:
+        options.llmBaseUrl ??
+        process.env.VANTA_LLM_BASE_URL ??
+        "http://127.0.0.1:11434/v1",
+      apiKey: options.llmApiKey ?? process.env.VANTA_LLM_API_KEY,
+    });
+  const runtime = new AgentRuntime({
+    workspaceRoot,
+    model: options.model ?? process.env.VANTA_LLM_MODEL ?? "llama3.3",
+    provider,
+    policy,
+    skills,
+    memory,
+    registry,
+  });
+
   const wss = new WebSocketServer({ host, port });
 
   await new Promise<void>((resolve, reject) => {
@@ -152,6 +194,60 @@ export async function createGateway(
     store.saveSync(next);
   }
 
+  const scheduler = new CronScheduler(
+    workspaceRoot,
+    policy,
+    async (job) => {
+      const jobSettings: VantaSecuritySettings = {
+        ...settings,
+        regulatory: { ...settings.regulatory, enabled: job.regulatoryMode },
+      };
+      const result = await runtime.runTurn({
+        sessionId: `cron_${job.id}`,
+        agentId: "scheduler",
+        userPrompt: job.prompt,
+        settings: jobSettings,
+      });
+      return result.output;
+    },
+    async (channel, message, recipient) => {
+      if (channel === "web" || channel === "ui" || channel === "console") {
+        broadcast("cron.delivery", {
+          channel,
+          recipient: recipient ?? null,
+          message,
+          deliveredAt: new Date().toISOString(),
+        });
+      } else {
+        console.log(
+          `[Vanta Prime] Channel delivery to ${channel}${recipient ? `:${recipient}` : ""}`
+        );
+      }
+    },
+    { dbPath: path.join(workspaceRoot, "vanta.db") }
+  );
+  scheduler.startAll();
+
+  function nextSourceId(): string {
+    let max = 100;
+    for (const source of registry.listSources()) {
+      const match = /^SRC-(\d+)$/.exec(source.id);
+      if (match) max = Math.max(max, Number(match[1]));
+    }
+    return `SRC-${String(max + 1).padStart(3, "0")}`;
+  }
+
+  function registryValidatedSources(): ValidatedSource[] {
+    return registry.listSources().map((s) => ({
+      id: s.id,
+      title: s.title,
+      uri: s.uri,
+      sha256: s.sha256,
+      approvedBy: s.approvedBy,
+      approvedAt: s.approvedAt,
+    }));
+  }
+
   type Handler = (
     ws: WebSocket,
     id: string | number | null | undefined,
@@ -178,6 +274,17 @@ export async function createGateway(
 
     "settings.get"(ws, id) {
       sendResult(ws, id, settings);
+    },
+
+    "policy.capabilities"(ws, id) {
+      sendResult(
+        ws,
+        id,
+        CAPABILITY_KEYS.map((key) => ({
+          key,
+          ...CAPABILITY_META[key],
+        }))
+      );
     },
 
     "settings.setCapability"(ws, id, params) {
@@ -286,10 +393,15 @@ export async function createGateway(
 
     "regulatory.verify"(ws, id, params) {
       const draft = typeof params.draft === "string" ? params.draft : "";
+      const registrySources = registryValidatedSources();
+      const sources =
+        registrySources.length > 0
+          ? registrySources
+          : settings.regulatory.validatedSources;
       const result = verifyRegulatoryOutput(
         draft,
-        settings.regulatory.validatedSources,
-        settings.regulatory.failClosedOnNoSources
+        sources,
+        settings.regulatory.failClosedOnNoSources && sources.length === 0
       );
       sendResult(ws, id, result);
     },
@@ -304,6 +416,166 @@ export async function createGateway(
 
     "audit.verify"(ws, id) {
       sendResult(ws, id, audit.verifyChain());
+    },
+
+    async "agent.prompt"(ws, id, params) {
+      const prompt = typeof params.prompt === "string" ? params.prompt : "";
+      if (!prompt.trim()) {
+        sendError(ws, id, -32602, "prompt is required.");
+        return;
+      }
+      const sessionId =
+        typeof params.sessionId === "string" && params.sessionId.length > 0
+          ? params.sessionId
+          : "web";
+      const result = await runtime.runTurn({
+        sessionId,
+        agentId: typeof params.agentId === "string" ? params.agentId : "primary",
+        userPrompt: prompt,
+        settings,
+      });
+      sendResult(ws, id, result);
+    },
+
+    "skills.list"(ws, id) {
+      sendResult(
+        ws,
+        id,
+        skills.listSummaries().map((s) => ({
+          name: s.name,
+          description: s.description,
+          compatibility: s.compatibility,
+          allowedTools: s.allowedTools,
+        }))
+      );
+    },
+
+    "sources.list"(ws, id) {
+      sendResult(ws, id, { sources: registry.listSources() });
+    },
+
+    "sources.ingest"(ws, id, params) {
+      const title = typeof params.title === "string" ? params.title.trim() : "";
+      const text = typeof params.text === "string" ? params.text : "";
+      if (!title || !text.trim()) {
+        sendError(ws, id, -32602, "title and text are required.");
+        return;
+      }
+      const sourceId =
+        typeof params.id === "string" && params.id.trim().length > 0
+          ? params.id.trim()
+          : nextSourceId();
+      const uri =
+        typeof params.uri === "string" && params.uri.trim().length > 0
+          ? params.uri.trim()
+          : `vanta://sources/${sourceId}`;
+      const approvedBy =
+        typeof params.approvedBy === "string" && params.approvedBy.trim().length > 0
+          ? params.approvedBy.trim()
+          : "operator";
+      try {
+        const result = registry.ingestText({
+          id: sourceId,
+          title,
+          text,
+          uri,
+          version:
+            typeof params.version === "string" ? params.version : undefined,
+          effectiveDate:
+            typeof params.effectiveDate === "string"
+              ? params.effectiveDate
+              : undefined,
+          approvedBy,
+          approvedAt:
+            typeof params.approvedAt === "string" ? params.approvedAt : undefined,
+        });
+        broadcast("sourcesChanged", { sources: registry.listSources() });
+        sendResult(ws, id, {
+          source: result.source,
+          chunkCount: result.chunkCount,
+          sources: registry.listSources(),
+        });
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "Invalid source payload."
+        );
+      }
+    },
+
+    "sources.remove"(ws, id, params) {
+      const sourceId = typeof params.id === "string" ? params.id : "";
+      if (!sourceId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      const removed = registry.removeSource(sourceId);
+      broadcast("sourcesChanged", { sources: registry.listSources() });
+      sendResult(ws, id, { removed, sources: registry.listSources() });
+    },
+
+    "memory.search"(ws, id, params) {
+      const query = typeof params.query === "string" ? params.query : "";
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : 10;
+      sendResult(ws, id, { hits: memory.searchSessions(query, limit) });
+    },
+
+    "cron.list"(ws, id) {
+      sendResult(ws, id, { jobs: scheduler.listJobs() });
+    },
+
+    async "cron.create"(ws, id, params) {
+      const name = typeof params.name === "string" ? params.name.trim() : "";
+      const cronExpr = typeof params.cronExpr === "string" ? params.cronExpr : "";
+      const prompt = typeof params.prompt === "string" ? params.prompt : "";
+      if (!name || !cronExpr || !prompt.trim()) {
+        sendError(ws, id, -32602, "name, cronExpr and prompt are required.");
+        return;
+      }
+      const result = await scheduler.createJob({
+        agentId: "operator",
+        sessionId: "gateway",
+        name,
+        cronExpr,
+        timezone:
+          typeof params.timezone === "string" ? params.timezone : undefined,
+        prompt,
+        regulatoryMode: params.regulatoryMode === true,
+        targetChannel:
+          typeof params.targetChannel === "string" ? params.targetChannel : "web",
+        targetRecipient:
+          typeof params.targetRecipient === "string"
+            ? params.targetRecipient
+            : undefined,
+      });
+      if (result.created) broadcast("cronChanged", { jobs: scheduler.listJobs() });
+      sendResult(ws, id, result);
+    },
+
+    "cron.delete"(ws, id, params) {
+      const jobId = typeof params.id === "string" ? params.id : "";
+      if (!jobId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      const deleted = scheduler.deleteJob(jobId);
+      if (deleted) broadcast("cronChanged", { jobs: scheduler.listJobs() });
+      sendResult(ws, id, { deleted, jobs: scheduler.listJobs() });
+    },
+
+    async "cron.trigger"(ws, id, params) {
+      const jobId = typeof params.id === "string" ? params.id : "";
+      if (!jobId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      const result = await scheduler.triggerJob(jobId);
+      sendResult(ws, id, result);
     },
   };
 
@@ -378,6 +650,9 @@ export async function createGateway(
       }
     }
     clients.clear();
+    scheduler.close();
+    memory.close();
+    registry.close();
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
     });
