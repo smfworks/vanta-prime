@@ -1,0 +1,344 @@
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+
+/**
+ * The twelve privileged capabilities of Vanta Prime.
+ * Every selector defaults to OFF (enabled: false) on a fresh install.
+ */
+export const CAPABILITY_KEYS = [
+  "filesystem.readWorkspace",
+  "filesystem.writeWorkspace",
+  "shell.localExec",
+  "backends.docker",
+  "backends.ssh",
+  "network.outboundHttp",
+  "subagents.spawn",
+  "skills.selfModify",
+  "scheduler.cronWrite",
+  "channels.externalSend",
+  "acp.remoteTransport",
+  "memory.autoPersist",
+] as const;
+
+export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
+
+export type RiskTier = "low" | "medium" | "high";
+export type ApprovalMode = "ask" | "allow";
+export type EffectiveMode = "deny" | "ask" | "allow";
+
+export interface CapabilityMeta {
+  readonly label: string;
+  readonly description: string;
+  readonly risk: RiskTier;
+  /** Approval mode applied when an operator first switches the selector ON. */
+  readonly defaultApproval: ApprovalMode;
+}
+
+export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
+  "filesystem.readWorkspace": {
+    label: "Read workspace files",
+    description: "Read files strictly inside the active workspace root.",
+    risk: "low",
+    defaultApproval: "allow",
+  },
+  "filesystem.writeWorkspace": {
+    label: "Write workspace files",
+    description: "Create or modify files strictly inside the active workspace root.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "shell.localExec": {
+    label: "Local shell execution",
+    description: "Execute shell commands on the local backend.",
+    risk: "high",
+    defaultApproval: "ask",
+  },
+  "backends.docker": {
+    label: "Docker backend",
+    description: "Provision isolated Docker containers for execution and subagents.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "backends.ssh": {
+    label: "SSH backend",
+    description: "Run commands and transfer files on registered remote hosts.",
+    risk: "high",
+    defaultApproval: "ask",
+  },
+  "network.outboundHttp": {
+    label: "Outbound HTTP(S)",
+    description: "Make outbound HTTP/S requests, restricted by the domain allowlist when set.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "subagents.spawn": {
+    label: "Spawn subagents",
+    description: "Delegate work to isolated child agents.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "skills.selfModify": {
+    label: "Skill self-modification",
+    description: "Create or refine SKILL.md files on disk.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "scheduler.cronWrite": {
+    label: "Cron job writes",
+    description: "Create, edit, or delete scheduled jobs.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "channels.externalSend": {
+    label: "External channel delivery",
+    description: "Deliver messages and reports to external channels.",
+    risk: "high",
+    defaultApproval: "ask",
+  },
+  "acp.remoteTransport": {
+    label: "ACP remote transport",
+    description: "Expose the ACP server beyond local stdio over WebSocket/HTTP.",
+    risk: "high",
+    defaultApproval: "ask",
+  },
+  "memory.autoPersist": {
+    label: "Automatic memory persistence",
+    description: "Write durable notes to MEMORY.md and the notes directory.",
+    risk: "low",
+    defaultApproval: "allow",
+  },
+};
+
+export const CapabilityStateSchema = z.object({
+  enabled: z.boolean().default(false),
+  approval: z.enum(["ask", "allow"]).optional(),
+});
+
+export type CapabilityState = z.infer<typeof CapabilityStateSchema>;
+
+export const ValidatedSourceSchema = z.object({
+  id: z.string().regex(/^SRC-\d{3,}$/),
+  title: z.string().min(1),
+  uri: z.string().min(1),
+  sha256: z.string().optional(),
+  approvedBy: z.string().min(1),
+  approvedAt: z.string().datetime(),
+});
+
+export type ValidatedSource = z.infer<typeof ValidatedSourceSchema>;
+
+export const RegulatoryConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  requireStrictCitations: z.boolean().default(true),
+  failClosedOnNoSources: z.boolean().default(true),
+  validatedSources: z.array(ValidatedSourceSchema).default([]),
+});
+
+export type RegulatoryConfig = z.infer<typeof RegulatoryConfigSchema>;
+
+export const NetworkConfigSchema = z.object({
+  allowlist: z.array(z.string().min(1)).default([]),
+});
+
+export type NetworkConfig = z.infer<typeof NetworkConfigSchema>;
+
+const capabilitiesShape = Object.fromEntries(
+  CAPABILITY_KEYS.map((key) => [
+    key,
+    CapabilityStateSchema.default({
+      enabled: false,
+      approval: CAPABILITY_META[key].defaultApproval,
+    }),
+  ])
+) as unknown as Record<CapabilityKey, typeof CapabilityStateSchema>;
+
+const capabilitiesObjectSchema = z.object(capabilitiesShape);
+
+/**
+ * Accepts a partial or empty capabilities object and fills every selector
+ * with its default-OFF, risk-tiered approval state.
+ */
+export const CapabilitiesSchema = z.preprocess((value) => {
+  const input =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const merged: Record<string, unknown> = {};
+  for (const key of CAPABILITY_KEYS) {
+    const given =
+      input[key] && typeof input[key] === "object" && !Array.isArray(input[key])
+        ? (input[key] as Record<string, unknown>)
+        : {};
+    merged[key] = {
+      enabled: false,
+      approval: CAPABILITY_META[key].defaultApproval,
+      ...given,
+    };
+  }
+  return merged;
+}, capabilitiesObjectSchema);
+
+export const DEFAULT_BLOCKED_PATH_PATTERNS = [
+  ".env",
+  ".env.*",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "id_rsa*",
+  "id_ed25519*",
+  ".ssh/*",
+  ".aws/credentials",
+  ".config/gcloud/*",
+];
+
+export const VantaSecuritySettingsSchema = z.object({
+  workspaceRoot: z.string().min(1),
+  capabilities: CapabilitiesSchema.default({}),
+  regulatory: RegulatoryConfigSchema.default({}),
+  network: NetworkConfigSchema.default({}),
+  blockedPathPatterns: z
+    .array(z.string().min(1))
+    .default(DEFAULT_BLOCKED_PATH_PATTERNS),
+});
+
+export type VantaSecuritySettings = z.infer<typeof VantaSecuritySettingsSchema>;
+
+export function defaultCapabilityStates(): Record<
+  CapabilityKey,
+  { enabled: boolean; approval: ApprovalMode }
+> {
+  return Object.fromEntries(
+    CAPABILITY_KEYS.map((key) => [
+      key,
+      { enabled: false, approval: CAPABILITY_META[key].defaultApproval },
+    ])
+  ) as Record<CapabilityKey, { enabled: boolean; approval: ApprovalMode }>;
+}
+
+export function loadDefaultSettings(
+  workspaceRoot: string
+): VantaSecuritySettings {
+  return VantaSecuritySettingsSchema.parse({ workspaceRoot });
+}
+
+/**
+ * Validates and normalizes an untrusted settings object against the schema.
+ * Fills any omitted capability with its default-OFF state.
+ */
+export function parseSettings(
+  input: unknown,
+  workspaceRoot: string
+): VantaSecuritySettings {
+  const withRoot =
+    input && typeof input === "object"
+      ? { ...(input as Record<string, unknown>), workspaceRoot }
+      : { workspaceRoot };
+  const parsed = VantaSecuritySettingsSchema.parse(withRoot);
+  for (const key of CAPABILITY_KEYS) {
+    const state = parsed.capabilities[key];
+    if (state.approval === undefined) {
+      state.approval = CAPABILITY_META[key].defaultApproval;
+    }
+  }
+  return parsed;
+}
+
+/**
+ * Effective mode: a disabled selector is always "deny", regardless of the
+ * stored approval preference.
+ */
+export function effectiveMode(
+  settings: VantaSecuritySettings,
+  key: CapabilityKey
+): EffectiveMode {
+  const state = settings.capabilities[key];
+  if (!state?.enabled) return "deny";
+  return state.approval ?? CAPABILITY_META[key].defaultApproval;
+}
+
+export function enabledCapabilityCount(
+  settings: VantaSecuritySettings
+): number {
+  return CAPABILITY_KEYS.filter((key) => settings.capabilities[key].enabled)
+    .length;
+}
+
+/**
+ * Deep-merge an operator patch into existing settings, then re-validate.
+ * Unknown top-level keys are rejected by the schema parser.
+ */
+export function applySettingsPatch(
+  current: VantaSecuritySettings,
+  patch: {
+    capabilities?: Partial<
+      Record<CapabilityKey, { enabled?: boolean; approval?: ApprovalMode }>
+    >;
+    regulatory?: Partial<RegulatoryConfig>;
+    network?: Partial<NetworkConfig>;
+    blockedPathPatterns?: string[];
+  },
+  workspaceRoot: string
+): VantaSecuritySettings {
+  const nextCapabilities: Record<string, unknown> = {};
+  for (const key of CAPABILITY_KEYS) {
+    nextCapabilities[key] = {
+      ...current.capabilities[key],
+      ...(patch.capabilities?.[key] ?? {}),
+    };
+  }
+
+  const next = {
+    workspaceRoot,
+    capabilities: nextCapabilities,
+    regulatory: { ...current.regulatory, ...(patch.regulatory ?? {}) },
+    network: { ...current.network, ...(patch.network ?? {}) },
+    blockedPathPatterns:
+      patch.blockedPathPatterns ?? current.blockedPathPatterns,
+  };
+
+  return parseSettings(next, workspaceRoot);
+}
+
+/**
+ * Persists settings to <workspaceRoot>/settings.json with owner-only mode.
+ */
+export class SettingsStore {
+  private readonly filePath: string;
+
+  constructor(private readonly workspaceRoot: string) {
+    this.workspaceRoot = path.resolve(workspaceRoot);
+    this.filePath = path.join(this.workspaceRoot, "settings.json");
+  }
+
+  get path(): string {
+    return this.filePath;
+  }
+
+  loadSync(): VantaSecuritySettings {
+    try {
+      const raw = fs.readFileSync(this.filePath, "utf8");
+      return parseSettings(JSON.parse(raw), this.workspaceRoot);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return loadDefaultSettings(this.workspaceRoot);
+      throw err;
+    }
+  }
+
+  saveSync(settings: VantaSecuritySettings): void {
+    fs.mkdirSync(this.workspaceRoot, { recursive: true });
+    const payload = JSON.stringify(
+      { ...settings, workspaceRoot: this.workspaceRoot },
+      null,
+      2
+    );
+    fs.writeFileSync(this.filePath, `${payload}\n`, { mode: 0o600 });
+    try {
+      fs.chmodSync(this.filePath, 0o600);
+    } catch {
+      // best-effort on filesystems without POSIX permissions
+    }
+  }
+}

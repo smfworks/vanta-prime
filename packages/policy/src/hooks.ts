@@ -1,0 +1,601 @@
+import fs from "node:fs";
+import path from "node:path";
+import { AuditLog } from "./audit.js";
+import {
+  CAPABILITY_META,
+  effectiveMode,
+  type CapabilityKey,
+  type RiskTier,
+  type VantaSecuritySettings,
+} from "./settings.js";
+
+export type PolicyDecision =
+  | { action: "allow" }
+  | { action: "block"; code: string; reason: string; severity: "warn" | "critical" }
+  | { action: "require_approval"; summary: string; riskLevel: "medium" | "high" }
+  | { action: "modify"; patchedArgs: Record<string, unknown>; note?: string };
+
+export interface ToolCallContext {
+  agentId: string;
+  sessionId: string;
+  toolName: string;
+  requiredCapability?: CapabilityKey;
+  args: Record<string, unknown>;
+  backend: "local" | "docker" | "ssh";
+  regulatoryMode: boolean;
+}
+
+export interface ToolResultContext extends ToolCallContext {
+  output: string;
+}
+
+export interface ToolPolicyHook {
+  readonly id: string;
+  /** Lower integer executes first. */
+  readonly priority: number;
+  beforeToolCall?(
+    ctx: ToolCallContext,
+    settings: VantaSecuritySettings
+  ): Promise<PolicyDecision>;
+  afterToolCall?(
+    ctx: ToolResultContext,
+    settings: VantaSecuritySettings
+  ): Promise<{ redactedOutput?: string; auditFlags?: string[] }>;
+}
+
+export interface PolicyVerdict {
+  action: "allow" | "block" | "require_approval";
+  args: Record<string, unknown>;
+  blockedBy?: {
+    hookId: string;
+    code: string;
+    reason: string;
+    severity: "warn" | "critical";
+  };
+  approval?: {
+    hookId: string;
+    capability?: CapabilityKey;
+    summary: string;
+    riskLevel: "medium" | "high";
+  };
+}
+
+export interface PolicyEngineOptions {
+  audit?: AuditLog;
+  hookTimeoutMs?: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Glob + path confinement helpers                                      */
+/* ------------------------------------------------------------------ */
+
+function escapeRegexChar(ch: string): string {
+  return /[.+^${}()|[\]\\]/.test(ch) ? `\\${ch}` : ch;
+}
+
+/**
+ * Converts a glob pattern (supporting *, ** and ?) to a regex that matches
+ * either a basename or a relative path suffix.
+ */
+export function globToRegExp(pattern: string): RegExp {
+  let body = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        body += ".*";
+        i++;
+      } else {
+        body += "[^/]*";
+      }
+    } else if (ch === "?") {
+      body += "[^/]";
+    } else if (ch === "/") {
+      body += "/";
+    } else {
+      body += escapeRegexChar(ch);
+    }
+  }
+  return new RegExp(`(?:^|/)${body}$`);
+}
+
+/**
+ * Resolves symlinks for a path that may not exist yet by walking up to the
+ * deepest existing ancestor.
+ */
+function realpathDeep(target: string): string {
+  let current = target;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current);
+      return tail.length > 0 ? path.join(real, ...tail) : real;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw err;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function workspaceRootReal(workspaceRoot: string): string {
+  return realpathDeep(path.resolve(workspaceRoot));
+}
+
+export type ConfinementResult =
+  | { ok: true; resolved: string }
+  | { ok: false; code: string; reason: string };
+
+export function confineToWorkspace(
+  workspaceRoot: string,
+  targetPath: string,
+  blockedPatterns: readonly string[]
+): ConfinementResult {
+  const root = workspaceRootReal(workspaceRoot);
+  const candidate = path.resolve(root, targetPath);
+  let resolved: string;
+  try {
+    resolved = realpathDeep(candidate);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      code: "PATH_RESOLUTION_FAILED",
+      reason: err instanceof Error ? err.message : "Unable to resolve path",
+    };
+  }
+
+  const rel = path.relative(root, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return {
+      ok: false,
+      code: "PATH_TRAVERSAL_BLOCKED",
+      reason: `Access denied outside workspace root: '${targetPath}'.`,
+    };
+  }
+
+  const relPosix = resolved
+    .slice(root.length)
+    .replaceAll(path.sep, "/")
+    .replace(/^\/+/, "");
+  for (const pattern of blockedPatterns) {
+    if (globToRegExp(pattern).test(relPosix) || globToRegExp(pattern).test(resolved)) {
+      return {
+        ok: false,
+        code: "SENSITIVE_FILE_BLOCKED",
+        reason: `Access to sensitive credential path '${relPosix || targetPath}' is blocked by policy.`,
+      };
+    }
+  }
+
+  return { ok: true, resolved };
+}
+
+/* ------------------------------------------------------------------ */
+/* Built-in hooks                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Hook 1 (priority 0): enforces default-OFF capability selectors and turns
+ * enabled capabilities with mode "ask" into human-in-the-loop approvals.
+ */
+export const capabilityGateHook: ToolPolicyHook = {
+  id: "builtin.capability-gate",
+  priority: 0,
+  async beforeToolCall(ctx, settings) {
+    if (!ctx.requiredCapability) return { action: "allow" };
+
+    const capability = ctx.requiredCapability;
+    const mode = effectiveMode(settings, capability);
+    const meta = CAPABILITY_META[capability];
+
+    if (mode === "deny") {
+      return {
+        action: "block",
+        code: "CAPABILITY_DISABLED",
+        severity: "warn",
+        reason: `Capability '${capability}' is OFF by default. Enable it in Security Settings to run '${ctx.toolName}'.`,
+      };
+    }
+
+    if (mode === "ask") {
+      const riskLevel: "medium" | "high" = meta.risk === "high" ? "high" : "medium";
+      return {
+        action: "require_approval",
+        summary: `Approve '${ctx.toolName}' (${capability}) — ${meta.label}`,
+        riskLevel,
+      };
+    }
+
+    return { action: "allow" };
+  },
+};
+
+const PATH_ARG_KEYS = ["path", "cwd", "file", "targetPath"] as const;
+
+/**
+ * Hook 2 (priority 10): resolves symlinks and confines all path-like tool
+ * arguments to the active workspace root. Blocks traversal and credential
+ * files (.env, *.pem, id_rsa, .ssh/*, cloud credential files).
+ */
+export const workspaceConfinementHook: ToolPolicyHook = {
+  id: "builtin.workspace-confinement",
+  priority: 10,
+  async beforeToolCall(ctx, settings) {
+    for (const key of PATH_ARG_KEYS) {
+      const raw = ctx.args[key];
+      if (typeof raw !== "string" || raw.length === 0) continue;
+
+      const result = confineToWorkspace(
+        settings.workspaceRoot,
+        raw,
+        settings.blockedPathPatterns
+      );
+      if (!result.ok) {
+        return {
+          action: "block",
+          code: result.code,
+          severity: result.code === "SENSITIVE_FILE_BLOCKED" ? "critical" : "warn",
+          reason: result.reason,
+        };
+      }
+    }
+    return { action: "allow" };
+  },
+};
+
+const NETWORK_TOOLS = new Set(["http_request", "web_fetch", "browser_navigate"]);
+
+function hostMatchesAllowlist(host: string, allowlist: readonly string[]): boolean {
+  const normalizedHost = host.toLowerCase();
+  return allowlist.some((entry) => {
+    const pattern = entry.toLowerCase().trim();
+    if (!pattern) return false;
+    if (pattern.startsWith("*.")) {
+      const suffix = pattern.slice(1); // ".example.com"
+      return normalizedHost.endsWith(suffix) && normalizedHost.length > suffix.length;
+    }
+    if (pattern.startsWith(".")) {
+      return normalizedHost.endsWith(pattern) && normalizedHost.length > pattern.length;
+    }
+    return normalizedHost === pattern;
+  });
+}
+
+/**
+ * Hook 3 (priority 15): when an allowlist is configured, outbound HTTP tool
+ * calls must target an allowlisted host.
+ */
+export const networkAllowlistHook: ToolPolicyHook = {
+  id: "builtin.network-allowlist",
+  priority: 15,
+  async beforeToolCall(ctx, settings) {
+    if (!NETWORK_TOOLS.has(ctx.toolName)) return { action: "allow" };
+    const allowlist = settings.network.allowlist;
+    if (allowlist.length === 0) return { action: "allow" };
+
+    const rawUrl = typeof ctx.args.url === "string" ? ctx.args.url : "";
+    if (!rawUrl) {
+      return {
+        action: "block",
+        code: "URL_REQUIRED",
+        severity: "warn",
+        reason: `Tool '${ctx.toolName}' requires a 'url' argument.`,
+      };
+    }
+
+    let host: string;
+    try {
+      host = new URL(rawUrl).hostname;
+    } catch {
+      return {
+        action: "block",
+        code: "INVALID_URL",
+        severity: "warn",
+        reason: `Unable to parse URL '${rawUrl}'.`,
+      };
+    }
+
+    if (!hostMatchesAllowlist(host, allowlist)) {
+      return {
+        action: "block",
+        code: "DOMAIN_NOT_ALLOWLISTED",
+        severity: "warn",
+        reason: `Host '${host}' is not in the outbound domain allowlist.`,
+      };
+    }
+    return { action: "allow" };
+  },
+};
+
+const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern: /-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----/g,
+    replacement: "[REDACTED PRIVATE KEY]",
+  },
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, replacement: "Bearer [REDACTED]" },
+  {
+    pattern:
+      /(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?)([A-Za-z0-9_\-./+]{8,})(["']?)/gi,
+    replacement: "$1[REDACTED]$3",
+  },
+];
+
+export function scrubSecrets(text: string): string {
+  let out = text;
+  for (const { pattern, replacement } of SECRET_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+/**
+ * Hook 4 (priority 20): scrubs API keys, tokens and private key blocks from
+ * tool output before it reaches the LLM context or audit trail.
+ */
+export const secretRedactionHook: ToolPolicyHook = {
+  id: "builtin.secret-redaction",
+  priority: 20,
+  async afterToolCall(ctx) {
+    const redacted = scrubSecrets(ctx.output);
+    return {
+      redactedOutput: redacted,
+      auditFlags: redacted === ctx.output ? [] : ["secrets_redacted"],
+    };
+  },
+};
+
+const DESTRUCTIVE_SHELL_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\brm\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*r[A-Za-z]*\s+\/(?:\s|$|\*)/i, label: "rm -rf /" },
+  { pattern: /\brm\s+[^;&|]*--no-preserve-root/i, label: "rm --no-preserve-root" },
+  { pattern: /\bmkfs(?:\.[a-z0-9]+)?\b/i, label: "mkfs" },
+  { pattern: /\bdd\s+if=/i, label: "dd if=" },
+  { pattern: /:\(\)\s*\{[^}]*\|[^}]*&[^}]*\}/, label: "fork bomb" },
+  { pattern: /\b(?:curl|wget)\b[^|;&]*\|\s*(?:sh|bash|zsh|dash)\b/i, label: "curl|sh pipe" },
+  { pattern: /\b(?:sudo|su)\b/, label: "privilege escalation (sudo/su)" },
+  { pattern: /\bchmod\s+-R\s+777\s+\/(?:\s|$)/i, label: "chmod -R 777 /" },
+];
+
+const SHELL_TOOLS = new Set(["shell_exec", "shell.localExec"]);
+
+/**
+ * Hook 5 (priority 30): blocks destructive shell patterns even when
+ * shell.localExec is enabled by the operator.
+ */
+export const destructiveCommandHook: ToolPolicyHook = {
+  id: "builtin.destructive-shell",
+  priority: 30,
+  async beforeToolCall(ctx) {
+    if (!SHELL_TOOLS.has(ctx.toolName)) return { action: "allow" };
+    const cmd = typeof ctx.args.command === "string" ? ctx.args.command : "";
+    for (const { pattern, label } of DESTRUCTIVE_SHELL_PATTERNS) {
+      if (pattern.test(cmd)) {
+        return {
+          action: "block",
+          code: "DESTRUCTIVE_COMMAND_BLOCKED",
+          severity: "critical",
+          reason: `Shell command matched blocked safety pattern (${label}).`,
+        };
+      }
+    }
+    return { action: "allow" };
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* Policy engine                                                        */
+/* ------------------------------------------------------------------ */
+
+class HookTimeoutError extends Error {}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new HookTimeoutError(`Hook timed out after ${ms}ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  }) as Promise<T>;
+}
+
+/**
+ * Deterministic, fail-closed middleware pipeline. Every tool invocation —
+ * primary agent, subagent, cron job or ACP client — passes through here
+ * before reaching an execution backend.
+ */
+export class PolicyEngine {
+  private hooks: ToolPolicyHook[] = [];
+  private settings: VantaSecuritySettings;
+  private readonly audit: AuditLog;
+  private readonly hookTimeoutMs: number;
+
+  constructor(settings: VantaSecuritySettings, options: PolicyEngineOptions = {}) {
+    this.settings = settings;
+    this.audit = options.audit ?? new AuditLog(":memory:");
+    this.hookTimeoutMs = options.hookTimeoutMs ?? 1000;
+    this.registerHook(capabilityGateHook);
+    this.registerHook(workspaceConfinementHook);
+    this.registerHook(networkAllowlistHook);
+    this.registerHook(secretRedactionHook);
+    this.registerHook(destructiveCommandHook);
+  }
+
+  registerHook(hook: ToolPolicyHook): void {
+    this.hooks.push(hook);
+    this.hooks.sort((a, b) => a.priority - b.priority);
+  }
+
+  updateSettings(next: VantaSecuritySettings): void {
+    this.settings = next;
+  }
+
+  getSettings(): VantaSecuritySettings {
+    return this.settings;
+  }
+
+  getAuditLog(): AuditLog {
+    return this.audit;
+  }
+
+  async evaluate(ctx: ToolCallContext): Promise<PolicyVerdict> {
+    let currentArgs = { ...ctx.args };
+
+    for (const hook of this.hooks) {
+      if (!hook.beforeToolCall) continue;
+      const hookCtx: ToolCallContext = { ...ctx, args: currentArgs };
+      let decision: PolicyDecision;
+      try {
+        decision = await withTimeout(
+          hook.beforeToolCall(hookCtx, this.settings),
+          this.hookTimeoutMs
+        );
+      } catch (err: unknown) {
+        const timedOut = err instanceof HookTimeoutError;
+        const code = timedOut
+          ? "HOOK_TIMEOUT_FAIL_CLOSED"
+          : "HOOK_EXCEPTION_FAIL_CLOSED";
+        const reason = err instanceof Error ? err.message : "Unknown hook error";
+        this.audit.append({
+          sessionId: ctx.sessionId,
+          agentId: ctx.agentId,
+          toolName: ctx.toolName,
+          hookId: hook.id,
+          outcome: "block",
+          code,
+          reason,
+        });
+        return {
+          action: "block",
+          args: currentArgs,
+          blockedBy: {
+            hookId: hook.id,
+            code,
+            reason: `${timedOut ? "Policy hook timed out" : "Policy hook failed closed"}: ${reason}`,
+            severity: "critical",
+          },
+        };
+      }
+
+      if (decision.action === "block") {
+        this.audit.append({
+          sessionId: ctx.sessionId,
+          agentId: ctx.agentId,
+          toolName: ctx.toolName,
+          hookId: hook.id,
+          outcome: "block",
+          code: decision.code,
+          reason: decision.reason,
+        });
+        return {
+          action: "block",
+          args: currentArgs,
+          blockedBy: {
+            hookId: hook.id,
+            code: decision.code,
+            reason: decision.reason,
+            severity: decision.severity,
+          },
+        };
+      }
+
+      if (decision.action === "require_approval") {
+        this.audit.append({
+          sessionId: ctx.sessionId,
+          agentId: ctx.agentId,
+          toolName: ctx.toolName,
+          hookId: hook.id,
+          outcome: "require_approval",
+          code: "APPROVAL_REQUIRED",
+          reason: decision.summary,
+        });
+        return {
+          action: "require_approval",
+          args: currentArgs,
+          approval: {
+            hookId: hook.id,
+            capability: ctx.requiredCapability,
+            summary: decision.summary,
+            riskLevel: decision.riskLevel,
+          },
+        };
+      }
+
+      if (decision.action === "modify") {
+        currentArgs = decision.patchedArgs;
+        this.audit.append({
+          sessionId: ctx.sessionId,
+          agentId: ctx.agentId,
+          toolName: ctx.toolName,
+          hookId: hook.id,
+          outcome: "modify",
+          code: "ARGS_MODIFIED",
+          reason: decision.note,
+        });
+      }
+    }
+
+    this.audit.append({
+      sessionId: ctx.sessionId,
+      agentId: ctx.agentId,
+      toolName: ctx.toolName,
+      hookId: "pipeline",
+      outcome: "allow",
+    });
+
+    return { action: "allow", args: currentArgs };
+  }
+
+  /**
+   * Runs afterToolCall hooks. Fail-closed: if a redaction hook fails, raw
+   * output is withheld rather than returned unscrubbed.
+   */
+  async redactOutput(
+    ctx: ToolCallContext,
+    output: string
+  ): Promise<{ output: string; auditFlags: string[] }> {
+    let current = output;
+    const flags: string[] = [];
+    for (const hook of this.hooks) {
+      if (!hook.afterToolCall) continue;
+      try {
+        const result = await withTimeout(
+          hook.afterToolCall({ ...ctx, output: current }, this.settings),
+          this.hookTimeoutMs
+        );
+        if (typeof result.redactedOutput === "string") {
+          current = result.redactedOutput;
+        }
+        if (result.auditFlags?.length) flags.push(...result.auditFlags);
+      } catch (err: unknown) {
+        const reason = err instanceof Error ? err.message : "Unknown hook error";
+        this.audit.append({
+          sessionId: ctx.sessionId,
+          agentId: ctx.agentId,
+          toolName: ctx.toolName,
+          hookId: hook.id,
+          outcome: "block",
+          code: "HOOK_EXCEPTION_FAIL_CLOSED",
+          reason,
+        });
+        return {
+          output: "[output withheld: redaction hook failed closed]",
+          auditFlags: [...flags, "redaction_failed_closed"],
+        };
+      }
+    }
+    return { output: current, auditFlags: flags };
+  }
+
+  close(): void {
+    this.audit.close();
+  }
+}
