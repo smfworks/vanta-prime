@@ -13,8 +13,10 @@ Vanta Prime is a local-first, secure-by-default autonomous agent platform built 
   - Hash-chained SQLite audit log (`prev_hash` → `entry_hash`) with `verifyChain()` tamper detection.
   - Regulatory Mode citation verifier (`[SRC-###]` handles, fail-closed hold when no validated sources exist).
 - `@vanta-prime/gateway` — a loopback-only (`127.0.0.1:4110`) WebSocket JSON-RPC 2.0 control plane with bearer-token auth, persisted settings (`<workspace>/settings.json`, mode `0600`), policy test calls, regulatory verification and audit inspection.
+- `@vanta-prime/sources` — the Validated Source Registry (`<workspace>/sources.db`). Ingests approved text/JSON files with SHA-256 provenance, chunks them with Markdown heading paths and line ranges, indexes them in SQLite FTS5 (bm25 ranking, sanitized queries) and verifies stored-chunk integrity.
+- `@vanta-prime/runtime` — provider-agnostic inference (OpenAI-compatible provider), a policy-gated tool loop with secret redaction and HITL approval hooks, and the 4-stage **Regulatory Mode** pipeline: constrained registry retrieval → grounded generation at temperature 0 → deterministic citation/coverage/entailment verification with repair loops → appended citation manifest plus an exportable `<filename>.citations.json`.
 
-Later phases (not yet built): Validated Source Registry and retrieval pipeline, skills and memory, execution backends and subagents, cron scheduler, ACP server, Black & Electric Blue Operator Console, provider runtime and tool loop.
+Later phases (not yet built): skills and memory packages, execution backends and subagents, cron scheduler, ACP server, Black & Electric Blue Operator Console.
 
 ## Quickstart
 
@@ -46,7 +48,18 @@ Security is enforced at runtime, never only by prompting the model. No capabilit
 packages/
   policy/    @vanta-prime/policy    settings, hooks, audit log, regulatory verifier
   gateway/   @vanta-prime/gateway   loopback WS JSON-RPC control plane
+  sources/   @vanta-prime/sources   validated source registry, chunking, FTS5 retrieval
+  runtime/   @vanta-prime/runtime   providers, tool loop, Regulatory Mode pipeline
 ```
+
+## Regulatory Mode
+
+When `regulatory.enabled` is set, `AgentRuntime.runTurn` routes the turn through `RegulatoryPipeline` instead of the tool loop:
+
+1. Retrieval is restricted to the Validated Source Registry (no web, no memory notes). Zero matches returns a deterministic abstention without calling the model.
+2. Retrieved passages are labeled `[SRC-001]`, `[SRC-002]`, ... in a per-turn handle map that records source id, title, version, location, provenance SHA-256 and retrieval timestamp. The model is invoked at `temperature: 0`.
+3. A deterministic gate checks handle existence, sentence-level citation coverage and lexical entailment (overlap threshold 0.3 by default; an optional `entailmentVerifier` hook can supply model-based judging). Failures trigger up to two repair prompts; after that the draft is replaced by a `VERIFICATION_FAILED` diagnostic.
+4. Verified answers get a `Validated Sources & Citations` table and a structured manifest. Use `exportCitationsManifest(targetPath, manifest)` to write `<targetPath>.citations.json`.
 
 ## License
 

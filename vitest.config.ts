@@ -9,6 +9,8 @@ export default defineConfig({
     alias: {
       "@vanta-prime/policy": path.join(root, "packages/policy/src/index.ts"),
       "@vanta-prime/gateway": path.join(root, "packages/gateway/src/server.ts"),
+      "@vanta-prime/sources": path.join(root, "packages/sources/src/index.ts"),
+      "@vanta-prime/runtime": path.join(root, "packages/runtime/src/index.ts"),
     },
   },
   test: {

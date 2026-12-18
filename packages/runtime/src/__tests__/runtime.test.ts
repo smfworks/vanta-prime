@@ -1,0 +1,326 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  PolicyEngine,
+  applySettingsPatch,
+  loadDefaultSettings,
+  type VantaSecuritySettings,
+} from "@vanta-prime/policy";
+import { ValidatedSourceRegistry } from "@vanta-prime/sources";
+import {
+  ABSTAIN_TEXT,
+  AgentRuntime,
+  type LlmCompletionResponse,
+  type LlmProvider,
+} from "../index.js";
+
+let dir: string;
+
+function providerWith(responses: LlmCompletionResponse[]) {
+  const seen: unknown[] = [];
+  let i = 0;
+  const provider: LlmProvider = {
+    id: "mock",
+    async complete(req) {
+      seen.push(req);
+      const res = responses[Math.min(i, responses.length - 1)];
+      i++;
+      return res;
+    },
+  };
+  return { provider, seen };
+}
+
+function buildRuntime(options: {
+  provider: LlmProvider;
+  settings: VantaSecuritySettings;
+  registry?: ValidatedSourceRegistry;
+  memory?: {
+    appendTurn: (r: {
+      sessionId: string;
+      agentId: string;
+      role: "user" | "assistant" | "tool";
+      content: string;
+      timestamp: string;
+    }) => Promise<void>;
+    readMemory?: () => string;
+  };
+}) {
+  const policy = new PolicyEngine(options.settings);
+  return new AgentRuntime({
+    workspaceRoot: dir,
+    model: "mock-model",
+    provider: options.provider,
+    policy,
+    registry: options.registry,
+    memory: options.memory,
+  });
+}
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-agent-"));
+});
+
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("AgentRuntime tool loop", () => {
+  it("blocks tools whose capability selector is OFF and reports the policy code", async () => {
+    const settings = loadDefaultSettings(dir);
+    const { provider } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "fs_read", arguments: { path: "notes.txt" } }],
+      },
+      { content: "Finished.", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    const execute = vi.fn(async () => "file contents");
+    runtime.registerTool({
+      name: "fs_read",
+      description: "Read a workspace file",
+      requiredCapability: "filesystem.readWorkspace",
+      parameters: { type: "object", properties: { path: { type: "string" } } },
+      execute,
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "s1",
+      userPrompt: "read notes.txt",
+      settings,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.blockedTools).toEqual([
+      expect.objectContaining({
+        toolName: "fs_read",
+        code: "CAPABILITY_DISABLED",
+      }),
+    ]);
+    expect(result.output).toBe("Finished.");
+  });
+
+  it("executes allowed tools and scrubs secrets from tool output before the model sees it", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { capabilities: { "filesystem.readWorkspace": { enabled: true, approval: "allow" } } },
+      dir
+    );
+    const { provider, seen } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "fs_read", arguments: { path: "config.txt" } }],
+      },
+      { content: "Done reading.", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    runtime.registerTool({
+      name: "fs_read",
+      description: "Read a workspace file",
+      requiredCapability: "filesystem.readWorkspace",
+      parameters: { type: "object", properties: { path: { type: "string" } } },
+      execute: async () => "api_key=supersecret123456\nordinary line",
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "s1",
+      userPrompt: "read config",
+      settings,
+    });
+    expect(result.blockedTools).toEqual([]);
+    expect(result.output).toBe("Done reading.");
+
+    const secondReq = seen[1] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const toolMessage = secondReq.messages.find((m) => m.role === "tool");
+    expect(toolMessage?.content).toContain("api_key=[REDACTED]");
+    expect(toolMessage?.content).not.toContain("supersecret123456");
+    expect(toolMessage?.content).toContain("ordinary line");
+  });
+
+  it("reports pending approval for ask-mode capabilities when no approval callback is provided", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { capabilities: { "shell.localExec": { enabled: true } } },
+      dir
+    );
+    const { provider } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "shell_exec", arguments: { command: "ls" } }],
+      },
+      { content: "Waiting on approval.", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    const execute = vi.fn(async () => "ok");
+    runtime.registerTool({
+      name: "shell_exec",
+      description: "Run shell command",
+      requiredCapability: "shell.localExec",
+      parameters: { type: "object", properties: { command: { type: "string" } } },
+      execute,
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "s1",
+      userPrompt: "list files",
+      settings,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.blockedTools[0].code).toBe("APPROVAL_REQUIRED");
+  });
+
+  it("executes an ask-mode tool when the approval callback returns true", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { capabilities: { "shell.localExec": { enabled: true } } },
+      dir
+    );
+    const { provider } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "shell_exec", arguments: { command: "ls" } }],
+      },
+      { content: "Ran it.", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    const execute = vi.fn(async () => "ok");
+    runtime.registerTool({
+      name: "shell_exec",
+      description: "Run shell command",
+      requiredCapability: "shell.localExec",
+      parameters: { type: "object", properties: { command: { type: "string" } } },
+      execute,
+    });
+    const requestApproval = vi.fn(async () => true);
+
+    const result = await runtime.runTurn({
+      sessionId: "s1",
+      userPrompt: "list files",
+      settings,
+      requestApproval,
+    });
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(result.blockedTools).toEqual([]);
+  });
+
+  it("returns an error to the model for unknown tools", async () => {
+    const settings = loadDefaultSettings(dir);
+    const { provider, seen } = providerWith([
+      { content: "", toolCalls: [{ id: "t1", name: "ghost", arguments: {} }] },
+      { content: "Recovered.", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    const result = await runtime.runTurn({
+      sessionId: "s1",
+      userPrompt: "call ghost",
+      settings,
+    });
+    expect(result.output).toBe("Recovered.");
+    const secondReq = seen[1] as { messages: Array<{ role: string; content: string }> };
+    expect(secondReq.messages.find((m) => m.role === "tool")?.content).toContain(
+      "Unknown tool: ghost"
+    );
+  });
+});
+
+describe("AgentRuntime Regulatory Mode", () => {
+  const ANSWER =
+    "Records must be kept for seven years after the close of the fiscal year [SRC-001].";
+
+  it("routes regulatory turns through the registry pipeline and returns a manifest", async () => {
+    const registry = new ValidatedSourceRegistry(path.join(dir, "sources.db"));
+    registry.ingestText({
+      id: "SRC-100",
+      title: "SMF Retention Standard",
+      text: RETENTION,
+      uri: "file:///corpus/retention.md",
+      version: "1",
+      approvedBy: "legal",
+    });
+
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { regulatory: { enabled: true } },
+      dir
+    );
+    const { provider } = providerWith([{ content: ANSWER, toolCalls: [] }]);
+    const turns: Array<{ role: string; content: string }> = [];
+    const runtime = buildRuntime({
+      provider,
+      settings,
+      registry,
+      memory: {
+        appendTurn: async (r) => {
+          turns.push({ role: r.role, content: r.content });
+        },
+      },
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "reg-1",
+      userPrompt: "How long are records kept?",
+      settings,
+    });
+    expect(result.regulatoryPassed).toBe(true);
+    expect(result.manifest?.citations[0].sourceId).toBe("SRC-100");
+    expect(result.output).toContain("### Validated Sources & Citations");
+    expect(turns.map((t) => t.role)).toEqual(["user", "assistant"]);
+    registry.close();
+  });
+
+  it("abstains without calling the provider when no registry is configured", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { regulatory: { enabled: true } },
+      dir
+    );
+    const { provider, seen } = providerWith([{ content: "unused", toolCalls: [] }]);
+    const runtime = buildRuntime({ provider, settings });
+    const result = await runtime.runTurn({
+      sessionId: "reg-2",
+      userPrompt: "anything",
+      settings,
+    });
+    expect(result.regulatoryPassed).toBe(false);
+    expect(result.output).toBe(ABSTAIN_TEXT);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("returns VERIFICATION_FAILED when the model refuses to cite valid handles", async () => {
+    const registry = new ValidatedSourceRegistry(path.join(dir, "sources.db"));
+    registry.ingestText({
+      id: "SRC-100",
+      title: "SMF Retention Standard",
+      text: RETENTION,
+      uri: "file:///corpus/retention.md",
+      approvedBy: "legal",
+    });
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { regulatory: { enabled: true } },
+      dir
+    );
+    const { provider } = providerWith([
+      { content: "Records are kept for ten years [SRC-777].", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings, registry });
+    const result = await runtime.runTurn({
+      sessionId: "reg-3",
+      userPrompt: "How long are records kept?",
+      settings,
+    });
+    expect(result.regulatoryPassed).toBe(false);
+    expect(result.output).toContain("VERIFICATION_FAILED");
+    registry.close();
+  });
+});
+
+const RETENTION = `# Retention Standard
+
+Records must be kept for seven years after the close of the fiscal year.
+`;

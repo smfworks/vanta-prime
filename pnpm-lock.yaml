@@ -50,6 +50,32 @@ importers:
         specifier: ^22.10.0
         version: 22.20.8
 
+  packages/runtime:
+    dependencies:
+      '@vanta-prime/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@vanta-prime/sources':
+        specifier: workspace:*
+        version: link:../sources
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
+  packages/sources:
+    dependencies:
+      better-sqlite3:
+        specifier: ^13.2.0
+        version: 13.2.0
+    devDependencies:
+      '@types/better-sqlite3':
+        specifier: ^7.6.12
+        version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
 packages:
 
   '@esbuild/aix-ppc64@0.28.2':
