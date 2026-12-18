@@ -1,0 +1,450 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import Docker from "dockerode";
+import { Client as SshClient, type ConnectConfig } from "ssh2";
+import type { ExecOptions, ExecResult, ExecutionBackend } from "./types.js";
+
+const execFileAsync = promisify(execFile);
+
+/* ------------------------------------------------------------------ */
+/* Path confinement helpers                                             */
+/* ------------------------------------------------------------------ */
+
+function realpathDeep(target: string): string {
+  let current = target;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current);
+      return tail.length > 0 ? path.join(real, ...tail) : real;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+      const parent = path.dirname(current);
+      if (parent === current) return target;
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+export function resolveWithin(root: string, relPath: string): string {
+  const rootReal = realpathDeep(path.resolve(root));
+  const candidate = path.resolve(rootReal, relPath);
+  const resolved = realpathDeep(candidate);
+  const rel = path.relative(rootReal, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Path escape blocked: ${relPath}`);
+  }
+  return resolved;
+}
+
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/* ------------------------------------------------------------------ */
+/* LocalBackend                                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Direct child-process execution confined to the workspace directory, with a
+ * stripped environment (PATH plus caller-supplied variables only).
+ */
+export class LocalBackend implements ExecutionBackend {
+  readonly kind = "local" as const;
+  private workspacePath = "";
+
+  async init(workspacePath: string): Promise<void> {
+    this.workspacePath = path.resolve(workspacePath);
+    await fsp.mkdir(this.workspacePath, { recursive: true });
+  }
+
+  private resolveSafe(relPath: string): string {
+    if (!this.workspacePath) throw new Error("LocalBackend not initialized");
+    return resolveWithin(this.workspacePath, relPath);
+  }
+
+  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+    if (!this.workspacePath) throw new Error("LocalBackend not initialized");
+    let cwd = this.workspacePath;
+    if (opts.cwd) cwd = this.resolveSafe(opts.cwd);
+
+    try {
+      const { stdout, stderr } = await execFileAsync("/bin/sh", ["-c", command], {
+        cwd,
+        timeout: opts.timeoutMs ?? 30_000,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          ...(opts.env ?? {}),
+        },
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      return { exitCode: 0, stdout, stderr };
+    } catch (err: unknown) {
+      const e = err as {
+        code?: number | string;
+        stdout?: string;
+        stderr?: string;
+        message?: string;
+        killed?: boolean;
+        signal?: string;
+      };
+      const exitCode = e.signal === "SIGTERM" && e.killed ? 124 : typeof e.code === "number" ? e.code : 1;
+      return {
+        exitCode,
+        stdout: e.stdout ?? "",
+        stderr: e.stderr ?? e.message ?? "Execution failed",
+      };
+    }
+  }
+
+  async readFile(relPath: string): Promise<string> {
+    return fsp.readFile(this.resolveSafe(relPath), "utf8");
+  }
+
+  async writeFile(relPath: string, content: string): Promise<void> {
+    const target = this.resolveSafe(relPath);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, content, "utf8");
+  }
+
+  async teardown(): Promise<void> {
+    // No persistent resources.
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* DockerBackend                                                        */
+/* ------------------------------------------------------------------ */
+
+export interface DockerContainerSpec {
+  image: string;
+  cmd: string[];
+  workingDir: string;
+  binds: string[];
+  networkMode: "none" | "bridge";
+  memoryBytes: number;
+  nanoCpus: number;
+  readOnlyRootfs: boolean;
+  capDrop: string[];
+}
+
+export interface DockerExecHandle {
+  output(): Promise<ExecResult>;
+}
+
+export interface DockerContainerHandle {
+  start(): Promise<void>;
+  exec(
+    command: string,
+    opts: { cwd: string; env?: Record<string, string> }
+  ): Promise<DockerExecHandle>;
+  stop(): Promise<void>;
+  remove(): Promise<void>;
+}
+
+export interface DockerClientHandle {
+  createContainer(spec: DockerContainerSpec): Promise<DockerContainerHandle>;
+}
+
+class DockerodeClient implements DockerClientHandle {
+  private readonly docker = new Docker();
+
+  async createContainer(spec: DockerContainerSpec): Promise<DockerContainerHandle> {
+    const container = await this.docker.createContainer({
+      Image: spec.image,
+      Cmd: spec.cmd,
+      WorkingDir: spec.workingDir,
+      HostConfig: {
+        Binds: spec.binds,
+        NetworkMode: spec.networkMode,
+        Memory: spec.memoryBytes,
+        NanoCpus: spec.nanoCpus,
+        ReadonlyRootfs: spec.readOnlyRootfs,
+        CapDrop: spec.capDrop,
+      },
+    });
+    await container.start();
+
+    return {
+      start: async () => undefined,
+      exec: async (command, opts) => {
+        const exec = await container.exec({
+          Cmd: ["/bin/sh", "-c", command],
+          AttachStdout: true,
+          AttachStderr: true,
+          WorkingDir: opts.cwd,
+          Env: opts.env
+            ? Object.entries(opts.env).map(([k, v]) => `${k}=${v}`)
+            : undefined,
+        });
+
+        const run = async (): Promise<ExecResult> => {
+          const stream = await exec.start({ hijack: true, stdin: false });
+          const stdoutChunks: Buffer[] = [];
+          const stderrChunks: Buffer[] = [];
+          await new Promise<void>((resolve, reject) => {
+            const out = { write: (chunk: Buffer) => stdoutChunks.push(Buffer.from(chunk)) };
+            const errSink = { write: (chunk: Buffer) => stderrChunks.push(Buffer.from(chunk)) };
+            this.docker.modem.demuxStream(
+              stream,
+              out as unknown as NodeJS.WritableStream,
+              errSink as unknown as NodeJS.WritableStream
+            );
+            stream.on("end", () => resolve());
+            stream.on("error", reject);
+          });
+          const inspect = await exec.inspect();
+          return {
+            exitCode: inspect.ExitCode ?? 0,
+            stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+            stderr: Buffer.concat(stderrChunks).toString("utf8"),
+          };
+        };
+
+        return { output: run };
+      },
+      stop: async () => {
+        await container.stop().catch(() => undefined);
+      },
+      remove: async () => {
+        await container.remove({ force: true }).catch(() => undefined);
+      },
+    };
+  }
+}
+
+export interface DockerBackendOptions {
+  image?: string;
+  networkMode?: "none" | "bridge";
+  memoryLimitMb?: number;
+  cpus?: number;
+  client?: DockerClientHandle;
+}
+
+/**
+ * Ephemeral container per task/subagent: bind-mounted workspace, --network=none
+ * by default, read-only root filesystem, all capabilities dropped, 512MB and
+ * 1 vCPU caps unless overridden.
+ */
+export class DockerBackend implements ExecutionBackend {
+  readonly kind = "docker" as const;
+  private readonly client: DockerClientHandle;
+  private readonly image: string;
+  private readonly networkMode: "none" | "bridge";
+  private readonly memoryLimitMb: number;
+  private readonly cpus: number;
+  private container?: DockerContainerHandle;
+  private workspacePath = "";
+
+  constructor(options: DockerBackendOptions = {}) {
+    this.client = options.client ?? new DockerodeClient();
+    this.image = options.image ?? "node:22-alpine";
+    this.networkMode = options.networkMode ?? "none";
+    this.memoryLimitMb = options.memoryLimitMb ?? 512;
+    this.cpus = options.cpus ?? 1;
+  }
+
+  get currentContainer(): DockerContainerHandle | undefined {
+    return this.container;
+  }
+
+  async init(workspacePath: string): Promise<void> {
+    this.workspacePath = path.resolve(workspacePath);
+    await fsp.mkdir(this.workspacePath, { recursive: true });
+
+    this.container = await this.client.createContainer({
+      image: this.image,
+      cmd: ["sleep", "infinity"],
+      workingDir: "/workspace",
+      binds: [`${this.workspacePath}:/workspace:rw`],
+      networkMode: this.networkMode,
+      memoryBytes: this.memoryLimitMb * 1024 * 1024,
+      nanoCpus: Math.round(this.cpus * 1_000_000_000),
+      readOnlyRootfs: true,
+      capDrop: ["ALL"],
+    });
+  }
+
+  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+    if (!this.container) throw new Error("DockerBackend not initialized");
+    let cwd = "/workspace";
+    if (opts.cwd) {
+      const base = "/workspace";
+      const joined = path.posix.resolve(base, opts.cwd);
+      if (joined !== base && !joined.startsWith(`${base}/`)) {
+        throw new Error(`Path escape blocked: ${opts.cwd}`);
+      }
+      cwd = joined;
+    }
+    const handle = await this.container.exec(command, { cwd, env: opts.env });
+    return handle.output();
+  }
+
+  async readFile(relPath: string): Promise<string> {
+    return fsp.readFile(resolveWithin(this.workspacePath, relPath), "utf8");
+  }
+
+  async writeFile(relPath: string, content: string): Promise<void> {
+    const target = resolveWithin(this.workspacePath, relPath);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, content, "utf8");
+  }
+
+  async teardown(): Promise<void> {
+    if (this.container) {
+      await this.container.stop();
+      await this.container.remove();
+      this.container = undefined;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* SshBackend                                                           */
+/* ------------------------------------------------------------------ */
+
+export interface SshExecStream {
+  on(event: "data", cb: (data: Buffer) => void): unknown;
+  on(event: "close", cb: (code: number | null) => void): unknown;
+  on(event: "error", cb: (err: Error) => void): unknown;
+  stderr: { on(event: "data", cb: (data: Buffer) => void): unknown };
+  destroy?(): void;
+}
+
+export interface SshClientLike {
+  on(event: "ready", cb: () => void): unknown;
+  on(event: "error", cb: (err: Error) => void): unknown;
+  connect(config: ConnectConfig): void;
+  exec(
+    command: string,
+    cb: (err: Error | undefined, stream: SshExecStream) => void
+  ): void;
+  end(): void;
+}
+
+export interface SshBackendOptions {
+  clientFactory?: () => SshClientLike;
+}
+
+export class SshBackend implements ExecutionBackend {
+  readonly kind = "ssh" as const;
+  private client?: SshClientLike;
+  private remoteWorkspace = "";
+
+  constructor(
+    private readonly config: ConnectConfig,
+    options: SshBackendOptions = {}
+  ) {
+    if (options.clientFactory) {
+      this.createClient = options.clientFactory;
+    }
+  }
+
+  private createClient: () => SshClientLike = () =>
+    new SshClient() as unknown as SshClientLike;
+
+  private resolveRemote(relPath: string): string {
+    const base = path.posix.normalize(this.remoteWorkspace);
+    const joined = path.posix.resolve(base, relPath);
+    if (joined !== base && !joined.startsWith(`${base}/`)) {
+      throw new Error(`Path escape blocked: ${relPath}`);
+    }
+    return joined;
+  }
+
+  async init(workspacePath: string): Promise<void> {
+    this.remoteWorkspace = path.posix.normalize(workspacePath);
+    this.client = this.createClient();
+
+    const client = this.client!;
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      client.on("ready", () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      });
+      client.on("error", (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      client.connect(this.config);
+    });
+
+    const mkdir = await this.exec(`mkdir -p ${shellQuote(this.remoteWorkspace)}`);
+    if (mkdir.exitCode !== 0) {
+      throw new Error(`Failed to prepare remote workspace: ${mkdir.stderr}`);
+    }
+  }
+
+  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+    if (!this.client) throw new Error("SshBackend not initialized");
+    const dir = opts.cwd ? this.resolveRemote(opts.cwd) : this.remoteWorkspace;
+    const full = `cd ${shellQuote(dir)} || exit 1; ${command}`;
+
+    return new Promise<ExecResult>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      this.client!.exec(full, (err, stream) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        let stdout = "";
+        let stderr = "";
+        const finish = (code: number | null, extra = ""): void => {
+          if (timer) clearTimeout(timer);
+          resolve({
+            exitCode: code ?? 0,
+            stdout,
+            stderr: stderr + extra,
+          });
+        };
+        if (opts.timeoutMs) {
+          timer = setTimeout(() => {
+            stream.destroy?.();
+            finish(124, "timed out");
+          }, opts.timeoutMs);
+          timer.unref?.();
+        }
+        stream.on("data", (d: Buffer) => {
+          stdout += d.toString("utf8");
+        });
+        stream.stderr.on("data", (d: Buffer) => {
+          stderr += d.toString("utf8");
+        });
+        stream.on("close", (code: number | null) => finish(code));
+        stream.on("error", (streamErr: Error) => {
+          if (timer) clearTimeout(timer);
+          reject(streamErr);
+        });
+      });
+    });
+  }
+
+  async readFile(relPath: string): Promise<string> {
+    const target = this.resolveRemote(relPath);
+    const res = await this.exec(`cat ${shellQuote(target)}`);
+    if (res.exitCode !== 0) throw new Error(res.stderr || "Remote read failed");
+    return res.stdout;
+  }
+
+  async writeFile(relPath: string, content: string): Promise<void> {
+    const target = this.resolveRemote(relPath);
+    const b64 = Buffer.from(content, "utf8").toString("base64");
+    const res = await this.exec(
+      `printf %s ${shellQuote(b64)} | base64 -d > ${shellQuote(target)}`
+    );
+    if (res.exitCode !== 0) throw new Error(res.stderr || "Remote write failed");
+  }
+
+  async teardown(): Promise<void> {
+    this.client?.end();
+    this.client = undefined;
+  }
+}

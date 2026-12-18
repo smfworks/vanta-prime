@@ -15,8 +15,11 @@ Vanta Prime is a local-first, secure-by-default autonomous agent platform built 
 - `@vanta-prime/gateway` — a loopback-only (`127.0.0.1:4110`) WebSocket JSON-RPC 2.0 control plane with bearer-token auth, persisted settings (`<workspace>/settings.json`, mode `0600`), policy test calls, regulatory verification and audit inspection.
 - `@vanta-prime/sources` — the Validated Source Registry (`<workspace>/sources.db`). Ingests approved text/JSON files with SHA-256 provenance, chunks them with Markdown heading paths and line ranges, indexes them in SQLite FTS5 (bm25 ranking, sanitized queries) and verifies stored-chunk integrity.
 - `@vanta-prime/runtime` — provider-agnostic inference (OpenAI-compatible provider), a policy-gated tool loop with secret redaction and HITL approval hooks, and the 4-stage **Regulatory Mode** pipeline: constrained registry retrieval → grounded generation at temperature 0 → deterministic citation/coverage/entailment verification with repair loops → appended citation manifest plus an exportable `<filename>.citations.json`.
+- `@vanta-prime/skills` — disk-backed skill registry in the agentskills.io layout (`workspace/skills/<name>/SKILL.md`), progressive disclosure (name/description indexed at startup, body loaded on demand), schema validation, and policy-gated `saveSkill` (`skills.selfModify`, OFF by default).
+- `@vanta-prime/memory` — append-only JSONL transcripts (`workspace/sessions/<id>.jsonl`), `MEMORY.md`, dated notes, and a SQLite FTS5 index with sanitized queries. Durable note writes are gated by `memory.autoPersist`.
+- `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability snapshot taken at spawn so children cannot escalate later).
 
-Later phases (not yet built): skills and memory packages, execution backends and subagents, cron scheduler, ACP server, Black & Electric Blue Operator Console.
+Later phases (not yet built): cron scheduler, ACP server, Black & Electric Blue Operator Console.
 
 ## Quickstart
 
@@ -50,6 +53,9 @@ packages/
   gateway/   @vanta-prime/gateway   loopback WS JSON-RPC control plane
   sources/   @vanta-prime/sources   validated source registry, chunking, FTS5 retrieval
   runtime/   @vanta-prime/runtime   providers, tool loop, Regulatory Mode pipeline
+  skills/    @vanta-prime/skills    SKILL.md loader/validator, policy-gated self-modify
+  memory/    @vanta-prime/memory    JSONL transcripts, MEMORY.md, FTS5 session search
+  backends/  @vanta-prime/backends  local/docker/ssh execution + subagent manager
 ```
 
 ## Regulatory Mode

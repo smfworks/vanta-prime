@@ -1,0 +1,439 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ConnectConfig } from "ssh2";
+import {
+  PolicyEngine,
+  applySettingsPatch,
+  loadDefaultSettings,
+} from "@vanta-prime/policy";
+import {
+  DockerBackend,
+  LocalBackend,
+  SshBackend,
+  SubagentManager,
+  type DockerClientHandle,
+  type DockerContainerSpec,
+  type SshBackendOptions,
+  type SshClientLike,
+  type SshExecStream,
+} from "../index.js";
+
+let dir: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-backends-"));
+});
+
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("LocalBackend", () => {
+  it("executes shell commands confined to the workspace", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    const res = await backend.exec("echo hello");
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.trim()).toBe("hello");
+
+    await backend.writeFile("src/note.txt", "confined write");
+    expect(await backend.readFile("src/note.txt")).toBe("confined write");
+  });
+
+  it("strips host environment variables except PATH and explicit opts.env", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    process.env.VP_TEST_SECRET = "should-not-leak";
+    try {
+      const inherited = await backend.exec('printf %s "$VP_TEST_SECRET"');
+      expect(inherited.stdout).toBe("");
+
+      const explicit = await backend.exec('printf %s "$FOO"', { env: { FOO: "bar" } });
+      expect(explicit.stdout).toBe("bar");
+    } finally {
+      delete process.env.VP_TEST_SECRET;
+    }
+  });
+
+  it("blocks path traversal and symlink escapes", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "secret.txt"), "outside");
+      fs.symlinkSync(outside, path.join(dir, "link"));
+
+      await expect(backend.readFile("../secret.txt")).rejects.toThrow(/escape/);
+      await expect(backend.readFile("link/secret.txt")).rejects.toThrow(/escape/);
+      const cwdRes = await backend.exec("pwd", { cwd: "../" }).catch((e: Error) => e);
+      // ../ resolves to the parent of the workspace, which must be rejected
+      expect(cwdRes instanceof Error || cwdRes.exitCode !== 0).toBeTruthy();
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("reports non-zero exit codes", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    const res = await backend.exec("sh -c 'exit 7'");
+    expect(res.exitCode).toBe(7);
+  });
+});
+
+describe("DockerBackend", () => {
+  function fakeDocker() {
+    const specs: DockerContainerSpec[] = [];
+    const execCalls: Array<{ command: string; cwd: string }> = [];
+    const lifecycle = { stop: 0, remove: 0 };
+    const client: DockerClientHandle = {
+      async createContainer(spec) {
+        specs.push(spec);
+        return {
+          start: async () => undefined,
+          exec: async (command, opts) => {
+            execCalls.push({ command, cwd: opts.cwd });
+            return {
+              output: async () => ({
+                exitCode: 0,
+                stdout: "container-ok",
+                stderr: "",
+              }),
+            };
+          },
+          stop: async () => {
+            lifecycle.stop++;
+          },
+          remove: async () => {
+            lifecycle.remove++;
+          },
+        };
+      },
+    };
+    return { client, specs, execCalls, lifecycle };
+  }
+
+  it("creates a network-isolated, read-only, resource-capped container", async () => {
+    const fake = fakeDocker();
+    const backend = new DockerBackend({ client: fake.client });
+    await backend.init(dir);
+
+    expect(fake.specs).toHaveLength(1);
+    const spec = fake.specs[0];
+    expect(spec.networkMode).toBe("none");
+    expect(spec.readOnlyRootfs).toBe(true);
+    expect(spec.capDrop).toEqual(["ALL"]);
+    expect(spec.memoryBytes).toBe(512 * 1024 * 1024);
+    expect(spec.nanoCpus).toBe(1_000_000_000);
+    expect(spec.binds).toEqual([`${dir}:/workspace:rw`]);
+    expect(spec.workingDir).toBe("/workspace");
+
+    const res = await backend.exec("ls", { cwd: "sub" });
+    expect(res.stdout).toBe("container-ok");
+    expect(fake.execCalls[0]).toEqual({ command: "ls", cwd: "/workspace/sub" });
+
+    await expect(backend.exec("ls", { cwd: "../outside" })).rejects.toThrow(/escape/);
+
+    await backend.teardown();
+    expect(fake.lifecycle).toEqual({ stop: 1, remove: 1 });
+    expect(backend.currentContainer).toBeUndefined();
+  });
+
+  it("reads and writes files inside the bind-mounted workspace", async () => {
+    const fake = fakeDocker();
+    const backend = new DockerBackend({ client: fake.client });
+    await backend.init(dir);
+    await backend.writeFile("notes/a.txt", "hello container");
+    expect(await backend.readFile("notes/a.txt")).toBe("hello container");
+    await expect(backend.writeFile("../x.txt", "x")).rejects.toThrow(/escape/);
+    await backend.teardown();
+  });
+});
+
+class FakeSshStream implements SshExecStream {
+  private dataCb?: (d: Buffer) => void;
+  private closeCb?: (code: number | null) => void;
+  private errorCb?: (e: Error) => void;
+  stderr = {
+    on: (_event: "data", cb: (d: Buffer) => void): unknown => {
+      this.stderrCb = cb;
+      return undefined;
+    },
+  };
+  private stderrCb?: (d: Buffer) => void;
+  on(event: "data" | "close" | "error", cb: unknown): unknown {
+    if (event === "data") this.dataCb = cb as (d: Buffer) => void;
+    if (event === "close") this.closeCb = cb as (code: number | null) => void;
+    if (event === "error") this.errorCb = cb as (e: Error) => void;
+    return undefined;
+  }
+  destroy(): void {
+    this.closeCb?.(130);
+  }
+  emitData(text: string): void {
+    this.dataCb?.(Buffer.from(text));
+  }
+  emitStderr(text: string): void {
+    this.stderrCb?.(Buffer.from(text));
+  }
+  emitClose(code: number): void {
+    this.closeCb?.(code);
+  }
+  emitError(err: Error): void {
+    this.errorCb?.(err);
+  }
+}
+
+class FakeSshClient implements SshClientLike {
+  private handlers = new Map<string, (arg?: unknown) => void>();
+  commands: string[] = [];
+  connectedConfig?: ConnectConfig;
+  ended = false;
+  respond: (command: string) => { code: number; stdout?: string; stderr?: string } =
+    () => ({ code: 0 });
+  on(event: "ready", cb: () => void): unknown;
+  on(event: "error", cb: (err: Error) => void): unknown;
+  on(event: "ready" | "error", cb: (() => void) | ((err: Error) => void)): unknown {
+    this.handlers.set(event, cb as (arg?: unknown) => void);
+    return this;
+  }
+  connect(config: ConnectConfig): void {
+    this.connectedConfig = config;
+    queueMicrotask(() => this.handlers.get("ready")?.());
+  }
+  exec(
+    command: string,
+    cb: (err: Error | undefined, stream: SshExecStream) => void
+  ): void {
+    this.commands.push(command);
+    const spec = this.respond(command);
+    const stream = new FakeSshStream();
+    queueMicrotask(() => {
+      if (spec.stdout) stream.emitData(spec.stdout);
+      if (spec.stderr) stream.emitStderr(spec.stderr);
+      stream.emitClose(spec.code);
+    });
+    cb(undefined, stream);
+  }
+  end(): void {
+    this.ended = true;
+  }
+}
+
+describe("SshBackend", () => {
+  function makeSsh() {
+    const client = new FakeSshClient();
+    const options: SshBackendOptions = { clientFactory: () => client };
+    const backend = new SshBackend(
+      { host: "example.internal", username: "agent" },
+      options
+    );
+    return { client, backend };
+  }
+
+  it("connects, prepares the remote workspace and quotes cwd safely", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+    expect(client.connectedConfig).toMatchObject({
+      host: "example.internal",
+      username: "agent",
+    });
+    expect(client.commands[0]).toBe(
+      "cd '/srv/vp/ws' || exit 1; mkdir -p '/srv/vp/ws'"
+    );
+
+    client.respond = () => ({ code: 0, stdout: "ok" });
+    const res = await backend.exec("echo hi", { cwd: "sub dir" });
+    expect(res.exitCode).toBe(0);
+    expect(client.commands.at(-1)).toBe("cd '/srv/vp/ws/sub dir' || exit 1; echo hi");
+  });
+
+  it("blocks remote path escapes and base64-encodes writes", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.respond = () => ({ code: 0, stdout: "remote-data" });
+    expect(await backend.readFile("file.txt")).toBe("remote-data");
+    expect(client.commands.at(-1)).toBe(
+      "cd '/srv/vp/ws' || exit 1; cat '/srv/vp/ws/file.txt'"
+    );
+
+    await expect(backend.readFile("../../etc/passwd")).rejects.toThrow(/escape/);
+
+    client.respond = () => ({ code: 0 });
+    const content = "line1\nline2 with spaces\n";
+    await backend.writeFile("out.txt", content);
+    const writeCmd = client.commands.at(-1)!;
+    expect(writeCmd).toContain(Buffer.from(content, "utf8").toString("base64"));
+    expect(writeCmd).toContain("> '/srv/vp/ws/out.txt'");
+
+    await backend.teardown();
+    expect(client.ended).toBe(true);
+  });
+});
+
+describe("SubagentManager", () => {
+  function manager(patch?: Parameters<typeof applySettingsPatch>[1], dockerClient?: DockerClientHandle) {
+    let settings = loadDefaultSettings(dir);
+    if (patch) settings = applySettingsPatch(settings, patch, dir);
+    const policy = new PolicyEngine(settings);
+    const mgr = new SubagentManager(dir, policy, {
+      docker: dockerClient ? { client: dockerClient } : undefined,
+    });
+    return { mgr, policy };
+  }
+
+  it("refuses to spawn while subagents.spawn is OFF", async () => {
+    const { mgr } = manager();
+    const result = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "summarize logs",
+      backendKind: "local",
+      regulatoryMode: false,
+    });
+    expect(result.spawned).toBe(false);
+    expect(result.blockedReason).toContain("subagents.spawn");
+  });
+
+  it("spawns an isolated local workspace and runs allowed shell commands", async () => {
+    const { mgr } = manager({
+      capabilities: {
+        "subagents.spawn": { enabled: true, approval: "allow" },
+        "shell.localExec": { enabled: true, approval: "allow" },
+      },
+    });
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "run a check",
+      backendKind: "local",
+      regulatoryMode: false,
+    });
+    expect(spawn.spawned).toBe(true);
+    const run = spawn.run!;
+    expect(run.workspacePath.startsWith(path.join(dir, "subagents"))).toBe(true);
+    expect(fs.existsSync(run.workspacePath)).toBe(true);
+
+    const res = await mgr.runShell(run.runId, "echo hi");
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.trim()).toBe("hi");
+
+    await mgr.teardown(run.runId);
+    expect(mgr.listActive()).toEqual([]);
+  });
+
+  it("narrows capabilities to the parent snapshot and never escalates later", async () => {
+    const { mgr, policy } = manager({
+      capabilities: { "subagents.spawn": { enabled: true, approval: "allow" } },
+    });
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "review",
+      backendKind: "local",
+      regulatoryMode: false,
+    });
+    expect(spawn.spawned).toBe(true);
+
+    // Parent later enables shell; the already-spawned child must not gain it.
+    policy.updateSettings(
+      applySettingsPatch(
+        policy.getSettings(),
+        { capabilities: { "shell.localExec": { enabled: true, approval: "allow" } } },
+        dir
+      )
+    );
+    const res = await mgr.runShell(spawn.run!.runId, "echo hi");
+    expect(res.exitCode).toBe(126);
+    expect(res.stderr).toContain("CAPABILITY_NARROWED");
+    await mgr.teardown(spawn.run!.runId);
+  });
+
+  it("requires an approval decision for ask-mode spawning", async () => {
+    const { mgr } = manager({
+      capabilities: { "subagents.spawn": { enabled: true } },
+    });
+    const noApproval = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "x",
+      backendKind: "local",
+      regulatoryMode: false,
+    });
+    expect(noApproval.spawned).toBe(false);
+
+    const approved = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "x",
+      backendKind: "local",
+      regulatoryMode: false,
+      approval: async () => true,
+    });
+    expect(approved.spawned).toBe(true);
+    await mgr.teardown(approved.run!.runId);
+  });
+
+  it("gates Docker subagents on both spawn and backends.docker capabilities", async () => {
+    const specs: DockerContainerSpec[] = [];
+    const dockerClient: DockerClientHandle = {
+      async createContainer(spec) {
+        specs.push(spec);
+        return {
+          start: async () => undefined,
+          exec: async () => ({
+            output: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+          }),
+          stop: async () => undefined,
+          remove: async () => undefined,
+        };
+      },
+    };
+    const { mgr } = manager(
+      {
+        capabilities: {
+          "subagents.spawn": { enabled: true, approval: "allow" },
+          "backends.docker": { enabled: true, approval: "allow" },
+        },
+      },
+      dockerClient
+    );
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "isolated work",
+      backendKind: "docker",
+      regulatoryMode: false,
+    });
+    expect(spawn.spawned).toBe(true);
+    expect(specs).toHaveLength(1);
+    expect(specs[0].networkMode).toBe("none");
+    expect(spawn.run!.backend.kind).toBe("docker");
+    await mgr.teardown(spawn.run!.runId);
+  });
+
+  it("blocks Docker subagents when only subagents.spawn is enabled", async () => {
+    const { mgr } = manager(
+      {
+        capabilities: { "subagents.spawn": { enabled: true, approval: "allow" } },
+      },
+      {
+        createContainer: async () => {
+          throw new Error("should not be called");
+        },
+      }
+    );
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "isolated work",
+      backendKind: "docker",
+      regulatoryMode: false,
+    });
+    expect(spawn.spawned).toBe(false);
+    expect(spawn.blockedReason).toContain("backends.docker");
+  });
+});

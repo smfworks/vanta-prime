@@ -3,3 +3,6 @@ packages:
 allowBuilds:
   better-sqlite3: true
   esbuild: true
+  cpu-features: true
+  protobufjs: true
+  ssh2: true
