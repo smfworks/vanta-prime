@@ -75,6 +75,30 @@ describe("LocalBackend", () => {
     }
   });
 
+  it("blocks writes through dangling symlinks that point outside the workspace", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "secret.txt"), "outside");
+      fs.symlinkSync(path.join(outside, "created.txt"), path.join(dir, "dangling-file"));
+      fs.symlinkSync(path.join(outside, "created-dir"), path.join(dir, "dangling-dir"));
+      fs.mkdirSync(path.join(outside, "nested"));
+
+      await expect(backend.writeFile("dangling-file", "payload")).rejects.toThrow(/escape/);
+      await expect(backend.writeFile("dangling-dir/file.txt", "payload")).rejects.toThrow(/escape/);
+      expect(fs.existsSync(path.join(outside, "created.txt"))).toBe(false);
+      expect(fs.existsSync(path.join(outside, "created-dir"))).toBe(false);
+      await expect(backend.readFile("dangling-file")).rejects.toThrow(/escape/);
+
+      fs.symlinkSync(path.join(outside, "nested"), path.join(dir, "dir-link"));
+      await expect(backend.writeFile("dir-link/../escaped.txt", "payload")).rejects.toThrow(/escape/);
+      expect(fs.existsSync(path.join(outside, "escaped.txt"))).toBe(false);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("reports non-zero exit codes", async () => {
     const backend = new LocalBackend();
     await backend.init(dir);

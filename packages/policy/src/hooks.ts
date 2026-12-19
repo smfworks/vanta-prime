@@ -63,6 +63,8 @@ export interface PolicyVerdict {
 export interface PolicyEngineOptions {
   audit?: AuditLog;
   hookTimeoutMs?: number;
+  /** Exact secret values (for example the gateway bearer token) to redact from tool output. */
+  redactionSecrets?: readonly string[];
 }
 
 /* ------------------------------------------------------------------ */
@@ -99,32 +101,68 @@ export function globToRegExp(pattern: string): RegExp {
   return new RegExp(`(?:^|/)${body}$`);
 }
 
+function splitPathSegments(target: string): string[] {
+  return target.split(path.sep).filter((segment) => segment.length > 0);
+}
+
 /**
- * Resolves symlinks for a path that may not exist yet by walking up to the
- * deepest existing ancestor.
+ * Resolves every existing symlink in a path, including dangling symlinks whose
+ * targets do not exist yet. `fs.realpathSync` throws on a dangling link, so a
+ * component-wise walk is required to keep writes from escaping through one.
  */
-function realpathDeep(target: string): string {
-  let current = target;
-  const tail: string[] = [];
-  for (;;) {
+export function resolveRealPath(target: string, maxSymlinks = 40): string {
+  const absolute = path.isAbsolute(target) ? target : path.resolve(target);
+  const root = path.parse(absolute).root;
+  let resolved = root;
+  const pending = splitPathSegments(absolute.slice(root.length));
+  let followed = 0;
+
+  while (pending.length > 0) {
+    const segment = pending.shift()!;
+    if (segment === ".") continue;
+    if (segment === "..") {
+      resolved = path.dirname(resolved);
+      continue;
+    }
+
+    const next = path.join(resolved, segment);
+    let stats: fs.Stats;
     try {
-      const real = fs.realpathSync(current);
-      return tail.length > 0 ? path.join(real, ...tail) : real;
+      stats = fs.lstatSync(next);
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        throw err;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+      resolved = next;
+      continue;
+    }
+
+    if (stats.isSymbolicLink()) {
+      followed += 1;
+      if (followed > maxSymlinks) {
+        throw new Error("Too many levels of symbolic links while resolving path");
       }
-      const parent = path.dirname(current);
-      if (parent === current) return target;
-      tail.unshift(path.basename(current));
-      current = parent;
+      const linkTarget = fs.readlinkSync(next);
+      if (path.isAbsolute(linkTarget)) {
+        resolved = path.parse(linkTarget).root;
+        pending.unshift(...splitPathSegments(linkTarget.slice(resolved.length)));
+      } else {
+        pending.unshift(...splitPathSegments(linkTarget));
+      }
+    } else {
+      resolved = next;
     }
   }
+
+  return resolved;
 }
 
 function workspaceRootReal(workspaceRoot: string): string {
-  return realpathDeep(path.resolve(workspaceRoot));
+  return resolveRealPath(path.resolve(workspaceRoot));
+}
+
+function isWithinRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 export type ConfinementResult =
@@ -137,10 +175,12 @@ export function confineToWorkspace(
   blockedPatterns: readonly string[]
 ): ConfinementResult {
   const root = workspaceRootReal(workspaceRoot);
-  const candidate = path.resolve(root, targetPath);
+  const candidate = path.isAbsolute(targetPath)
+    ? targetPath
+    : `${root}${path.sep}${targetPath}`;
   let resolved: string;
   try {
-    resolved = realpathDeep(candidate);
+    resolved = resolveRealPath(candidate);
   } catch (err: unknown) {
     return {
       ok: false,
@@ -149,8 +189,7 @@ export function confineToWorkspace(
     };
   }
 
-  const rel = path.relative(root, resolved);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (!isWithinRoot(root, resolved)) {
     return {
       ok: false,
       code: "PATH_TRAVERSAL_BLOCKED",
@@ -162,7 +201,10 @@ export function confineToWorkspace(
     .slice(root.length)
     .replaceAll(path.sep, "/")
     .replace(/^\/+/, "");
-  for (const pattern of blockedPatterns) {
+  const effectivePatterns = blockedPatterns.includes(".gateway-token")
+    ? blockedPatterns
+    : [...blockedPatterns, ".gateway-token"];
+  for (const pattern of effectivePatterns) {
     if (globToRegExp(pattern).test(relPosix) || globToRegExp(pattern).test(resolved)) {
       return {
         ok: false,
@@ -417,11 +459,15 @@ export class PolicyEngine {
   private settings: VantaSecuritySettings;
   private readonly audit: AuditLog;
   private readonly hookTimeoutMs: number;
+  private readonly redactionSecrets: readonly string[];
 
   constructor(settings: VantaSecuritySettings, options: PolicyEngineOptions = {}) {
     this.settings = settings;
     this.audit = options.audit ?? new AuditLog(":memory:");
     this.hookTimeoutMs = options.hookTimeoutMs ?? 1000;
+    this.redactionSecrets = (options.redactionSecrets ?? []).filter(
+      (secret) => typeof secret === "string" && secret.length >= 8
+    );
     this.registerHook(capabilityGateHook);
     this.registerHook(workspaceConfinementHook);
     this.registerHook(networkAllowlistHook);
@@ -592,6 +638,14 @@ export class PolicyEngine {
         };
       }
     }
+
+    for (const secret of this.redactionSecrets) {
+      if (current.includes(secret)) {
+        current = current.split(secret).join("[REDACTED]");
+        if (!flags.includes("secrets_redacted")) flags.push("secrets_redacted");
+      }
+    }
+
     return { output: current, auditFlags: flags };
   }
 

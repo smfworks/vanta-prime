@@ -180,6 +180,8 @@ export const CapabilitiesSchema = z.preprocess((value) => {
 }, capabilitiesObjectSchema);
 
 export const DEFAULT_BLOCKED_PATH_PATTERNS = [
+  ".gateway-token",
+  ".gateway-token.*",
   ".env",
   ".env.*",
   "*.pem",

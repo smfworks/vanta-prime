@@ -780,6 +780,94 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     ).toBe(false);
   });
 
+  it("blocks reads of .gateway-token through the sensitive path policy", async () => {
+    fs.writeFileSync(path.join(workspace, ".gateway-token"), `${TOKEN}\n`);
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "tc-token", name: "fs_read", arguments: { path: ".gateway-token" } },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "token read handled", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-token-read",
+      prompt: "read gateway token",
+    });
+    const body = result.result as {
+      output: string;
+      blockedTools: Array<{ toolName: string; code: string; reason: string }>;
+    };
+    expect(body.blockedTools).toHaveLength(1);
+    expect(body.blockedTools[0].code).toBe("SENSITIVE_FILE_BLOCKED");
+    expect(toolMessages[0]).toContain("SENSITIVE_FILE_BLOCKED");
+    expect(toolMessages[0]).not.toContain(TOKEN);
+  });
+
+  it("redacts the bare gateway token from shell output", async () => {
+    fs.writeFileSync(path.join(workspace, ".gateway-token"), `${TOKEN}\n`);
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-token-shell",
+                name: "shell_exec",
+                arguments: { command: "cat .gateway-token" },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "token shell handled", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-token-shell",
+      prompt: "print gateway token",
+    });
+    const body = result.result as {
+      output: string;
+      blockedTools: unknown[];
+    };
+    expect(body.output).toBe("token shell handled");
+    expect(body.blockedTools).toEqual([]);
+    expect(toolMessages[0]).toContain("[REDACTED]");
+    expect(toolMessages[0]).not.toContain(TOKEN);
+  });
+
   it("shows a diff preview for fs_write approvals and skips writes when denied", async () => {
     fs.writeFileSync(path.join(workspace, "draft.txt"), "old\n");
     const toolMessages: string[] = [];
