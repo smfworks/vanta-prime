@@ -1,15 +1,42 @@
 # Vanta Prime
 
-Vanta Prime is a local-first, secure-by-default autonomous agent platform built by **SMF Works**. It is an original codebase written for Linux first, licensed MIT (`Copyright (c) 2026 SMF Works`).
+<p align="center">
+  <img src="docs/assets/vanta-prime-hero.jpg" alt="Vanta Prime by SMF Works: a matte black sphere above a glowing blue pedestal, with pillars for local-first Linux native, secure-by-default, and autonomous agents." width="100%">
+</p>
 
-## What is here today (Phases 1–4)
+Vanta Prime is an autonomous AI agent platform that **SMF Works** is building from scratch as a proof of concept. It is an original, Linux-first codebase — not a fork, wrapper, or add-on — designed to run on your machine, start locked down, and act only through capabilities an operator turns on.
+
+This is early development work. The repository is at v0.1.0, with four implementation phases behind it. The architecture, APIs, storage formats, and capability set will change. Treat it as a reference design and a testbed for autonomous-agent security, not as production software.
+
+The platform pairs an OpenAI-compatible model provider with a local control plane: a loopback-only gateway, a policy engine, a validated source registry, disk skills, memory with search, execution backends, a cron scheduler, a stdio ACP server, and a React Operator Console. The agent reads and writes workspace files, runs shell commands, fetches URLs, delegates work to subagents, and produces citation-verified Regulatory Mode replies — each action behind a named permission an operator sets.
+
+## Agent capabilities at present
+
+Every privilege is a named capability selector. All twelve start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
+
+| Capability selector | What it lets the agent do | Risk | Default approval |
+| --- | --- | --- | --- |
+| `filesystem.readWorkspace` | Read files strictly inside the active workspace root. | low | allow |
+| `filesystem.writeWorkspace` | Create or modify files strictly inside the active workspace root. | medium | ask |
+| `shell.localExec` | Execute shell commands on the local backend. | high | ask |
+| `backends.docker` | Provision isolated Docker containers for execution and subagents. | medium | ask |
+| `backends.ssh` | Run commands and transfer files on registered remote hosts. | high | ask |
+| `network.outboundHttp` | Make outbound HTTP/S requests, restricted by the domain allowlist when set. | medium | ask |
+| `subagents.spawn` | Delegate work to isolated child agents. | medium | ask |
+| `skills.selfModify` | Create or refine `SKILL.md` files on disk. | medium | ask |
+| `scheduler.cronWrite` | Create, edit, or delete scheduled jobs. | medium | ask |
+| `channels.externalSend` | Deliver messages and reports to external channels. | high | ask |
+| `acp.remoteTransport` | Expose the ACP server beyond local stdio over WebSocket/HTTP. | high | ask |
+| `memory.autoPersist` | Write durable notes to `MEMORY.md` and the notes directory. | low | allow |
+
+## What exists today (Phases 1–4)
 
 - `@vanta-prime/policy` — the security core.
-  - Twelve capability selectors (`filesystem.readWorkspace`, `filesystem.writeWorkspace`, `shell.localExec`, `backends.docker`, `backends.ssh`, `network.outboundHttp`, `subagents.spawn`, `skills.selfModify`, `scheduler.cronWrite`, `channels.externalSend`, `acp.remoteTransport`, `memory.autoPersist`). Every selector is **OFF** on a fresh install.
+  - Twelve capability selectors (see the table above). Every selector is **OFF** on a fresh install.
   - Per-capability HITL approval mode (`ask` or `allow`); a disabled capability is always `deny`.
   - Fail-closed `PolicyEngine`. Built-in hooks run in priority order: capability gate (0), workspace confinement (10), outbound network allowlist (15), secret redaction (20), destructive shell interceptor (30). A hook that throws or times out blocks the tool call.
-  - Workspace confinement resolves symlinks and blocks credential files (`.env`, `*.pem`, `*.key`, `id_rsa*`, `.ssh/*`, `.aws/credentials`, `.config/gcloud/*`, configurable).
-  - Secret scrubbing for API keys, bearer tokens, GitHub/OpenAI/Slack tokens and private key blocks before tool output reaches model context.
+  - Workspace confinement resolves symlinks and blocks credential files (`.gateway-token`, `.env`, `*.pem`, `*.key`, `id_rsa*`, `.ssh/*`, `.aws/credentials`, `.config/gcloud/*`, configurable).
+  - Secret scrubbing for API keys, bearer tokens, GitHub/OpenAI/Slack tokens, private key blocks, and exact configured secrets such as the gateway token before tool output reaches model context.
   - Hash-chained SQLite audit log (`prev_hash` → `entry_hash`) with `verifyChain()` tamper detection.
   - Regulatory Mode citation verifier (`[SRC-###]` handles, fail-closed hold when no validated sources exist).
 - `@vanta-prime/gateway` — a loopback-only (`127.0.0.1:4110`) WebSocket JSON-RPC 2.0 control plane with bearer-token auth, persisted settings (`<workspace>/settings.json`, mode `0600`), policy test calls, regulatory verification and audit inspection.
