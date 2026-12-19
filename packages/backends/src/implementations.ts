@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import Docker from "dockerode";
 import { Client as SshClient, type ConnectConfig } from "ssh2";
+import { resolveRealPath } from "@vanta-prime/policy";
 import type { ExecOptions, ExecResult, ExecutionBackend } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -13,30 +14,18 @@ const execFileAsync = promisify(execFile);
 /* Path confinement helpers                                             */
 /* ------------------------------------------------------------------ */
 
-function realpathDeep(target: string): string {
-  let current = target;
-  const tail: string[] = [];
-  for (;;) {
-    try {
-      const real = fs.realpathSync(current);
-      return tail.length > 0 ? path.join(real, ...tail) : real;
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
-      const parent = path.dirname(current);
-      if (parent === current) return target;
-      tail.unshift(path.basename(current));
-      current = parent;
-    }
-  }
-}
-
 export function resolveWithin(root: string, relPath: string): string {
-  const rootReal = realpathDeep(path.resolve(root));
-  const candidate = path.resolve(rootReal, relPath);
-  const resolved = realpathDeep(candidate);
+  const rootReal = resolveRealPath(path.resolve(root));
+  const candidate = path.isAbsolute(relPath)
+    ? relPath
+    : `${rootReal}${path.sep}${relPath}`;
+  const resolved = resolveRealPath(candidate);
   const rel = path.relative(rootReal, resolved);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (
+    rel === ".." ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
     throw new Error(`Path escape blocked: ${relPath}`);
   }
   return resolved;

@@ -121,7 +121,14 @@ export async function createGateway(
   const store = new SettingsStore(workspaceRoot);
   let settings = store.loadSync();
   const audit = new AuditLog(path.join(workspaceRoot, "vanta.db"));
-  const policy = new PolicyEngine(settings, { audit });
+  const policy = new PolicyEngine(settings, {
+    audit,
+    redactionSecrets: [
+      token,
+      ...(options.llmApiKey ? [options.llmApiKey] : []),
+      ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
+    ],
+  });
   const clients = new Set<WebSocket>();
 
   const registry = new ValidatedSourceRegistry(

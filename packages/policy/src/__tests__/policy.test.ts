@@ -17,7 +17,11 @@ let workspace: string;
 
 function makeEngine(
   patch?: Parameters<typeof applySettingsPatch>[1],
-  opts?: { auditPath?: string; hookTimeoutMs?: number }
+  opts?: {
+    auditPath?: string;
+    hookTimeoutMs?: number;
+    redactionSecrets?: readonly string[];
+  }
 ): { policy: PolicyEngine; settings: VantaSecuritySettings } {
   let settings = loadDefaultSettings(workspace);
   if (patch) settings = applySettingsPatch(settings, patch, workspace);
@@ -25,6 +29,7 @@ function makeEngine(
   const policy = new PolicyEngine(settings, {
     audit,
     hookTimeoutMs: opts?.hookTimeoutMs,
+    redactionSecrets: opts?.redactionSecrets,
   });
   return { policy, settings };
 }
@@ -147,6 +152,31 @@ describe("workspace confinement", () => {
     }
   });
 
+  it("blocks dangling symlinks whose targets escape the workspace", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    try {
+      fs.symlinkSync(path.join(outside, "new.txt"), path.join(workspace, "dangling-file"));
+      fs.symlinkSync(path.join(outside, "new-dir"), path.join(workspace, "dangling-dir"));
+      const { policy } = makeEngine({
+        capabilities: { "filesystem.writeWorkspace": { enabled: true, approval: "allow" } },
+      });
+
+      for (const target of ["dangling-file", "dangling-dir/file.txt"]) {
+        const verdict = await policy.evaluate(
+          ctx({
+            toolName: "fs_write",
+            requiredCapability: "filesystem.writeWorkspace",
+            args: { path: target },
+          })
+        );
+        expect(verdict.action).toBe("block");
+        expect(verdict.blockedBy?.code).toBe("PATH_TRAVERSAL_BLOCKED");
+      }
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("allows in-workspace paths that do not exist yet", async () => {
     const { policy } = makeEngine({
       capabilities: { "filesystem.writeWorkspace": { enabled: true, approval: "allow" } },
@@ -162,6 +192,7 @@ describe("workspace confinement", () => {
   });
 
   it.each([
+    ".gateway-token",
     ".env",
     ".env.local",
     "certs/server.pem",
@@ -291,6 +322,17 @@ describe("secret redaction", () => {
     const result = await policy.redactOutput(ctx({}), "ordinary output");
     expect(result.output).toBe("ordinary output");
     expect(result.auditFlags).toEqual([]);
+  });
+
+  it("redacts an exact configured secret without a key label or token prefix", async () => {
+    const gatewayToken = "gp_0123456789abcdef0123456789abcdef";
+    const { policy } = makeEngine(undefined, { redactionSecrets: [gatewayToken] });
+    const result = await policy.redactOutput(
+      ctx({}),
+      `first line\n${gatewayToken}\nlast line`
+    );
+    expect(result.output).toBe("first line\n[REDACTED]\nlast line");
+    expect(result.auditFlags).toContain("secrets_redacted");
   });
 });
 
