@@ -305,10 +305,24 @@ export interface SshExecStream {
   destroy?(): void;
 }
 
+export interface SshSftpStatsLike {
+  isSymbolicLink(): boolean;
+}
+
+export interface SshSftpLike {
+  lstat(
+    path: string,
+    cb: (err: Error | undefined, stats: SshSftpStatsLike) => void
+  ): void;
+  readlink(path: string, cb: (err: Error | undefined, target: string) => void): void;
+  end?(): void;
+}
+
 export interface SshClientLike {
   on(event: "ready", cb: () => void): unknown;
   on(event: "error", cb: (err: Error) => void): unknown;
   connect(config: ConnectConfig): void;
+  sftp(cb: (err: Error | undefined, sftp: SshSftpLike) => void): void;
   exec(
     command: string,
     cb: (err: Error | undefined, stream: SshExecStream) => void
@@ -328,8 +342,10 @@ function isRemoteWithin(root: string, candidate: string): boolean {
 export class SshBackend implements ExecutionBackend {
   readonly kind = "ssh" as const;
   private client?: SshClientLike;
+  private sftp?: SshSftpLike;
   private remoteWorkspace = "";
   private remoteWorkspaceReal = "";
+  private readonly maxSftpSymlinks = 40;
 
   constructor(
     private readonly config: ConnectConfig,
@@ -347,6 +363,115 @@ export class SshBackend implements ExecutionBackend {
     const base = this.remoteWorkspaceReal || path.posix.normalize(this.remoteWorkspace);
     if (path.posix.isAbsolute(relPath)) return relPath;
     return `${base}/${relPath}`;
+  }
+
+  private openSftp(): Promise<SshSftpLike> {
+    if (!this.client) throw new Error("SshBackend not initialized");
+    return new Promise<SshSftpLike>((resolve, reject) => {
+      this.client!.sftp((err, sftp) => {
+        if (err) {
+          reject(new Error(`Failed to open remote SFTP session: ${err.message}`));
+          return;
+        }
+        this.sftp = sftp;
+        resolve(sftp);
+      });
+    });
+  }
+
+  private sftpLstat(sftp: SshSftpLike, target: string): Promise<SshSftpStatsLike> {
+    return new Promise<SshSftpStatsLike>((resolve, reject) => {
+      sftp.lstat(target, (err, stats) => {
+        if (err) reject(err);
+        else resolve(stats);
+      });
+    });
+  }
+
+  private sftpReadlink(sftp: SshSftpLike, target: string): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      sftp.readlink(target, (err, link) => {
+        if (err) reject(err);
+        else resolve(link);
+      });
+    });
+  }
+
+  private static sftpNotFound(err: unknown): boolean {
+    const code = (err as { code?: number | string } | null)?.code;
+    return code === 2 || code === "ENOENT" || code === "ENOTDIR";
+  }
+
+  private resolutionError(label: string, err: unknown): Error {
+    const detail = err instanceof Error ? err.message : String(err);
+    return new Error(`Remote path resolution failed for ${label}: ${detail}`);
+  }
+
+  private async resolveRemotePath(target: string, label: string): Promise<string> {
+    if (!this.sftp) throw new Error("SshBackend not initialized");
+    if (!target.startsWith("/")) {
+      throw this.resolutionError(label, "path must be absolute");
+    }
+    if (target.includes("\0")) {
+      throw this.resolutionError(label, "path contains a null byte");
+    }
+
+    const sftp = this.sftp;
+    const stack: string[] = [];
+    const pending = target.split("/").filter((part) => part.length > 0);
+    let symlinks = 0;
+
+    while (pending.length > 0) {
+      const part = pending.shift()!;
+      if (part === "" || part === ".") continue;
+      if (part === "..") {
+        stack.pop();
+        continue;
+      }
+
+      const candidate =
+        stack.length === 0 ? `/${part}` : `/${stack.join("/")}/${part}`;
+      let stats: SshSftpStatsLike;
+      try {
+        stats = await this.sftpLstat(sftp, candidate);
+      } catch (err) {
+        if (SshBackend.sftpNotFound(err)) {
+          stack.push(part);
+          for (const rest of pending) {
+            if (rest === "" || rest === ".") continue;
+            if (rest === "..") stack.pop();
+            else stack.push(rest);
+          }
+          pending.length = 0;
+          break;
+        }
+        throw this.resolutionError(label, err);
+      }
+
+      if (stats.isSymbolicLink()) {
+        symlinks += 1;
+        if (symlinks > this.maxSftpSymlinks) {
+          throw this.resolutionError(label, "too many levels of symbolic links");
+        }
+        let linkTarget: string;
+        try {
+          linkTarget = await this.sftpReadlink(sftp, candidate);
+        } catch (err) {
+          throw this.resolutionError(label, err);
+        }
+        if (!linkTarget) {
+          throw this.resolutionError(label, "empty symbolic link target");
+        }
+        if (linkTarget.startsWith("/")) stack.length = 0;
+        const linkParts = linkTarget.split("/").filter((linkPart) => linkPart.length > 0);
+        pending.unshift(...linkParts);
+        continue;
+      }
+
+      stack.push(part);
+    }
+
+    return stack.length === 0 ? "/" : `/${stack.join("/")}`;
   }
 
   private runRemote(full: string, timeoutMs?: number): Promise<ExecResult> {
@@ -391,24 +516,10 @@ export class SshBackend implements ExecutionBackend {
     });
   }
 
-  private async realpathRemote(target: string, label: string): Promise<string> {
-    const res = await this.runRemote(`realpath -m -- ${shellQuote(target)}`);
-    if (res.exitCode !== 0) {
-      throw new Error(
-        `Remote path resolution failed for ${label}: ${res.stderr.trim() || "realpath failed"}`
-      );
-    }
-    const resolved = res.stdout.replace(/\r?\n$/, "");
-    if (!resolved.startsWith("/")) {
-      throw new Error(`Remote path resolution failed for ${label}`);
-    }
-    return resolved;
-  }
-
   private async resolveRemoteReal(relPath: string): Promise<string> {
     if (!this.remoteWorkspaceReal) throw new Error("SshBackend not initialized");
     const lexical = this.resolveRemote(relPath);
-    const resolved = await this.realpathRemote(lexical, relPath);
+    const resolved = await this.resolveRemotePath(lexical, relPath);
     if (!isRemoteWithin(this.remoteWorkspaceReal, resolved)) {
       throw new Error(`Path escape blocked: ${relPath}`);
     }
@@ -436,11 +547,22 @@ export class SshBackend implements ExecutionBackend {
       client.connect(this.config);
     });
 
+    await this.openSftp();
+    if (!this.remoteWorkspace.startsWith("/")) {
+      const cwd = await this.runRemote("pwd -P");
+      const base = cwd.stdout.trim();
+      if (cwd.exitCode !== 0 || !base.startsWith("/")) {
+        throw new Error("Unable to resolve remote workspace path");
+      }
+      this.remoteWorkspace = path.posix.normalize(
+        path.posix.join(base, this.remoteWorkspace)
+      );
+    }
     const mkdir = await this.runRemote(`mkdir -p ${shellQuote(this.remoteWorkspace)}`);
     if (mkdir.exitCode !== 0) {
       throw new Error(`Failed to prepare remote workspace: ${mkdir.stderr}`);
     }
-    this.remoteWorkspaceReal = await this.realpathRemote(
+    this.remoteWorkspaceReal = await this.resolveRemotePath(
       this.remoteWorkspace,
       workspacePath
     );
@@ -474,6 +596,8 @@ export class SshBackend implements ExecutionBackend {
   }
 
   async teardown(): Promise<void> {
+    this.sftp?.end?.();
+    this.sftp = undefined;
     this.client?.end();
     this.client = undefined;
     this.remoteWorkspaceReal = "";
