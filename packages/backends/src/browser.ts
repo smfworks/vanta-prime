@@ -65,6 +65,41 @@ function stripIpv6Brackets(host: string): string {
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
+export function selectBlockedEntry(
+  blocked: readonly string[],
+  target: URL
+): string | undefined {
+  if (blocked.length === 0) return undefined;
+  const href = scrubSecrets(target.toString());
+  const exact = blocked.find((entry) => {
+    const space = entry.indexOf(" ");
+    return space > 0 && entry.slice(space + 1).startsWith(`${href}: `);
+  });
+  if (exact) return exact;
+
+  const marker = `//${target.host}${target.pathname}`;
+  const pathMatch = blocked.find((entry) => {
+    const index = entry.indexOf(marker);
+    if (index === -1) return false;
+    const next = entry[index + marker.length];
+    return (
+      next === undefined ||
+      next === "?" ||
+      next === ":" ||
+      next === "/" ||
+      next === "#" ||
+      next === " "
+    );
+  });
+  if (pathMatch) return pathMatch;
+
+  const authority = scrubSecrets(target.host);
+  const connect = blocked.find((entry) =>
+    entry.startsWith(`CONNECT ${authority}:`)
+  );
+  return connect ?? blocked[0];
+}
+
 export function sanitizeBlockedRequests(entries: readonly string[]): string[] {
   const out: string[] = [];
   let remaining = BROWSER_MAX_BLOCKED_REQUEST_CHARS;
@@ -446,8 +481,9 @@ export class BrowserAutomation {
           waitUntil: "domcontentloaded",
           timeout: BROWSER_NAVIGATION_TIMEOUT_MS,
         });
-        if (current.blocked.length > 0) {
-          throw new Error(`Browser navigation blocked: ${current.blocked.at(-1)}`);
+        const blocked = selectBlockedEntry(current.blocked, parsed);
+        if (blocked) {
+          throw new Error(`Browser navigation blocked: ${blocked}`);
         }
         return this.readPageSummary(current, response?.status() ?? null);
       } catch (err) {
@@ -455,8 +491,9 @@ export class BrowserAutomation {
           throw new Error(current.redirectError);
         }
         await current.page.goto("about:blank", { timeout: 2000 }).catch(() => {});
-        if (current.blocked.length > 0) {
-          throw new Error(`Browser navigation blocked: ${current.blocked.at(-1)}`);
+        const blocked = selectBlockedEntry(current.blocked, parsed);
+        if (blocked) {
+          throw new Error(`Browser navigation blocked: ${blocked}`);
         }
         throw err;
       }

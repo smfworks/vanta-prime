@@ -7,6 +7,7 @@ import {
   BrowserAutomation,
   BROWSER_CHROMIUM_PATH,
   sanitizeBlockedRequests,
+  selectBlockedEntry,
 } from "../browser.js";
 
 const executablePath = process.env.VANTA_CHROMIUM ?? BROWSER_CHROMIUM_PATH;
@@ -151,6 +152,20 @@ describeBrowser("browser automation confinement", () => {
     } finally {
       await empty.close();
     }
+  });
+});
+
+describe("blocked navigation error selection", () => {
+  it("selects the requested URL entry instead of a late favicon block", () => {
+    const target = new URL(
+      "http://localhost:40161/final?access_token=supersecretvalue123456"
+    );
+    const targetEntry =
+      "GET http://localhost:40161/final?access_token=[REDACTED]: Host 'localhost' is not in the outbound domain allowlist.";
+    const faviconEntry =
+      "GET http://localhost:40161/favicon.ico: Host 'localhost' is not in the outbound domain allowlist.";
+    expect(selectBlockedEntry([targetEntry, faviconEntry], target)).toBe(targetEntry);
+    expect(selectBlockedEntry([faviconEntry, targetEntry], target)).toBe(targetEntry);
   });
 });
 
