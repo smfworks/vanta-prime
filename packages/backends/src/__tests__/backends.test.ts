@@ -18,6 +18,8 @@ import {
   type SshBackendOptions,
   type SshClientLike,
   type SshExecStream,
+  type SshSftpLike,
+  type SshSftpStatsLike,
 } from "../index.js";
 
 let dir: string;
@@ -210,11 +212,59 @@ class FakeSshStream implements SshExecStream {
   }
 }
 
+class FakeSshStats implements SshSftpStatsLike {
+  constructor(private readonly symlink: boolean) {}
+  isSymbolicLink(): boolean {
+    return this.symlink;
+  }
+  isDirectory(): boolean {
+    return !this.symlink;
+  }
+}
+
+class FakeSftp implements SshSftpLike {
+  ended = false;
+  constructor(private readonly client: FakeSshClient) {}
+  lstat(
+    target: string,
+    cb: (err: Error | undefined, stats: SshSftpStatsLike) => void
+  ): void {
+    queueMicrotask(() => {
+      const error = this.client.sftpErrors.get(target);
+      if (error) {
+        cb(Object.assign(new Error(error.message), { code: error.code }), undefined as never);
+        return;
+      }
+      cb(
+        undefined,
+        new FakeSshStats(this.client.sftpLinks.has(target))
+      );
+    });
+  }
+  readlink(target: string, cb: (err: Error | undefined, link: string) => void): void {
+    queueMicrotask(() => {
+      const link = this.client.sftpLinks.get(target);
+      if (link === undefined) {
+        cb(Object.assign(new Error("Invalid argument"), { code: 22 }), "");
+        return;
+      }
+      cb(undefined, link);
+    });
+  }
+  end(): void {
+    this.ended = true;
+  }
+}
+
 class FakeSshClient implements SshClientLike {
   private handlers = new Map<string, (arg?: unknown) => void>();
   commands: string[] = [];
   connectedConfig?: ConnectConfig;
   ended = false;
+  sftpLinks = new Map<string, string>();
+  sftpErrors = new Map<string, { code: number; message: string }>();
+  sftpOpened = false;
+  sftpInstance?: FakeSftp;
   respond: (command: string) => { code: number; stdout?: string; stderr?: string } =
     () => ({ code: 0 });
   on(event: "ready", cb: () => void): unknown;
@@ -227,12 +277,17 @@ class FakeSshClient implements SshClientLike {
     this.connectedConfig = config;
     queueMicrotask(() => this.handlers.get("ready")?.());
   }
+  sftp(cb: (err: Error | undefined, sftp: SshSftpLike) => void): void {
+    this.sftpOpened = true;
+    this.sftpInstance = new FakeSftp(this);
+    queueMicrotask(() => cb(undefined, this.sftpInstance!));
+  }
   exec(
     command: string,
     cb: (err: Error | undefined, stream: SshExecStream) => void
   ): void {
     this.commands.push(command);
-    const spec = this.respond(command);
+    const spec = this.specFor(command);
     const stream = new FakeSshStream();
     queueMicrotask(() => {
       if (spec.stdout) stream.emitData(spec.stdout);
@@ -240,6 +295,9 @@ class FakeSshClient implements SshClientLike {
       stream.emitClose(spec.code);
     });
     cb(undefined, stream);
+  }
+  private specFor(command: string): { code: number; stdout?: string; stderr?: string } {
+    return this.respond(command);
   }
   end(): void {
     this.ended = true;
@@ -264,14 +322,30 @@ describe("SshBackend", () => {
       host: "example.internal",
       username: "agent",
     });
-    expect(client.commands[0]).toBe(
-      "cd '/srv/vp/ws' || exit 1; mkdir -p '/srv/vp/ws'"
-    );
+    expect(client.commands[0]).toBe("mkdir -p '/srv/vp/ws'");
+    expect(client.commands).toHaveLength(1);
+    expect(client.sftpOpened).toBe(true);
 
     client.respond = () => ({ code: 0, stdout: "ok" });
     const res = await backend.exec("echo hi", { cwd: "sub dir" });
     expect(res.exitCode).toBe(0);
     expect(client.commands.at(-1)).toBe("cd '/srv/vp/ws/sub dir' || exit 1; echo hi");
+  });
+
+  it("resolves a relative workspace path to an absolute path before confinement", async () => {
+    const { client, backend } = makeSsh();
+    client.respond = (command) =>
+      command === "pwd -P" ? { code: 0, stdout: "/home/agent\n" } : { code: 0 };
+    await backend.init("workspace");
+
+    expect(client.commands[0]).toBe("pwd -P");
+    expect(client.commands[1]).toBe("mkdir -p '/home/agent/workspace'");
+    client.respond = () => ({ code: 0, stdout: "ok" });
+    const res = await backend.exec("echo hi");
+    expect(res.exitCode).toBe(0);
+    expect(client.commands.at(-1)).toBe(
+      "cd '/home/agent/workspace' || exit 1; echo hi"
+    );
   });
 
   it("blocks remote path escapes and base64-encodes writes", async () => {
@@ -295,6 +369,99 @@ describe("SshBackend", () => {
 
     await backend.teardown();
     expect(client.ended).toBe(true);
+    expect(client.sftpInstance?.ended).toBe(true);
+  });
+
+  it("blocks remote symlink escapes for reads and writes", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.sftpLinks.set("/srv/vp/ws/link", "/outside");
+    client.respond = () => ({ code: 0, stdout: "outside-secret" });
+    await expect(backend.readFile("link/secret.txt")).rejects.toThrow(/escape/);
+    expect(client.commands.some((command) => command.includes("cat "))).toBe(false);
+
+    client.sftpLinks.set("/srv/vp/ws/dangling-file", "/outside/created.txt");
+    client.sftpLinks.set("/srv/vp/ws/dangling-dir", "/outside/created-dir");
+    client.sftpLinks.set("/srv/vp/ws/dir-link", "/outside/dir");
+    client.respond = () => ({ code: 0 });
+    await expect(backend.writeFile("dangling-file", "payload")).rejects.toThrow(/escape/);
+    await expect(backend.writeFile("dangling-dir/file.txt", "payload")).rejects.toThrow(
+      /escape/
+    );
+    await expect(backend.writeFile("dir-link/../escaped.txt", "payload")).rejects.toThrow(
+      /escape/
+    );
+    expect(client.commands.some((command) => command.includes("base64 -d"))).toBe(false);
+  });
+
+  it("blocks remote cwd symlink escapes and allows in-workspace symlinks", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.sftpLinks.set("/srv/vp/ws/link", "/outside");
+    client.respond = () => ({ code: 0, stdout: "should-not-run" });
+    await expect(backend.exec("pwd", { cwd: "link" })).rejects.toThrow(/escape/);
+    expect(client.commands.some((command) => command.includes("pwd"))).toBe(false);
+
+    client.sftpLinks.set("/srv/vp/ws/safe-link", "/srv/vp/ws/real.txt");
+    client.respond = () => ({ code: 0, stdout: "safe-data" });
+    expect(await backend.readFile("safe-link")).toBe("safe-data");
+    expect(client.commands.at(-1)).toBe(
+      "cd '/srv/vp/ws' || exit 1; cat '/srv/vp/ws/real.txt'"
+    );
+  });
+
+  it("fails closed when remote path resolution fails", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.sftpErrors.set("/srv/vp/ws/file.txt", {
+      code: 13,
+      message: "Permission denied",
+    });
+    client.respond = () => ({ code: 0, stdout: "should-not-run" });
+    await expect(backend.readFile("file.txt")).rejects.toThrow(
+      /Remote path resolution failed/
+    );
+    expect(client.commands.some((command) => command.includes("cat "))).toBe(false);
+  });
+
+  it("allows a missing in-workspace target and blocks a missing outside target", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.sftpErrors.set("/srv/vp/ws/new.txt", {
+      code: 2,
+      message: "No such file or directory",
+    });
+    client.respond = () => ({ code: 0 });
+    await backend.writeFile("new.txt", "payload");
+    expect(client.commands.at(-1)).toContain("> '/srv/vp/ws/new.txt'");
+
+    const commandCount = client.commands.length;
+    client.sftpLinks.set("/srv/vp/ws/dangling-dir", "/outside/created-dir");
+    client.sftpErrors.set("/outside/created-dir", {
+      code: 2,
+      message: "No such file or directory",
+    });
+    await expect(backend.writeFile("dangling-dir/file.txt", "payload")).rejects.toThrow(
+      /escape/
+    );
+    expect(client.commands).toHaveLength(commandCount);
+  });
+
+  it("fails closed when remote symlink resolution loops", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.sftpLinks.set("/srv/vp/ws/loop-a", "/srv/vp/ws/loop-b");
+    client.sftpLinks.set("/srv/vp/ws/loop-b", "/srv/vp/ws/loop-a");
+    client.respond = () => ({ code: 0, stdout: "should-not-run" });
+    await expect(backend.readFile("loop-a")).rejects.toThrow(
+      /Remote path resolution failed.*too many levels/i
+    );
+    expect(client.commands.some((command) => command.includes("cat "))).toBe(false);
   });
 });
 
