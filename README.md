@@ -10,6 +10,14 @@ This is early development work. The repository is at v0.1.0, with four implement
 
 The platform pairs an OpenAI-compatible model provider with a local control plane: a loopback-only gateway, a policy engine, a validated source registry, disk skills, memory with search, execution backends, a cron scheduler, a stdio ACP server, and a React Operator Console. The agent reads and writes workspace files, runs shell commands, fetches URLs, delegates work to subagents, and produces citation-verified Regulatory Mode replies — each action behind a named permission an operator sets.
 
+## Operator Console
+
+The Black & Electric Blue Operator Console at first run: 0/12 capabilities online, 0 validated sources, 0 scheduled jobs, and 0 audit events.
+
+<p align="center">
+  <img src="docs/assets/vanta-prime-console.jpg" alt="Vanta Prime v0.1.0 Operator Console in its empty state: Gateway Online, Regulatory Off, twelve Security Posture capability cards all off and marked STANDBY, and empty Operator Stream, Validated Sources, Scheduled Jobs, and Policy Audit Trail panels." width="64%">
+</p>
+
 ## Agent capabilities at present
 
 Every privilege is a named capability selector. All twelve start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
