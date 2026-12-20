@@ -21,6 +21,9 @@ export const BROWSER_MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const BROWSER_MAX_SESSIONS = 4;
 export const BROWSER_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 export const BROWSER_MAX_URL_CHARS = 2_048;
+export const BROWSER_MAX_BLOCKED_REQUESTS = 50;
+export const BROWSER_MAX_BLOCKED_REQUEST_CHARS = 4_000;
+export const BROWSER_MAX_ERROR_CHARS = 4_000;
 export const BROWSER_MAX_SELECTOR_CHARS = 512;
 export const BROWSER_MAX_TYPE_CHARS = 4_000;
 export const BROWSER_VIEWPORT = { width: 1280, height: 720 } as const;
@@ -62,6 +65,19 @@ function stripIpv6Brackets(host: string): string {
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
+export function sanitizeBlockedRequests(entries: readonly string[]): string[] {
+  const out: string[] = [];
+  let remaining = BROWSER_MAX_BLOCKED_REQUEST_CHARS;
+  for (const entry of entries.slice(0, BROWSER_MAX_BLOCKED_REQUESTS)) {
+    if (remaining <= 0) break;
+    const scrubbed = scrubSecrets(entry);
+    const piece = scrubbed.slice(0, remaining);
+    out.push(piece);
+    remaining -= piece.length;
+  }
+  return out;
+}
+
 function isPrivateAddress(address: string): boolean {
   const bare = stripIpv6Brackets(address);
   const family = net.isIP(bare);
@@ -99,7 +115,7 @@ function parseBrowserUrl(raw: string): URL {
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error(`Unable to parse URL '${raw}'.`);
+    throw new Error(`Unable to parse URL '${scrubSecrets(raw)}'.`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Browser automation supports only http and https URLs.");
@@ -257,8 +273,15 @@ class SessionProxy {
 
   private recordBlock(method: string, raw: string, err: unknown): string {
     const reason = err instanceof Error ? err.message : String(err);
-    this.options.onBlocked(`${method} ${raw}: ${reason}`);
-    return reason;
+    const safeReason = scrubSecrets(reason).slice(0, BROWSER_MAX_ERROR_CHARS);
+    const safeRaw = scrubSecrets(raw).slice(0, BROWSER_MAX_ERROR_CHARS);
+    this.options.onBlocked(
+      `${method} ${safeRaw}: ${safeReason}`.slice(
+        0,
+        BROWSER_MAX_BLOCKED_REQUEST_CHARS
+      )
+    );
+    return safeReason;
   }
 
   private async handleHttp(
@@ -546,7 +569,10 @@ export class BrowserAutomation {
     const proxy = new SessionProxy({
       getAllowlist: () => this.getNetworkAllowlist(),
       allowPrivateNetwork: this.allowPrivateNetwork,
-      onBlocked: (entry) => blocked.push(entry),
+      onBlocked: (entry) => {
+        if (blocked.length >= BROWSER_MAX_BLOCKED_REQUESTS) return;
+        blocked.push(entry.slice(0, BROWSER_MAX_BLOCKED_REQUEST_CHARS));
+      },
     });
     await proxy.start();
     let context: BrowserContext;
@@ -621,7 +647,8 @@ export class BrowserAutomation {
       return await Promise.race([fn(session), timeout]);
     } catch (err) {
       if (timedOut) await this.closeSessionInternal(sessionId);
-      throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(scrubSecrets(message).slice(0, BROWSER_MAX_ERROR_CHARS));
     } finally {
       if (timer) clearTimeout(timer);
       release();
@@ -633,8 +660,8 @@ export class BrowserAutomation {
     const title = await session.page.title().catch(() => "");
     return {
       url: scrubSecrets(session.page.url()),
-      title: scrubSecrets(title.slice(0, 300)),
-      blockedRequests: [...session.blocked],
+      title: scrubSecrets(title).slice(0, 300),
+      blockedRequests: sanitizeBlockedRequests(session.blocked),
     };
   }
 

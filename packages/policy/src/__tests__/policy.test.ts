@@ -281,6 +281,35 @@ describe("outbound network allowlist", () => {
     expect(allowed.action).toBe("allow");
   });
 
+  it("normalizes bracketed IPv6 allowlist entries on both sides", async () => {
+    const { policy } = makeEngine({
+      capabilities: {
+        "browser.automation": { enabled: true, approval: "allow" },
+        "network.outboundHttp": { enabled: true, approval: "allow" },
+      },
+      network: { allowlist: ["[::1]", "2001:db8::1"] },
+    });
+    const bracketedAllowed = await policy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "http://[::1]/" },
+      })
+    );
+    expect(bracketedAllowed.action).toBe("allow");
+
+    const unbracketedAllowed = await policy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "http://[2001:db8::1]/" },
+      })
+    );
+    expect(unbracketedAllowed.action).toBe("allow");
+  });
+
   it("permits any host when no allowlist is configured", async () => {
     const { policy } = makeEngine({
       capabilities: { "network.outboundHttp": { enabled: true, approval: "allow" } },

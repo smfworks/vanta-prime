@@ -314,10 +314,17 @@ const BROWSER_TOOLS = new Set([
   "browser_screenshot",
 ]);
 
+function normalizeAllowlistHost(host: string): string {
+  const trimmed = host.trim().toLowerCase();
+  return trimmed.startsWith("[") && trimmed.endsWith("]")
+    ? trimmed.slice(1, -1)
+    : trimmed;
+}
+
 export function hostMatchesAllowlist(host: string, allowlist: readonly string[]): boolean {
-  const normalizedHost = host.toLowerCase();
+  const normalizedHost = normalizeAllowlistHost(host);
   return allowlist.some((entry) => {
-    const pattern = entry.toLowerCase().trim();
+    const pattern = normalizeAllowlistHost(entry);
     if (!pattern) return false;
     if (pattern.startsWith("*.")) {
       const suffix = pattern.slice(1); // ".example.com"
@@ -370,7 +377,7 @@ export const networkAllowlistHook: ToolPolicyHook = {
         action: "block",
         code: "INVALID_URL",
         severity: "warn",
-        reason: `Unable to parse URL '${rawUrl}'.`,
+        reason: `Unable to parse URL '${scrubSecrets(rawUrl)}'.`,
       };
     }
 
@@ -399,7 +406,7 @@ export const networkAllowlistHook: ToolPolicyHook = {
         action: "block",
         code: "DOMAIN_NOT_ALLOWLISTED",
         severity: "warn",
-        reason: `Host '${host}' is not in the outbound domain allowlist.`,
+        reason: `Host '${scrubSecrets(host)}' is not in the outbound domain allowlist.`,
       };
     }
     return { action: "allow" };

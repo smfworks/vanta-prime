@@ -3,7 +3,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BrowserAutomation, BROWSER_CHROMIUM_PATH } from "../browser.js";
+import {
+  BrowserAutomation,
+  BROWSER_CHROMIUM_PATH,
+  sanitizeBlockedRequests,
+} from "../browser.js";
 
 const executablePath = process.env.VANTA_CHROMIUM ?? BROWSER_CHROMIUM_PATH;
 const hasChromium = fs.existsSync(executablePath);
@@ -33,6 +37,11 @@ beforeAll(async () => {
     if (url.pathname === "/final") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<html><head><title>Final</title></head><body><p>Final page</p></body></html>");
+      return;
+    }
+    if (url.pathname === "/long-title") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<html><head><title>${"a".repeat(270)} access_token=supersecretvalue123456</title></head><body>long title</body></html>`);
       return;
     }
     if (url.pathname === "/redirect") {
@@ -112,6 +121,24 @@ describeBrowser("browser automation confinement", () => {
     expect(png.byteLength).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
+  it("scrubs secrets from blocked request logs and navigation errors", async () => {
+    const port = new URL(baseUrl).port;
+    const blockedUrl = `http://localhost:${port}/final?access_token=supersecretvalue123456`;
+    const error = await browser.navigate("session-1", blockedUrl).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/blocked/i);
+    expect(message).not.toContain("supersecretvalue123456");
+    expect(message).toContain("[REDACTED]");
+  });
+
+  it("scrubs page titles before slicing them", async () => {
+    const page = await browser.navigate("session-1", `${baseUrl}/long-title`);
+    expect(page.title).toContain("access_token=[REDACTED]");
+    expect(page.title).not.toContain("supersecretvalue123456");
+    expect(page.title).not.toContain("supersec");
+  });
+
   it("requires an allowlist at the request layer", async () => {
     const empty = new BrowserAutomation({
       workspaceRoot: workspace,
@@ -124,5 +151,20 @@ describeBrowser("browser automation confinement", () => {
     } finally {
       await empty.close();
     }
+  });
+});
+
+describe("blocked request sanitization", () => {
+  it("scrubs secrets and caps entries and characters", () => {
+    const entries = Array.from(
+      { length: 60 },
+      (_, i) => `GET https://example.com/${i}?access_token=supersecretvalue123456`
+    );
+    const sanitized = sanitizeBlockedRequests(entries);
+    expect(sanitized.length).toBeLessThanOrEqual(50);
+    expect(sanitized.length).toBeGreaterThan(0);
+    expect(sanitized.join("").length).toBeLessThanOrEqual(4_000);
+    expect(sanitized.join("")).not.toContain("supersecretvalue123456");
+    expect(sanitized.join("")).toContain("[REDACTED]");
   });
 });
