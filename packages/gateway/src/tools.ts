@@ -71,6 +71,25 @@ export function registerCoreTools(
   });
 
   runtime.registerTool({
+    name: "fs_delete",
+    description:
+      "Delete one regular file inside the workspace. Does not delete directories or follow symlinks.",
+    requiredCapability: "filesystem.deleteWorkspace",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Workspace-relative file path." },
+      },
+      required: ["path"],
+    },
+    async execute(args) {
+      const relPath = requireString(args, "path");
+      await localBackend.deleteFile(relPath);
+      return JSON.stringify({ deleted: true, path: relPath });
+    },
+  });
+
+  runtime.registerTool({
     name: "shell_exec",
     description: "Run a shell command in the workspace.",
     requiredCapability: "shell.localExec",

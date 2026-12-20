@@ -156,7 +156,7 @@ describe("gateway RPC surface", () => {
     const result = settings.result as {
       capabilities: Record<string, { enabled: boolean }>;
     };
-    expect(Object.keys(result.capabilities)).toHaveLength(12);
+    expect(Object.keys(result.capabilities)).toHaveLength(13);
     expect(
       Object.values(result.capabilities).every((cap) => !cap.enabled)
     ).toBe(true);
@@ -724,6 +724,7 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     expect(seenToolNames[0]).toEqual([
       "fs_read",
       "fs_write",
+      "fs_delete",
       "shell_exec",
       "web_fetch",
     ]);
@@ -937,6 +938,170 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     const audit = await c.rpc("audit.tail", { limit: 20 });
     const events = (audit.result as { events: Array<{ code?: string }> }).events;
     expect(events.some((e) => e.code === "APPROVAL_DENIED")).toBe(true);
+  });
+
+  it("previews a deletion diff and deletes only after approval", async () => {
+    fs.writeFileSync(path.join(workspace, "obsolete.txt"), "remove me\n");
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-delete",
+                name: "fs_delete",
+                arguments: { path: "obsolete.txt" },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "delete handled", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 2000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.deleteWorkspace",
+      enabled: true,
+    });
+
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-delete",
+      prompt: "delete obsolete file",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "fs_delete",
+      2000
+    );
+    const approval = requested.approval as {
+      id: string;
+      args: Record<string, unknown>;
+      diffPreview?: string;
+      riskLevel: string;
+    };
+    expect(approval.args).toEqual({ path: "obsolete.txt" });
+    expect(approval.riskLevel).toBe("high");
+    expect(approval.diffPreview).toContain("--- a/obsolete.txt");
+    expect(approval.diffPreview).toContain("+++ b/obsolete.txt");
+    expect(approval.diffPreview).toContain("-remove me");
+    expect(fs.existsSync(path.join(workspace, "obsolete.txt"))).toBe(true);
+
+    await c.rpc("approval.respond", { id: approval.id, approved: true });
+    const result = await promptPromise;
+    const body = result.result as {
+      output: string;
+      blockedTools: unknown[];
+    };
+    expect(body.output).toBe("delete handled");
+    expect(body.blockedTools).toEqual([]);
+    expect(fs.existsSync(path.join(workspace, "obsolete.txt"))).toBe(false);
+    expect(JSON.parse(toolMessages[0])).toEqual({
+      deleted: true,
+      path: "obsolete.txt",
+    });
+  });
+
+  it("blocks fs_delete when the capability is OFF and leaves the file in place", async () => {
+    fs.writeFileSync(path.join(workspace, "obsolete.txt"), "remove me\n");
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-delete-off",
+                name: "fs_delete",
+                arguments: { path: "obsolete.txt" },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "delete blocked", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-delete-off",
+      prompt: "delete obsolete file",
+    });
+    const body = result.result as {
+      output: string;
+      blockedTools: Array<{ toolName: string; code: string; reason: string }>;
+    };
+    expect(body.output).toBe("delete blocked");
+    expect(body.blockedTools[0]).toMatchObject({
+      toolName: "fs_delete",
+      code: "CAPABILITY_DISABLED",
+    });
+    expect(body.blockedTools[0].reason).toContain("filesystem.deleteWorkspace");
+    expect(toolMessages[0]).toContain("CAPABILITY_DISABLED");
+    expect(fs.existsSync(path.join(workspace, "obsolete.txt"))).toBe(true);
+  });
+
+  it("blocks fs_delete on blocked credential paths even in allow mode", async () => {
+    fs.writeFileSync(path.join(workspace, ".gateway-token"), "secret-token\n");
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-delete-token",
+                name: "fs_delete",
+                arguments: { path: ".gateway-token" },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "delete token blocked", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.deleteWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-delete-token",
+      prompt: "delete gateway token",
+    });
+    const body = result.result as {
+      output: string;
+      blockedTools: Array<{ toolName: string; code: string; reason: string }>;
+    };
+    expect(body.output).toBe("delete token blocked");
+    expect(body.blockedTools[0]).toMatchObject({
+      toolName: "fs_delete",
+      code: "SENSITIVE_FILE_BLOCKED",
+    });
+    expect(toolMessages[0]).toContain("SENSITIVE_FILE_BLOCKED");
+    expect(toolMessages[0]).not.toContain("secret-token");
+    expect(fs.existsSync(path.join(workspace, ".gateway-token"))).toBe(true);
   });
 
   it("fails closed when an agent.prompt tool approval times out", async () => {

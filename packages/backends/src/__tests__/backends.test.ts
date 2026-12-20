@@ -101,6 +101,37 @@ describe("LocalBackend", () => {
     }
   });
 
+  it("deletes a single regular file and refuses directories, symlinks, and escapes", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    await backend.writeFile("notes.txt", "delete me");
+    await backend.deleteFile("notes.txt");
+    expect(fs.existsSync(path.join(dir, "notes.txt"))).toBe(false);
+    await expect(backend.deleteFile("notes.txt")).rejects.toThrow(/not found/i);
+
+    fs.mkdirSync(path.join(dir, "folder"));
+    await expect(backend.deleteFile("folder")).rejects.toThrow(/single regular file/i);
+    expect(fs.existsSync(path.join(dir, "folder"))).toBe(true);
+
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "secret.txt"), "outside");
+      fs.writeFileSync(path.join(dir, "inside.txt"), "inside");
+      fs.symlinkSync(path.join(dir, "inside.txt"), path.join(dir, "inside-link"));
+      fs.symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "outside-link"));
+      fs.symlinkSync(outside, path.join(dir, "outside-dir"));
+
+      await expect(backend.deleteFile("inside-link")).rejects.toThrow(/symlink/i);
+      await expect(backend.deleteFile("outside-link")).rejects.toThrow(/escape/i);
+      await expect(backend.deleteFile("outside-dir/secret.txt")).rejects.toThrow(/escape/i);
+      await expect(backend.deleteFile("../outside-file.txt")).rejects.toThrow(/escape/i);
+      expect(fs.existsSync(path.join(dir, "inside.txt"))).toBe(true);
+      expect(fs.existsSync(path.join(outside, "secret.txt"))).toBe(true);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("reports non-zero exit codes", async () => {
     const backend = new LocalBackend();
     await backend.init(dir);

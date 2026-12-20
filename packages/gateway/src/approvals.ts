@@ -91,8 +91,36 @@ function previewDiff(
   blockedPatterns: readonly string[]
 ): string | undefined {
   const target = input.args.path;
+  if (typeof target !== "string") return undefined;
+
+  if (input.toolName === "fs_delete") {
+    const deleteConfined = confineToWorkspace(workspaceRoot, target, blockedPatterns);
+    if (!deleteConfined.ok) {
+      return `Diff preview unavailable: ${deleteConfined.reason}`;
+    }
+    const deleteRel = path
+      .relative(fs.realpathSync(workspaceRoot), deleteConfined.resolved)
+      .replaceAll(path.sep, "/");
+    try {
+      const candidate = path.resolve(workspaceRoot, target);
+      if (fs.lstatSync(candidate).isSymbolicLink()) {
+        return `Delete preview unavailable: '${deleteRel}' is a symlink. Only a single regular file is supported.`;
+      }
+      const stats = fs.statSync(deleteConfined.resolved);
+      if (!stats.isFile()) return "Delete preview unavailable: not a regular file.";
+      if (stats.size > 256 * 1024) {
+        return "File will be removed (preview truncated: file larger than 256 KB).";
+      }
+      const before = fs.readFileSync(deleteConfined.resolved, "utf8");
+      const diff = makeUnifiedDiff(deleteRel, before, "");
+      return diff ?? "File is empty and will be removed.";
+    } catch {
+      return "File will be removed.";
+    }
+  }
+
   const next = input.args.content;
-  if (typeof target !== "string" || typeof next !== "string") return undefined;
+  if (typeof next !== "string") return undefined;
   if (!["fs_write", "skill_create", "skill_refine"].includes(input.toolName)) {
     return undefined;
   }

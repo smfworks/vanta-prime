@@ -3,12 +3,13 @@ import path from "node:path";
 import { z } from "zod";
 
 /**
- * The twelve privileged capabilities of Vanta Prime.
+ * The privileged capabilities of Vanta Prime.
  * Every selector defaults to OFF (enabled: false) on a fresh install.
  */
 export const CAPABILITY_KEYS = [
   "filesystem.readWorkspace",
   "filesystem.writeWorkspace",
+  "filesystem.deleteWorkspace",
   "shell.localExec",
   "backends.docker",
   "backends.ssh",
@@ -46,6 +47,12 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     label: "Write workspace files",
     description: "Create or modify files strictly inside the active workspace root.",
     risk: "medium",
+    defaultApproval: "ask",
+  },
+  "filesystem.deleteWorkspace": {
+    label: "Delete workspace files",
+    description: "Delete single regular files strictly inside the active workspace root. Never recursive.",
+    risk: "high",
     defaultApproval: "ask",
   },
   "shell.localExec": {

@@ -101,6 +101,29 @@ export class LocalBackend implements ExecutionBackend {
     await fsp.writeFile(target, content, "utf8");
   }
 
+  async deleteFile(relPath: string): Promise<void> {
+    if (!this.workspacePath) throw new Error("LocalBackend not initialized");
+    const candidate = path.resolve(this.workspacePath, relPath);
+    const resolved = resolveWithin(this.workspacePath, relPath);
+
+    let entry: fs.Stats;
+    try {
+      entry = await fsp.lstat(candidate);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error(`File not found: ${relPath}`);
+      }
+      throw err;
+    }
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing to delete symlink '${relPath}'. Only a single regular file is supported.`);
+    }
+    if (!entry.isFile()) {
+      throw new Error(`Refusing to delete non-file '${relPath}'. Only a single regular file is supported.`);
+    }
+    await fsp.unlink(resolved);
+  }
+
   async teardown(): Promise<void> {
     // No persistent resources.
   }
