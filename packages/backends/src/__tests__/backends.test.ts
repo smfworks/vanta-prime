@@ -215,6 +215,7 @@ class FakeSshClient implements SshClientLike {
   commands: string[] = [];
   connectedConfig?: ConnectConfig;
   ended = false;
+  realpathMap: Record<string, string | null> = {};
   respond: (command: string) => { code: number; stdout?: string; stderr?: string } =
     () => ({ code: 0 });
   on(event: "ready", cb: () => void): unknown;
@@ -232,7 +233,7 @@ class FakeSshClient implements SshClientLike {
     cb: (err: Error | undefined, stream: SshExecStream) => void
   ): void {
     this.commands.push(command);
-    const spec = this.respond(command);
+    const spec = this.specFor(command);
     const stream = new FakeSshStream();
     queueMicrotask(() => {
       if (spec.stdout) stream.emitData(spec.stdout);
@@ -240,6 +241,19 @@ class FakeSshClient implements SshClientLike {
       stream.emitClose(spec.code);
     });
     cb(undefined, stream);
+  }
+  private specFor(command: string): { code: number; stdout?: string; stderr?: string } {
+    const match = /^realpath -m -- '(.+)'$/.exec(command);
+    if (!match) return this.respond(command);
+    const target = match[1].replaceAll("'\\''", "'");
+    if (!Object.prototype.hasOwnProperty.call(this.realpathMap, target)) {
+      return { code: 0, stdout: `${path.posix.normalize(target)}\n` };
+    }
+    const resolved = this.realpathMap[target];
+    if (resolved === null) {
+      return { code: 1, stderr: `realpath: ${target}: cannot resolve\n` };
+    }
+    return { code: 0, stdout: `${resolved}\n` };
   }
   end(): void {
     this.ended = true;
@@ -264,9 +278,8 @@ describe("SshBackend", () => {
       host: "example.internal",
       username: "agent",
     });
-    expect(client.commands[0]).toBe(
-      "cd '/srv/vp/ws' || exit 1; mkdir -p '/srv/vp/ws'"
-    );
+    expect(client.commands[0]).toBe("mkdir -p '/srv/vp/ws'");
+    expect(client.commands[1]).toBe("realpath -m -- '/srv/vp/ws'");
 
     client.respond = () => ({ code: 0, stdout: "ok" });
     const res = await backend.exec("echo hi", { cwd: "sub dir" });
@@ -295,6 +308,58 @@ describe("SshBackend", () => {
 
     await backend.teardown();
     expect(client.ended).toBe(true);
+  });
+
+  it("blocks remote symlink escapes for reads and writes", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.realpathMap["/srv/vp/ws/link/secret.txt"] = "/outside/secret.txt";
+    client.respond = () => ({ code: 0, stdout: "outside-secret" });
+    await expect(backend.readFile("link/secret.txt")).rejects.toThrow(/escape/);
+    expect(client.commands.some((command) => command.includes("cat "))).toBe(false);
+
+    client.realpathMap["/srv/vp/ws/dangling-file"] = "/outside/created.txt";
+    client.realpathMap["/srv/vp/ws/dangling-dir/file.txt"] = "/outside/created-dir/file.txt";
+    client.realpathMap["/srv/vp/ws/dir-link/../escaped.txt"] = "/outside/escaped.txt";
+    client.respond = () => ({ code: 0 });
+    await expect(backend.writeFile("dangling-file", "payload")).rejects.toThrow(/escape/);
+    await expect(backend.writeFile("dangling-dir/file.txt", "payload")).rejects.toThrow(
+      /escape/
+    );
+    await expect(backend.writeFile("dir-link/../escaped.txt", "payload")).rejects.toThrow(
+      /escape/
+    );
+    expect(client.commands.some((command) => command.includes("base64 -d"))).toBe(false);
+  });
+
+  it("blocks remote cwd symlink escapes and allows in-workspace symlinks", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.realpathMap["/srv/vp/ws/link"] = "/outside";
+    client.respond = () => ({ code: 0, stdout: "should-not-run" });
+    await expect(backend.exec("pwd", { cwd: "link" })).rejects.toThrow(/escape/);
+    expect(client.commands.some((command) => command.includes("pwd"))).toBe(false);
+
+    client.realpathMap["/srv/vp/ws/safe-link"] = "/srv/vp/ws/real.txt";
+    client.respond = () => ({ code: 0, stdout: "safe-data" });
+    expect(await backend.readFile("safe-link")).toBe("safe-data");
+    expect(client.commands.at(-1)).toBe(
+      "cd '/srv/vp/ws' || exit 1; cat '/srv/vp/ws/real.txt'"
+    );
+  });
+
+  it("fails closed when remote path resolution fails", async () => {
+    const { client, backend } = makeSsh();
+    await backend.init("/srv/vp/ws");
+
+    client.realpathMap["/srv/vp/ws/file.txt"] = null;
+    client.respond = () => ({ code: 0, stdout: "should-not-run" });
+    await expect(backend.readFile("file.txt")).rejects.toThrow(
+      /Remote path resolution failed/
+    );
+    expect(client.commands.some((command) => command.includes("cat "))).toBe(false);
   });
 });
 

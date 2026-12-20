@@ -320,10 +320,16 @@ export interface SshBackendOptions {
   clientFactory?: () => SshClientLike;
 }
 
+function isRemoteWithin(root: string, candidate: string): boolean {
+  if (candidate === root) return true;
+  return root === "/" ? candidate.startsWith("/") : candidate.startsWith(`${root}/`);
+}
+
 export class SshBackend implements ExecutionBackend {
   readonly kind = "ssh" as const;
   private client?: SshClientLike;
   private remoteWorkspace = "";
+  private remoteWorkspaceReal = "";
 
   constructor(
     private readonly config: ConnectConfig,
@@ -338,44 +344,13 @@ export class SshBackend implements ExecutionBackend {
     new SshClient() as unknown as SshClientLike;
 
   private resolveRemote(relPath: string): string {
-    const base = path.posix.normalize(this.remoteWorkspace);
-    const joined = path.posix.resolve(base, relPath);
-    if (joined !== base && !joined.startsWith(`${base}/`)) {
-      throw new Error(`Path escape blocked: ${relPath}`);
-    }
-    return joined;
+    const base = this.remoteWorkspaceReal || path.posix.normalize(this.remoteWorkspace);
+    if (path.posix.isAbsolute(relPath)) return relPath;
+    return `${base}/${relPath}`;
   }
 
-  async init(workspacePath: string): Promise<void> {
-    this.remoteWorkspace = path.posix.normalize(workspacePath);
-    this.client = this.createClient();
-
-    const client = this.client!;
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      client.on("ready", () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      });
-      client.on("error", (err: Error) => {
-        if (settled) return;
-        settled = true;
-        reject(err);
-      });
-      client.connect(this.config);
-    });
-
-    const mkdir = await this.exec(`mkdir -p ${shellQuote(this.remoteWorkspace)}`);
-    if (mkdir.exitCode !== 0) {
-      throw new Error(`Failed to prepare remote workspace: ${mkdir.stderr}`);
-    }
-  }
-
-  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+  private runRemote(full: string, timeoutMs?: number): Promise<ExecResult> {
     if (!this.client) throw new Error("SshBackend not initialized");
-    const dir = opts.cwd ? this.resolveRemote(opts.cwd) : this.remoteWorkspace;
-    const full = `cd ${shellQuote(dir)} || exit 1; ${command}`;
 
     return new Promise<ExecResult>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
@@ -394,11 +369,11 @@ export class SshBackend implements ExecutionBackend {
             stderr: stderr + extra,
           });
         };
-        if (opts.timeoutMs) {
+        if (timeoutMs) {
           timer = setTimeout(() => {
             stream.destroy?.();
             finish(124, "timed out");
-          }, opts.timeoutMs);
+          }, timeoutMs);
           timer.unref?.();
         }
         stream.on("data", (d: Buffer) => {
@@ -416,18 +391,84 @@ export class SshBackend implements ExecutionBackend {
     });
   }
 
+  private async realpathRemote(target: string, label: string): Promise<string> {
+    const res = await this.runRemote(`realpath -m -- ${shellQuote(target)}`);
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `Remote path resolution failed for ${label}: ${res.stderr.trim() || "realpath failed"}`
+      );
+    }
+    const resolved = res.stdout.replace(/\r?\n$/, "");
+    if (!resolved.startsWith("/")) {
+      throw new Error(`Remote path resolution failed for ${label}`);
+    }
+    return resolved;
+  }
+
+  private async resolveRemoteReal(relPath: string): Promise<string> {
+    if (!this.remoteWorkspaceReal) throw new Error("SshBackend not initialized");
+    const lexical = this.resolveRemote(relPath);
+    const resolved = await this.realpathRemote(lexical, relPath);
+    if (!isRemoteWithin(this.remoteWorkspaceReal, resolved)) {
+      throw new Error(`Path escape blocked: ${relPath}`);
+    }
+    return resolved;
+  }
+
+  async init(workspacePath: string): Promise<void> {
+    this.remoteWorkspace = path.posix.normalize(workspacePath);
+    this.remoteWorkspaceReal = "";
+    this.client = this.createClient();
+
+    const client = this.client!;
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      client.on("ready", () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      });
+      client.on("error", (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      client.connect(this.config);
+    });
+
+    const mkdir = await this.runRemote(`mkdir -p ${shellQuote(this.remoteWorkspace)}`);
+    if (mkdir.exitCode !== 0) {
+      throw new Error(`Failed to prepare remote workspace: ${mkdir.stderr}`);
+    }
+    this.remoteWorkspaceReal = await this.realpathRemote(
+      this.remoteWorkspace,
+      workspacePath
+    );
+  }
+
+  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+    if (!this.remoteWorkspaceReal) throw new Error("SshBackend not initialized");
+    const dir = opts.cwd
+      ? await this.resolveRemoteReal(opts.cwd)
+      : this.remoteWorkspaceReal;
+    const full = `cd ${shellQuote(dir)} || exit 1; ${command}`;
+    return this.runRemote(full, opts.timeoutMs);
+  }
+
   async readFile(relPath: string): Promise<string> {
-    const target = this.resolveRemote(relPath);
-    const res = await this.exec(`cat ${shellQuote(target)}`);
+    const target = await this.resolveRemoteReal(relPath);
+    const res = await this.runRemote(
+      `cd ${shellQuote(this.remoteWorkspaceReal)} || exit 1; cat ${shellQuote(target)}`
+    );
     if (res.exitCode !== 0) throw new Error(res.stderr || "Remote read failed");
     return res.stdout;
   }
 
   async writeFile(relPath: string, content: string): Promise<void> {
-    const target = this.resolveRemote(relPath);
+    const target = await this.resolveRemoteReal(relPath);
     const b64 = Buffer.from(content, "utf8").toString("base64");
-    const res = await this.exec(
-      `printf %s ${shellQuote(b64)} | base64 -d > ${shellQuote(target)}`
+    const res = await this.runRemote(
+      `cd ${shellQuote(this.remoteWorkspaceReal)} || exit 1; printf %s ${shellQuote(b64)} | base64 -d > ${shellQuote(target)}`
     );
     if (res.exitCode !== 0) throw new Error(res.stderr || "Remote write failed");
   }
@@ -435,5 +476,6 @@ export class SshBackend implements ExecutionBackend {
   async teardown(): Promise<void> {
     this.client?.end();
     this.client = undefined;
+    this.remoteWorkspaceReal = "";
   }
 }
