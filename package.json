@@ -16,9 +16,11 @@
     "dev:ui": "pnpm --filter @vanta-prime/ui dev",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
+    "test:ui-smoke": "pnpm --filter @vanta-prime/ui build && VANTA_UI_SMOKE=1 vitest run packages/ui/src/__tests__/ui-smoke.test.ts",
     "test:watch": "vitest"
   },
   "devDependencies": {
+    "playwright-core": "1.66.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^3.0.5"

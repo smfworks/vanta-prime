@@ -71,6 +71,14 @@ pnpm -r build
 pnpm test
 ```
 
+Run the optional browser smoke test (builds the UI, starts a temporary gateway and static server, and drives the approval flow and sign-out in headless Chromium on `127.0.0.1:4110`):
+
+```bash
+pnpm test:ui-smoke
+```
+
+Set `VANTA_CHROMIUM` if Chromium is installed at a different path.
+
 Start the gateway (defaults to `ws://127.0.0.1:4110`, workspace `./workspace`, OpenAI-compatible model endpoint `http://127.0.0.1:11434/v1`):
 
 ```bash
