@@ -90,32 +90,36 @@ export class SkillRegistry {
     frontmatter: SkillFrontmatter;
     body: string;
     regulatoryMode: boolean;
+    /** Runtime already evaluated skill_write and any operator approval. */
+    skipPolicy?: boolean;
   }): Promise<SaveSkillResult> {
     const content = serializeSkillMarkdown(params.frontmatter, params.body);
     const relPath = path.join("skills", params.frontmatter.name, "SKILL.md");
 
-    const verdict = await this.policy.evaluate({
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      toolName: "skill_write",
-      requiredCapability: "skills.selfModify",
-      args: { path: relPath, name: params.frontmatter.name },
-      backend: "local",
-      regulatoryMode: params.regulatoryMode,
-    });
+    if (!params.skipPolicy) {
+      const verdict = await this.policy.evaluate({
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        toolName: "skill_write",
+        requiredCapability: "skills.selfModify",
+        args: { path: relPath, name: params.frontmatter.name },
+        backend: "local",
+        regulatoryMode: params.regulatoryMode,
+      });
 
-    if (verdict.action === "block") {
-      return {
-        saved: false,
-        blockedReason: verdict.blockedBy?.reason ?? "Blocked by policy",
-      };
-    }
-    if (verdict.action === "require_approval") {
-      return {
-        saved: false,
-        blockedReason:
-          verdict.approval?.summary ?? "Operator approval required to save skill",
-      };
+      if (verdict.action === "block") {
+        return {
+          saved: false,
+          blockedReason: verdict.blockedBy?.reason ?? "Blocked by policy",
+        };
+      }
+      if (verdict.action === "require_approval") {
+        return {
+          saved: false,
+          blockedReason:
+            verdict.approval?.summary ?? "Operator approval required to save skill",
+        };
+      }
     }
 
     const skillDir = path.join(this.skillsRoot, params.frontmatter.name);

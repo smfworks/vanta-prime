@@ -173,6 +173,8 @@ export class MemoryStore {
     heading: string;
     content: string;
     regulatoryMode: boolean;
+    /** Runtime already evaluated memory_write and any operator approval. */
+    skipPolicy?: boolean;
   }): Promise<{ written: boolean; path?: string; blockedReason?: string }> {
     const today = new Date().toISOString().slice(0, 10);
     const relPath =
@@ -180,29 +182,31 @@ export class MemoryStore {
         ? "MEMORY.md"
         : path.join("notes", `${today}.md`);
 
-    const verdict = await this.policy.evaluate({
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      toolName: "memory_write",
-      requiredCapability: "memory.autoPersist",
-      args: { path: relPath, target: params.target },
-      backend: "local",
-      regulatoryMode: params.regulatoryMode,
-    });
+    if (!params.skipPolicy) {
+      const verdict = await this.policy.evaluate({
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        toolName: "memory_write",
+        requiredCapability: "memory.autoPersist",
+        args: { path: relPath, target: params.target },
+        backend: "local",
+        regulatoryMode: params.regulatoryMode,
+      });
 
-    if (verdict.action === "block") {
-      return {
-        written: false,
-        blockedReason: verdict.blockedBy?.reason ?? "Blocked by policy",
-      };
-    }
-    if (verdict.action === "require_approval") {
-      return {
-        written: false,
-        blockedReason:
-          verdict.approval?.summary ??
-          "Operator approval required to write memory",
-      };
+      if (verdict.action === "block") {
+        return {
+          written: false,
+          blockedReason: verdict.blockedBy?.reason ?? "Blocked by policy",
+        };
+      }
+      if (verdict.action === "require_approval") {
+        return {
+          written: false,
+          blockedReason:
+            verdict.approval?.summary ??
+            "Operator approval required to write memory",
+        };
+      }
     }
 
     const fullPath = path.resolve(this.workspaceRoot, relPath);

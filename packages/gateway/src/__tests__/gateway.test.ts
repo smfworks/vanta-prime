@@ -125,6 +125,79 @@ async function waitForEvent(
   throw new Error(`Timed out waiting for event ${event}`);
 }
 
+type ScriptedCall = {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+};
+
+function oneRoundProvider(
+  calls: ScriptedCall[],
+  toolMessages: string[],
+  finalContent = "phase3 complete"
+): LlmProvider {
+  let round = 0;
+  return {
+    id: "mock",
+    async complete(req) {
+      if (round++ === 0) {
+        return { content: "", toolCalls: calls };
+      }
+      for (const message of req.messages) {
+        if (message.role === "tool" && !toolMessages.includes(message.content)) {
+          toolMessages.push(message.content);
+        }
+      }
+      return { content: finalContent, toolCalls: [] };
+    },
+  };
+}
+
+async function answerNextApproval(
+  c: TestClient,
+  seenApprovalIds: Set<string>,
+  toolName: string,
+  approved: boolean
+): Promise<{
+  id: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  agentId: string;
+  sessionId: string;
+  backend: string;
+  source: string;
+  riskLevel: string;
+  summary: string;
+}> {
+  const params = await waitForEvent(
+    c,
+    "approval.requested",
+    (p) => {
+      const approval = p.approval as Record<string, unknown> | undefined;
+      return (
+        typeof approval?.id === "string" &&
+        !seenApprovalIds.has(approval.id as string) &&
+        approval.toolName === toolName
+      );
+    },
+    3000
+  );
+  const approval = params.approval as {
+    id: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    agentId: string;
+    sessionId: string;
+    backend: string;
+    source: string;
+    riskLevel: string;
+    summary: string;
+  };
+  seenApprovalIds.add(approval.id);
+  await c.rpc("approval.respond", { id: approval.id, approved });
+  return approval;
+}
+
 describe("gateway authentication", () => {
   it("closes connections with a bad token using code 4001", async () => {
     const c = await TestClient.connect(handle.port, "wrong-token-0000000000");
@@ -734,6 +807,11 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
       "browser_page_text",
       "browser_screenshot",
       "web_fetch",
+      "subagent_spawn",
+      "memory_write",
+      "skill_write",
+      "cron_create",
+      "cron_delete",
     ]);
     expect(toolMessages[0]).toContain("alpha");
     expect(toolMessages[0]).toContain("beta");
@@ -1437,5 +1515,523 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     expect((result.result as { output: string }).output).toBe("browser blocked");
     expect(called).toBe(false);
     expect(toolMessages[0]).toContain("NETWORK_ALLOWLIST_REQUIRED");
+  });
+});
+
+describe("Phase 3 model tool surface", () => {
+  const ADDRESS = "0 */1 * * *";
+
+  it("denies all five Phase 3 tools when their capabilities are OFF", async () => {
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          { id: "tc-off-sub", name: "subagent_spawn", arguments: { task: "child task" } },
+          {
+            id: "tc-off-mem",
+            name: "memory_write",
+            arguments: { target: "curated", heading: "Off", content: "not written" },
+          },
+          {
+            id: "tc-off-skill",
+            name: "skill_write",
+            arguments: { name: "phase3-off", description: "Off", body: "# Off" },
+          },
+          {
+            id: "tc-off-cron-c",
+            name: "cron_create",
+            arguments: { name: "off-cron", cronExpr: ADDRESS, prompt: "run" },
+          },
+          { id: "tc-off-cron-d", name: "cron_delete", arguments: { id: "cron_none" } },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const c = await connect();
+    const res = await c.rpc("agent.prompt", {
+      sessionId: "phase3-off",
+      prompt: "try all phase 3 tools",
+    });
+    const body = res.result as {
+      blockedTools: Array<{ toolName: string; code: string; reason: string }>;
+    };
+    const expected: Array<[string, string]> = [
+      ["subagent_spawn", "subagents.spawn"],
+      ["memory_write", "memory.autoPersist"],
+      ["skill_write", "skills.selfModify"],
+      ["cron_create", "scheduler.cronWrite"],
+      ["cron_delete", "scheduler.cronWrite"],
+    ];
+    expect(body.blockedTools).toHaveLength(expected.length);
+    for (const [toolName, capability] of expected) {
+      const blocked = body.blockedTools.find((b) => b.toolName === toolName);
+      expect(blocked?.code).toBe("CAPABILITY_DISABLED");
+      expect(blocked?.reason).toContain(capability);
+    }
+    expect(fs.existsSync(path.join(workspace, "MEMORY.md"))).toBe(false);
+    expect(
+      fs.existsSync(path.join(workspace, "skills", "phase3-off", "SKILL.md"))
+    ).toBe(false);
+    expect(fs.existsSync(path.join(workspace, "subagents"))).toBe(false);
+    const list = await c.rpc("cron.list");
+    expect((list.result as { jobs: unknown[] }).jobs).toHaveLength(0);
+
+    const audit = await c.rpc("audit.tail", { limit: 100 });
+    const events = (
+      audit.result as {
+        events: Array<{ sessionId: string; toolName: string; outcome: string; code?: string }>;
+      }
+    ).events;
+    for (const [toolName] of expected) {
+      expect(
+        events.some(
+          (e) =>
+            e.sessionId === "phase3-off" &&
+            e.toolName === toolName &&
+            e.outcome === "block" &&
+            e.code === "CAPABILITY_DISABLED"
+        )
+      ).toBe(true);
+    }
+  });
+
+  it("executes all five Phase 3 tools in allow mode with audit entries", async () => {
+    const setup = await connect();
+    for (const key of [
+      "subagents.spawn",
+      "memory.autoPersist",
+      "skills.selfModify",
+      "scheduler.cronWrite",
+    ]) {
+      await setup.rpc("settings.setCapability", {
+        key,
+        enabled: true,
+        approval: "allow",
+      });
+    }
+    const setupJob = await setup.rpc("cron.create", {
+      name: "phase3-setup-delete",
+      cronExpr: ADDRESS,
+      prompt: "setup",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const setupJobId = (
+      setupJob.result as { job: { id: string } }
+    ).job.id;
+
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-allow-sub",
+            name: "subagent_spawn",
+            arguments: { task: "phase3 child" },
+          },
+          {
+            id: "tc-allow-mem",
+            name: "memory_write",
+            arguments: {
+              target: "curated",
+              heading: "Phase 3",
+              content: "allow mode note",
+            },
+          },
+          {
+            id: "tc-allow-skill",
+            name: "skill_write",
+            arguments: {
+              name: "phase3-skill",
+              description: "Phase 3 allow mode skill",
+              body: "# Phase 3 skill\n\nUse the tool surface.",
+            },
+          },
+          {
+            id: "tc-allow-cron-c",
+            name: "cron_create",
+            arguments: {
+              name: "phase3-created",
+              cronExpr: ADDRESS,
+              prompt: "scheduled prompt",
+            },
+          },
+          {
+            id: "tc-allow-cron-d",
+            name: "cron_delete",
+            arguments: { id: setupJobId },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const c = await connect();
+    const res = await c.rpc("agent.prompt", {
+      sessionId: "phase3-allow",
+      prompt: "run phase 3 tools",
+    });
+    expect((res.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
+    const output = toolMessages.join("\n");
+    expect(output).not.toContain('"error"');
+    expect(output).not.toContain("blockedReason");
+
+    const memoryFile = path.join(workspace, "MEMORY.md");
+    expect(fs.readFileSync(memoryFile, "utf8")).toContain("allow mode note");
+    const skillFile = path.join(workspace, "skills", "phase3-skill", "SKILL.md");
+    expect(fs.readFileSync(skillFile, "utf8")).toContain("phase3-skill");
+    expect(fs.existsSync(path.join(workspace, "subagents"))).toBe(true);
+    expect(
+      fs.readdirSync(path.join(workspace, "subagents")).length
+    ).toBeGreaterThan(0);
+
+    const list = await c.rpc("cron.list");
+    const jobs = (list.result as { jobs: Array<{ name: string }> }).jobs;
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].name).toBe("phase3-created");
+
+    const audit = await c.rpc("audit.tail", { limit: 100 });
+    const events = (
+      audit.result as {
+        events: Array<{ sessionId: string; toolName: string; outcome: string; hookId: string }>;
+      }
+    ).events;
+    for (const toolName of [
+      "subagent_spawn",
+      "memory_write",
+      "skill_write",
+      "cron_create",
+      "cron_delete",
+    ]) {
+      expect(
+        events.some(
+          (e) =>
+            e.sessionId === "phase3-allow" &&
+            e.toolName === toolName &&
+            e.outcome === "allow" &&
+            e.hookId === "pipeline"
+        )
+      ).toBe(true);
+    }
+  });
+
+  const askScenarios: Array<{
+    toolName: string;
+    capability: string;
+    args: Record<string, unknown>;
+    verify: (c: TestClient) => Promise<void>;
+  }> = [
+    {
+      toolName: "subagent_spawn",
+      capability: "subagents.spawn",
+      args: { task: "phase3 approved child" },
+      async verify() {
+        expect(fs.readdirSync(path.join(workspace, "subagents")).length).toBeGreaterThan(0);
+      },
+    },
+    {
+      toolName: "memory_write",
+      capability: "memory.autoPersist",
+      args: { target: "curated", heading: "Approved", content: "approved note" },
+      async verify() {
+        expect(
+          fs.readFileSync(path.join(workspace, "MEMORY.md"), "utf8")
+        ).toContain("approved note");
+      },
+    },
+    {
+      toolName: "skill_write",
+      capability: "skills.selfModify",
+      args: {
+        name: "phase3-ask-skill",
+        description: "Ask mode skill",
+        body: "# Ask mode skill\n\nApproved.",
+      },
+      async verify() {
+        expect(
+          fs.readFileSync(
+            path.join(workspace, "skills", "phase3-ask-skill", "SKILL.md"),
+            "utf8"
+          )
+        ).toContain("phase3-ask-skill");
+      },
+    },
+    {
+      toolName: "cron_create",
+      capability: "scheduler.cronWrite",
+      args: {
+        name: "phase3-ask-cron",
+        cronExpr: ADDRESS,
+        prompt: "run approved cron",
+      },
+      async verify(c) {
+        const list = await c.rpc("cron.list");
+        const jobs = (list.result as { jobs: Array<{ name: string }> }).jobs;
+        expect(jobs.map((j) => j.name)).toContain("phase3-ask-cron");
+      },
+    },
+  ];
+
+  for (const scenario of askScenarios) {
+    it(`asks before executing ${scenario.toolName} and runs it after approval`, async () => {
+      const toolMessages: string[] = [];
+      await restart({
+        provider: oneRoundProvider(
+          [
+            {
+              id: `tc-ask-${scenario.toolName}`,
+              name: scenario.toolName,
+              arguments: scenario.args,
+            },
+          ],
+          toolMessages
+        ),
+        model: "mock-model",
+        approvalTimeoutMs: 2000,
+      });
+      const c = await connect();
+      await c.rpc("settings.setCapability", {
+        key: scenario.capability,
+        enabled: true,
+        approval: "ask",
+      });
+      const sessionId = `phase3-ask-${scenario.toolName}`;
+      const seenApprovals = new Set<string>();
+      const promptPromise = c.rpc("agent.prompt", {
+        sessionId,
+        prompt: "run ask mode tool",
+      });
+      const approval = await answerNextApproval(
+        c,
+        seenApprovals,
+        scenario.toolName,
+        true
+      );
+      expect(approval.agentId).toBe("primary");
+      expect(approval.sessionId).toBe(sessionId);
+      expect(approval.backend).toBe("local");
+      expect(approval.source).toBe("agent.prompt");
+      expect(approval.riskLevel).toBe("medium");
+      expect(approval.summary).toContain(scenario.capability);
+
+      const res = await promptPromise;
+      expect((res.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
+      expect(toolMessages.join("\n")).not.toContain("pendingApproval");
+      await scenario.verify(c);
+
+      const audit = await c.rpc("audit.tail", { limit: 100 });
+      const events = (
+        audit.result as {
+          events: Array<{ sessionId: string; toolName: string; code?: string }>;
+        }
+      ).events;
+      expect(
+        events.some(
+          (e) =>
+            e.toolName === scenario.toolName &&
+            e.code === "APPROVAL_REQUIRED"
+        )
+      ).toBe(true);
+      expect(
+        events.some(
+          (e) =>
+            e.toolName === scenario.toolName &&
+            e.code === "APPROVAL_GRANTED"
+        )
+      ).toBe(true);
+    });
+  }
+
+  it("asks before cron_delete and deletes the job after approval", async () => {
+    const setup = await connect();
+    await setup.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "allow",
+    });
+    const created = await setup.rpc("cron.create", {
+      name: "phase3-ask-delete",
+      cronExpr: ADDRESS,
+      prompt: "delete me",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const jobId = (created.result as { job: { id: string } }).job.id;
+
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-ask-cron-delete",
+            name: "cron_delete",
+            arguments: { id: jobId },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+      approvalTimeoutMs: 2000,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "ask",
+    });
+    const before = await c.rpc("cron.list");
+    expect((before.result as { jobs: unknown[] }).jobs).toHaveLength(1);
+
+    const seenApprovals = new Set<string>();
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "phase3-ask-cron_delete",
+      prompt: "delete job",
+    });
+    const approval = await answerNextApproval(
+      c,
+      seenApprovals,
+      "cron_delete",
+      true
+    );
+    expect(approval.summary).toContain("scheduler.cronWrite");
+    const res = await promptPromise;
+    expect((res.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
+    const after = await c.rpc("cron.list");
+    expect((after.result as { jobs: unknown[] }).jobs).toHaveLength(0);
+
+    const audit = await c.rpc("audit.tail", { limit: 100 });
+    const events = (
+      audit.result as { events: Array<{ toolName: string; code?: string }> }
+    ).events;
+    expect(
+      events.some((e) => e.toolName === "cron_delete" && e.code === "APPROVAL_REQUIRED")
+    ).toBe(true);
+    expect(
+      events.some((e) => e.toolName === "cron_delete" && e.code === "APPROVAL_GRANTED")
+    ).toBe(true);
+  });
+
+  it("skips memory_write when its approval is denied", async () => {
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-deny-mem",
+            name: "memory_write",
+            arguments: { target: "curated", heading: "Denied", content: "no note" },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+      approvalTimeoutMs: 2000,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "memory.autoPersist",
+      enabled: true,
+      approval: "ask",
+    });
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "phase3-deny-mem",
+      prompt: "write memory",
+    });
+    await answerNextApproval(c, new Set<string>(), "memory_write", false);
+    const res = await promptPromise;
+    expect((res.result as { blockedTools: unknown[] }).blockedTools).toHaveLength(1);
+    expect(fs.existsSync(path.join(workspace, "MEMORY.md"))).toBe(false);
+    expect(toolMessages.join("\n")).toContain("APPROVAL_REQUIRED");
+  });
+
+  it("returns failures for invalid Phase 3 tool arguments without side effects", async () => {
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-fail-sub",
+            name: "subagent_spawn",
+            arguments: { task: "needs docker", backendKind: "docker" },
+          },
+          {
+            id: "tc-fail-mem",
+            name: "memory_write",
+            arguments: { target: "archive", heading: "Bad", content: "bad note" },
+          },
+          {
+            id: "tc-fail-skill",
+            name: "skill_write",
+            arguments: { name: "Bad Name", description: "Bad", body: "# Bad" },
+          },
+          {
+            id: "tc-fail-cron-c",
+            name: "cron_create",
+            arguments: { name: "bad-cron", cronExpr: "not a cron", prompt: "run" },
+          },
+          {
+            id: "tc-fail-cron-d",
+            name: "cron_delete",
+            arguments: { id: "cron_missing" },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const c = await connect();
+    for (const key of [
+      "subagents.spawn",
+      "memory.autoPersist",
+      "skills.selfModify",
+      "scheduler.cronWrite",
+    ]) {
+      await c.rpc("settings.setCapability", {
+        key,
+        enabled: true,
+        approval: "allow",
+      });
+    }
+    const res = await c.rpc("agent.prompt", {
+      sessionId: "phase3-fail",
+      prompt: "run invalid arguments",
+    });
+    expect((res.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
+    const output = toolMessages.join("\n");
+    expect(output).toContain("backends.docker");
+    expect(output).toContain("Argument 'target' must be 'curated' or 'daily'.");
+    expect(output).toContain("Must be lowercase alphanumeric with hyphens");
+    expect(output).toContain('"created":false');
+    expect(output).toContain('"deleted":false');
+    expect(output).toContain("Unknown job");
+    expect(fs.existsSync(path.join(workspace, "MEMORY.md"))).toBe(false);
+    expect(
+      fs.existsSync(path.join(workspace, "skills", "Bad Name"))
+    ).toBe(false);
+    expect(fs.existsSync(path.join(workspace, "subagents"))).toBe(false);
+    const list = await c.rpc("cron.list");
+    expect((list.result as { jobs: unknown[] }).jobs).toHaveLength(0);
+
+    const audit = await c.rpc("audit.tail", { limit: 100 });
+    const events = (
+      audit.result as { events: Array<{ sessionId: string; toolName: string; outcome: string }> }
+    ).events;
+    for (const toolName of [
+      "subagent_spawn",
+      "memory_write",
+      "skill_write",
+      "cron_create",
+      "cron_delete",
+    ]) {
+      expect(
+        events.some(
+          (e) =>
+            e.sessionId === "phase3-fail" &&
+            e.toolName === toolName &&
+            e.outcome === "allow"
+        )
+      ).toBe(true);
+    }
   });
 });

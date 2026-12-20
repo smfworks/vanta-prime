@@ -25,7 +25,7 @@ import {
   OpenAiCompatibleProvider,
   type LlmProvider,
 } from "@vanta-prime/runtime";
-import { BrowserAutomation, LocalBackend } from "@vanta-prime/backends";
+import { BrowserAutomation, LocalBackend, SubagentManager } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
 import { ApprovalBroker } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
@@ -169,7 +169,7 @@ export async function createGateway(
       workspaceRoot,
       getNetworkAllowlist: () => settings.network.allowlist,
     });
-  registerCoreTools(runtime, localBackend, browserAutomation);
+  const subagents = new SubagentManager(workspaceRoot, policy);
 
   const approvals = new ApprovalBroker({
     workspaceRoot,
@@ -305,6 +305,16 @@ export async function createGateway(
     }
   );
   scheduler.startAll();
+
+  registerCoreTools(runtime, localBackend, browserAutomation, {
+    skills,
+    memory,
+    scheduler,
+    subagents,
+    requestApproval: (request) => approvals.request(request),
+    isRegulatoryMode: () => settings.regulatory.enabled,
+    onCronChanged: () => broadcast("cronChanged", { jobs: scheduler.listJobs() }),
+  });
 
   function nextSourceId(): string {
     let max = 100;
@@ -865,6 +875,7 @@ export async function createGateway(
     clients.clear();
     approvals.close();
     scheduler.close();
+    await subagents.teardownAll();
     memory.close();
     registry.close();
     await browserAutomation.close();

@@ -113,21 +113,25 @@ export class SubagentManager {
     regulatoryMode: boolean;
     approval?: ApprovalResolver;
     sshConfig?: ConnectConfig;
+    /** Runtime already evaluated subagent_spawn and any operator approval. */
+    skipSpawnGate?: boolean;
   }): Promise<{ spawned: boolean; run?: SubagentRun; blockedReason?: string }> {
-    const spawnGate = await this.gate(
-      {
-        agentId: params.agentId,
-        sessionId: params.sessionId,
-        toolName: "subagent_spawn",
-        requiredCapability: "subagents.spawn",
-        args: { task: params.task, backendKind: params.backendKind },
-        backend: params.backendKind,
-        regulatoryMode: params.regulatoryMode,
-      },
-      params.approval
-    );
-    if (!spawnGate.allowed) {
-      return { spawned: false, blockedReason: spawnGate.reason };
+    if (!params.skipSpawnGate) {
+      const spawnGate = await this.gate(
+        {
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          toolName: "subagent_spawn",
+          requiredCapability: "subagents.spawn",
+          args: { task: params.task, backendKind: params.backendKind },
+          backend: params.backendKind,
+          regulatoryMode: params.regulatoryMode,
+        },
+        params.approval
+      );
+      if (!spawnGate.allowed) {
+        return { spawned: false, blockedReason: spawnGate.reason };
+      }
     }
 
     if (params.backendKind === "docker" || params.backendKind === "ssh") {
