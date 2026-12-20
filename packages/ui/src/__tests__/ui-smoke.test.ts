@@ -1,0 +1,217 @@
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { afterEach, describe, expect, it } from "vitest";
+import { createGateway, type GatewayHandle } from "@vanta-prime/gateway";
+import type { LlmProvider } from "@vanta-prime/runtime";
+
+const TOKEN = "ui-smoke-gateway-token-0123456789";
+const SAMPLE = "VANTA UI SMOKE: alpha-4471";
+const FINAL_OUTPUT = "UI SMOKE READ OK";
+
+function findChromium(): string | null {
+  const candidates = [
+    process.env.VANTA_CHROMIUM,
+    "/usr/sbin/chromium",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
+const CHROMIUM = findChromium();
+const ENABLED = process.env.VANTA_UI_SMOKE === "1";
+const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const distDir = path.join(uiDir, "dist");
+
+const MIME: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".jpg": "image/jpeg",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+};
+
+function startStaticServer(): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = http.createServer((req, res) => {
+    const pathname = decodeURIComponent(
+      new URL(req.url ?? "/", "http://127.0.0.1").pathname
+    );
+    const requested =
+      pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const candidate = path.resolve(distDir, requested);
+    const inDist = candidate === distDir || candidate.startsWith(`${distDir}${path.sep}`);
+    const filePath =
+      !inDist
+        ? path.join(distDir, "index.html")
+        : fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+          ? candidate
+          : path.join(distDir, "index.html");
+    const entry = path.extname(filePath);
+    res.writeHead(200, {
+      "Cache-Control": "no-store",
+      "Content-Type": MIME[entry] ?? "application/octet-stream",
+    });
+    res.end(fs.readFileSync(filePath));
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        reject(new Error("Static server did not return a TCP port."));
+        return;
+      }
+      resolve({
+        url: `http://127.0.0.1:${address.port}/`,
+        close: () =>
+          new Promise<void>((done) => {
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+let workspace: string | null = null;
+let gateway: GatewayHandle | null = null;
+let staticServer: { url: string; close: () => Promise<void> } | null = null;
+let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+
+afterEach(async () => {
+  await browser?.close();
+  browser = null;
+  await gateway?.close();
+  gateway = null;
+  await staticServer?.close();
+  staticServer = null;
+  if (workspace) {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    workspace = null;
+  }
+});
+
+describe.skipIf(!ENABLED)("Operator Console smoke", () => {
+  it("gates fs_read with an approval card, verifies the audit chain, and signs out cleanly", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-smoke-"));
+    fs.writeFileSync(path.join(workspace, "notes.txt"), `${SAMPLE}\nsecond line\n`);
+
+    let call = 0;
+    let toolOutput = "";
+    const provider: LlmProvider = {
+      id: "ui-smoke-provider",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "tc-ui-smoke", name: "fs_read", arguments: { path: "notes.txt" } },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolOutput = last.content;
+        return { content: toolOutput.includes(SAMPLE) ? FINAL_OUTPUT : "missing", toolCalls: [] };
+      },
+    };
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider,
+      model: "ui-smoke-model",
+      approvalTimeoutMs: 5000,
+    });
+    gateway = gatewayHandle;
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+
+    await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
+    expect(await page.locator("#gateway-token").inputValue()).toBe("");
+    expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
+
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+    expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBe(TOKEN);
+
+    await page.getByRole("switch", { name: "Enable Read workspace files" }).click();
+    await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await page.locator("select").selectOption("ask");
+    await expect.poll(() => page.locator("select").inputValue()).toBe("ask");
+
+    await page.getByPlaceholder("Give Vanta Prime a task…").fill("Read notes.txt");
+    await page.getByRole("button", { name: /Execute/i }).click();
+
+    const pending = page.locator("section", { hasText: "Pending approvals" });
+    await pending.waitFor({ state: "visible", timeout: 10000 });
+    const pendingText = await pending.innerText();
+    expect(pendingText).toContain("fs_read");
+    expect(pendingText).toContain("notes.txt");
+    expect(pendingText).toContain("filesystem.readWorkspace");
+    expect(pendingText.toLowerCase()).toContain("medium risk");
+    expect(await page.getByText(FINAL_OUTPUT, { exact: false }).count()).toBe(0);
+    expect(await page.getByText("APPROVAL_GRANTED", { exact: false }).count()).toBe(0);
+
+    await page.getByRole("button", { name: /Approve/i }).click();
+    await pending.waitFor({ state: "detached", timeout: 10000 });
+    await page.getByText(FINAL_OUTPUT, { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByText("APPROVAL_GRANTED", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByText("APPROVAL_REQUIRED", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(toolOutput).toContain(SAMPLE);
+
+    await page.getByRole("button", { name: /Verify chain/i }).click();
+    const chain = page.getByText(/Audit chain OK/i);
+    await chain.waitFor({ state: "visible", timeout: 10000 });
+    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 2 EVENTS VERIFIED\.$/i);
+
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
+    expect(await page.locator("#gateway-token").inputValue()).toBe("");
+    expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
+    await page.getByText("Connect to gateway", { exact: true }).waitFor({ state: "visible" });
+    await expect.poll(() => page.getByRole("button", { name: "Sign out" }).count()).toBe(0);
+    expect(pageErrors).toEqual([]);
+  });
+});
