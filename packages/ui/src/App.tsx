@@ -565,7 +565,7 @@ export function App() {
           : "idle";
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-vp-void text-vp-text">
+    <div className="relative min-h-screen overflow-x-clip bg-vp-void text-vp-text">
       <Backdrop />
       <div className="relative z-10 flex min-h-screen">
         <aside className="sticky top-0 hidden h-screen w-20 shrink-0 flex-col items-center justify-between border-r border-vp-border/70 bg-vp-surface/45 px-2 py-5 backdrop-blur-2xl lg:flex">
@@ -720,9 +720,11 @@ export function App() {
 
                 <button
                   type="button"
+                  aria-label="Sign out"
                   onClick={() => {
                     window.localStorage.removeItem("vp_gateway_token");
                     setToken("");
+                    setTokenInput("");
                   }}
                   className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-medium"
                 >

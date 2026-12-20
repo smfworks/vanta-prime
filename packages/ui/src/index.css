@@ -18,6 +18,10 @@
   color-scheme: dark;
 }
 
+html {
+  scroll-padding-top: 6.5rem;
+}
+
 html,
 body,
 #root {
