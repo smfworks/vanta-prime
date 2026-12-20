@@ -45,7 +45,8 @@ export interface ApprovalBrokerOptions {
 function makeUnifiedDiff(
   relPath: string,
   before: string,
-  after: string
+  after: string,
+  scrubText: (text: string) => string
 ): string | undefined {
   if (before === after) return undefined;
   const a = before.split("\n");
@@ -80,7 +81,7 @@ function makeUnifiedDiff(
     lines.push(` ${a[endA + i]}`);
   }
 
-  let diff = lines.join("\n");
+  let diff = scrubText(lines.join("\n"));
   if (diff.length > 8000) {
     diff = `${diff.slice(0, 8000)}\n… diff truncated`;
   }
@@ -100,10 +101,29 @@ function scrubApprovalPreview(text: string, secrets: readonly string[]): string 
   return out;
 }
 
+function scrubApprovalArgs(
+  value: unknown,
+  scrubText: (text: string) => string
+): unknown {
+  if (typeof value === "string") return scrubText(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubApprovalArgs(item, scrubText));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = scrubApprovalArgs(item, scrubText);
+    }
+    return out;
+  }
+  return value;
+}
+
 async function previewDiff(
   workspaceRoot: string,
   input: ApprovalRequestInput,
-  blockedPatterns: readonly string[]
+  blockedPatterns: readonly string[],
+  scrubText: (text: string) => string
 ): Promise<string | undefined> {
   const target = input.args.path;
   if (typeof target !== "string") return undefined;
@@ -127,7 +147,7 @@ async function previewDiff(
         return "File will be removed (preview truncated: file larger than 256 KB).";
       }
       const before = await fsp.readFile(deleteConfined.resolved, "utf8");
-      const diff = makeUnifiedDiff(deleteRel, before, "");
+      const diff = makeUnifiedDiff(deleteRel, before, "", scrubText);
       return diff ?? "File is empty and will be removed.";
     } catch {
       return "File will be removed.";
@@ -161,11 +181,12 @@ async function previewDiff(
     }
     // New file: every line is an addition.
   }
+  const scrubbedNext = scrubText(next);
   const nextPreview =
-    next.length > MAX_PREVIEW_CHARS
-      ? `${next.slice(0, MAX_PREVIEW_CHARS)}\n… new content truncated`
-      : next;
-  const diff = makeUnifiedDiff(rel, before, nextPreview);
+    scrubbedNext.length > MAX_PREVIEW_CHARS
+      ? `${scrubbedNext.slice(0, MAX_PREVIEW_CHARS)}\n… new content truncated`
+      : scrubbedNext;
+  const diff = makeUnifiedDiff(rel, before, nextPreview, scrubText);
   if (!diff) return "No textual changes.";
   return diff;
 }
@@ -196,22 +217,30 @@ export class ApprovalBroker {
     if (this.closed) return false;
 
     const now = Date.now();
+    const secrets = this.options.redactionSecrets?.() ?? [];
+    const scrubText = (text: string) => scrubApprovalPreview(text, secrets);
+    const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
+    const preview = await previewDiff(
+      this.options.workspaceRoot,
+      input,
+      blockedPatterns,
+      scrubText
+    );
+    const scrubbedArgs = scrubApprovalArgs(input.args, scrubText);
     const record: ApprovalRecord = {
       ...input,
+      args:
+        scrubbedArgs && typeof scrubbedArgs === "object" && !Array.isArray(scrubbedArgs)
+          ? (scrubbedArgs as Record<string, unknown>)
+          : input.args,
+      summary: scrubText(input.summary),
       id: `apr_${crypto.randomBytes(8).toString("hex")}`,
       status: "pending",
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + this.timeoutMs).toISOString(),
     };
-    const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
-    const preview = await previewDiff(
-      this.options.workspaceRoot,
-      record,
-      blockedPatterns
-    );
     if (preview !== undefined) {
-      const secrets = this.options.redactionSecrets?.() ?? [];
-      record.diffPreview = scrubApprovalPreview(preview, secrets);
+      record.diffPreview = preview;
     }
     if (this.closed) return false;
 

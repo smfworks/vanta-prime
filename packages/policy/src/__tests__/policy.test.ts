@@ -294,6 +294,112 @@ describe("outbound network allowlist", () => {
     );
     expect(verdict.action).toBe("allow");
   });
+
+  it("requires an allowlist for browser tools and validates browser URLs", async () => {
+    const { policy: emptyPolicy } = makeEngine({
+      capabilities: {
+        "browser.automation": { enabled: true, approval: "allow" },
+        "network.outboundHttp": { enabled: true, approval: "allow" },
+      },
+    });
+    const noAllowlist = await emptyPolicy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "https://example.com" },
+      })
+    );
+    expect(noAllowlist.action).toBe("block");
+    expect(noAllowlist.blockedBy?.code).toBe("NETWORK_ALLOWLIST_REQUIRED");
+
+    const { policy } = makeEngine({
+      capabilities: {
+        "browser.automation": { enabled: true, approval: "allow" },
+        "network.outboundHttp": { enabled: true, approval: "allow" },
+      },
+      network: { allowlist: ["example.com"] },
+    });
+    const allowed = await policy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "https://example.com/page" },
+      })
+    );
+    expect(allowed.action).toBe("allow");
+
+    const credentials = await policy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "https://user:pass@example.com/" },
+      })
+    );
+    expect(credentials.blockedBy?.code).toBe("URL_CREDENTIALS_BLOCKED");
+
+    const fileUrl = await policy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "file:///etc/passwd" },
+      })
+    );
+    expect(fileUrl.blockedBy?.code).toBe("UNSUPPORTED_URL_SCHEME");
+
+    const click = await policy.evaluate(
+      ctx({
+        toolName: "browser_click",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { selector: "#submit" },
+      })
+    );
+    expect(click.action).toBe("allow");
+  });
+
+  it("requires both browser automation and outbound HTTP capabilities", async () => {
+    const { policy } = makeEngine({
+      capabilities: {
+        "browser.automation": { enabled: true, approval: "allow" },
+        "network.outboundHttp": { enabled: false, approval: "ask" },
+      },
+      network: { allowlist: ["example.com"] },
+    });
+    const verdict = await policy.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "https://example.com" },
+      })
+    );
+    expect(verdict.action).toBe("block");
+    expect(verdict.blockedBy?.code).toBe("CAPABILITY_DISABLED");
+    expect(verdict.blockedBy?.reason).toContain("network.outboundHttp");
+
+    const { policy: asking } = makeEngine({
+      capabilities: {
+        "browser.automation": { enabled: true, approval: "ask" },
+        "network.outboundHttp": { enabled: true, approval: "allow" },
+      },
+      network: { allowlist: ["example.com"] },
+    });
+    const approval = await asking.evaluate(
+      ctx({
+        toolName: "browser_navigate",
+        requiredCapability: "browser.automation",
+        requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+        args: { url: "https://example.com" },
+      })
+    );
+    expect(approval.action).toBe("require_approval");
+    expect(approval.approval?.summary).toContain("browser.automation");
+    expect(approval.approval?.riskLevel).toBe("high");
+  });
 });
 
 describe("secret redaction", () => {

@@ -42,6 +42,9 @@ importers:
       dockerode:
         specifier: ^5.0.1
         version: 5.0.1
+      playwright-core:
+        specifier: 1.66.1
+        version: 1.66.1
       ssh2:
         specifier: ^1.17.0
         version: 1.17.0

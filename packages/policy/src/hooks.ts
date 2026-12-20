@@ -20,6 +20,7 @@ export interface ToolCallContext {
   sessionId: string;
   toolName: string;
   requiredCapability?: CapabilityKey;
+  requiredCapabilities?: CapabilityKey[];
   args: Record<string, unknown>;
   backend: "local" | "docker" | "ssh";
   regulatoryMode: boolean;
@@ -229,26 +230,40 @@ export const capabilityGateHook: ToolPolicyHook = {
   id: "builtin.capability-gate",
   priority: 0,
   async beforeToolCall(ctx, settings) {
-    if (!ctx.requiredCapability) return { action: "allow" };
+    const capabilities = ctx.requiredCapabilities?.length
+      ? ctx.requiredCapabilities
+      : ctx.requiredCapability
+        ? [ctx.requiredCapability]
+        : [];
+    if (capabilities.length === 0) return { action: "allow" };
 
-    const capability = ctx.requiredCapability;
-    const mode = effectiveMode(settings, capability);
-    const meta = CAPABILITY_META[capability];
-
-    if (mode === "deny") {
-      return {
-        action: "block",
-        code: "CAPABILITY_DISABLED",
-        severity: "warn",
-        reason: `Capability '${capability}' is OFF by default. Enable it in Security Settings to run '${ctx.toolName}'.`,
-      };
+    for (const capability of capabilities) {
+      const mode = effectiveMode(settings, capability);
+      if (mode === "deny") {
+        return {
+          action: "block",
+          code: "CAPABILITY_DISABLED",
+          severity: "warn",
+          reason: `Capability '${capability}' is OFF by default. Enable it in Security Settings to run '${ctx.toolName}'.`,
+        };
+      }
     }
 
-    if (mode === "ask") {
-      const riskLevel: "medium" | "high" = meta.risk === "high" ? "high" : "medium";
+    const askCapabilities = capabilities.filter(
+      (capability) => effectiveMode(settings, capability) === "ask"
+    );
+    if (askCapabilities.length > 0) {
+      const riskLevel: "medium" | "high" = askCapabilities.some(
+        (capability) => CAPABILITY_META[capability].risk === "high"
+      )
+        ? "high"
+        : "medium";
+      const labels = askCapabilities
+        .map((capability) => `${capability} — ${CAPABILITY_META[capability].label}`)
+        .join("; ");
       return {
         action: "require_approval",
-        summary: `Approve '${ctx.toolName}' (${capability}) — ${meta.label}`,
+        summary: `Approve '${ctx.toolName}' (${labels})`,
         riskLevel,
       };
     }
@@ -291,8 +306,15 @@ export const workspaceConfinementHook: ToolPolicyHook = {
 };
 
 const NETWORK_TOOLS = new Set(["http_request", "web_fetch", "browser_navigate"]);
+const BROWSER_TOOLS = new Set([
+  "browser_navigate",
+  "browser_click",
+  "browser_type",
+  "browser_page_text",
+  "browser_screenshot",
+]);
 
-function hostMatchesAllowlist(host: string, allowlist: readonly string[]): boolean {
+export function hostMatchesAllowlist(host: string, allowlist: readonly string[]): boolean {
   const normalizedHost = host.toLowerCase();
   return allowlist.some((entry) => {
     const pattern = entry.toLowerCase().trim();
@@ -316,12 +338,22 @@ export const networkAllowlistHook: ToolPolicyHook = {
   id: "builtin.network-allowlist",
   priority: 15,
   async beforeToolCall(ctx, settings) {
-    if (!NETWORK_TOOLS.has(ctx.toolName)) return { action: "allow" };
+    const isBrowserTool = BROWSER_TOOLS.has(ctx.toolName);
+    if (!NETWORK_TOOLS.has(ctx.toolName) && !isBrowserTool) return { action: "allow" };
     const allowlist = settings.network.allowlist;
+    if (isBrowserTool && allowlist.length === 0) {
+      return {
+        action: "block",
+        code: "NETWORK_ALLOWLIST_REQUIRED",
+        severity: "warn",
+        reason: "Browser automation requires a non-empty outbound domain allowlist.",
+      };
+    }
     if (allowlist.length === 0) return { action: "allow" };
 
     const rawUrl = typeof ctx.args.url === "string" ? ctx.args.url : "";
     if (!rawUrl) {
+      if (ctx.toolName !== "browser_navigate") return { action: "allow" };
       return {
         action: "block",
         code: "URL_REQUIRED",
@@ -330,9 +362,9 @@ export const networkAllowlistHook: ToolPolicyHook = {
       };
     }
 
-    let host: string;
+    let parsed: URL;
     try {
-      host = new URL(rawUrl).hostname;
+      parsed = new URL(rawUrl);
     } catch {
       return {
         action: "block",
@@ -342,6 +374,26 @@ export const networkAllowlistHook: ToolPolicyHook = {
       };
     }
 
+    if (isBrowserTool) {
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return {
+          action: "block",
+          code: "UNSUPPORTED_URL_SCHEME",
+          severity: "warn",
+          reason: "Browser automation supports only http and https URLs.",
+        };
+      }
+      if (parsed.username || parsed.password) {
+        return {
+          action: "block",
+          code: "URL_CREDENTIALS_BLOCKED",
+          severity: "warn",
+          reason: "Browser URLs must not contain embedded credentials.",
+        };
+      }
+    }
+
+    const host = parsed.hostname;
     if (!hostMatchesAllowlist(host, allowlist)) {
       return {
         action: "block",
@@ -568,7 +620,7 @@ export class PolicyEngine {
           args: currentArgs,
           approval: {
             hookId: hook.id,
-            capability: ctx.requiredCapability,
+            capability: ctx.requiredCapability ?? ctx.requiredCapabilities?.[0],
             summary: decision.summary,
             riskLevel: decision.riskLevel,
           },

@@ -251,6 +251,7 @@ export class AgentRuntime {
       sessionId: params.sessionId,
       toolName: tool.name,
       requiredCapability: tool.requiredCapability,
+      requiredCapabilities: tool.requiredCapabilities,
       args: call.arguments,
       backend: "local" as const,
       regulatoryMode: params.settings.regulatory.enabled,

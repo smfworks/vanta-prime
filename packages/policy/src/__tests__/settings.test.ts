@@ -14,8 +14,8 @@ import {
 } from "../index.js";
 
 describe("Secure-by-default capability selectors", () => {
-  it("defines exactly the thirteen spec capability selectors, all OFF by default", () => {
-    expect(CAPABILITY_KEYS).toHaveLength(13);
+  it("defines exactly the fourteen spec capability selectors, all OFF by default", () => {
+    expect(CAPABILITY_KEYS).toHaveLength(14);
     const settings = loadDefaultSettings("/tmp/vp-workspace");
     for (const key of CAPABILITY_KEYS) {
       expect(settings.capabilities[key].enabled).toBe(false);

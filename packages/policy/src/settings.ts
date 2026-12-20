@@ -14,6 +14,7 @@ export const CAPABILITY_KEYS = [
   "backends.docker",
   "backends.ssh",
   "network.outboundHttp",
+  "browser.automation",
   "subagents.spawn",
   "skills.selfModify",
   "scheduler.cronWrite",
@@ -77,6 +78,13 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     label: "Outbound HTTP(S)",
     description: "Make outbound HTTP/S requests, restricted by the domain allowlist when set.",
     risk: "medium",
+    defaultApproval: "ask",
+  },
+  "browser.automation": {
+    label: "Browser automation",
+    description:
+      "Navigate and interact with allowlisted web pages in an isolated Chromium context.",
+    risk: "high",
     defaultApproval: "ask",
   },
   "subagents.spawn": {

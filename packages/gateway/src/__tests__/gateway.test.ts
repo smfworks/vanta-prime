@@ -4,6 +4,7 @@ import path from "node:path";
 import WebSocket from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LlmProvider } from "@vanta-prime/runtime";
+import type { BrowserAutomation } from "@vanta-prime/backends";
 import { createGateway, type GatewayHandle } from "../server.js";
 
 const TOKEN = "test-gateway-token-0123456789";
@@ -68,6 +69,7 @@ type StartExtra = {
   provider?: LlmProvider;
   model?: string;
   approvalTimeoutMs?: number;
+  browserAutomation?: BrowserAutomation;
 };
 
 async function start(extra: StartExtra = {}): Promise<void> {
@@ -156,7 +158,7 @@ describe("gateway RPC surface", () => {
     const result = settings.result as {
       capabilities: Record<string, { enabled: boolean }>;
     };
-    expect(Object.keys(result.capabilities)).toHaveLength(13);
+    expect(Object.keys(result.capabilities)).toHaveLength(14);
     expect(
       Object.values(result.capabilities).every((cap) => !cap.enabled)
     ).toBe(true);
@@ -726,6 +728,11 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
       "fs_write",
       "fs_delete",
       "shell_exec",
+      "browser_navigate",
+      "browser_click",
+      "browser_type",
+      "browser_page_text",
+      "browser_screenshot",
       "web_fetch",
     ]);
     expect(toolMessages[0]).toContain("alpha");
@@ -1217,5 +1224,218 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
       1000
     );
     expect(resolved.status).toBe("expired");
+  });
+
+  it("scrubs fs_delete previews before the 8,000-character truncation", async () => {
+    const filler = "x".repeat(7925);
+    fs.writeFileSync(path.join(workspace, "long-secret.txt"), `${filler}${TOKEN}\n`);
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (req.messages.some((m) => m.role === "tool")) {
+          return { content: "done", toolCalls: [] };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "tc-delete-long-secret",
+              name: "fs_delete",
+              arguments: { path: "long-secret.txt" },
+            },
+          ],
+        };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 2000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.deleteWorkspace",
+      enabled: true,
+    });
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-delete-long-secret",
+      prompt: "delete long secret file",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "fs_delete",
+      2000
+    );
+    const approval = requested.approval as { id: string; diffPreview?: string };
+    expect(approval.diffPreview).toContain("[REDACTED]");
+    expect(approval.diffPreview).not.toContain(TOKEN.slice(0, 8));
+    await c.rpc("approval.respond", { id: approval.id, approved: false });
+    await promptPromise;
+  });
+
+  it("scrubs fs_write approval args before broadcasting", async () => {
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (req.messages.some((m) => m.role === "tool")) {
+          return { content: "done", toolCalls: [] };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "tc-write-secret-args",
+              name: "fs_write",
+              arguments: { path: "secret-args.txt", content: `token=${TOKEN}\n` },
+            },
+          ],
+        };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 2000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+    });
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-write-secret-args",
+      prompt: "write secret args",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "fs_write",
+      2000
+    );
+    const approval = requested.approval as {
+      id: string;
+      args: Record<string, unknown>;
+    };
+    expect(approval.args.content).toContain("[REDACTED]");
+    expect(approval.args.content).not.toContain(TOKEN);
+    await c.rpc("approval.respond", { id: approval.id, approved: false });
+    await promptPromise;
+  });
+
+  it("requires both browser.automation and network.outboundHttp with an allowlist", async () => {
+    let navigated = "";
+    const stub = {
+      navigate: async (_sessionId: string, url: string) => {
+        navigated = url;
+        return { url, title: "Example", text: "hello", blockedRequests: [] };
+      },
+      close: async () => {},
+    } as unknown as BrowserAutomation;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") {
+          return { content: "browser handled", toolCalls: [] };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "tc-browser",
+              name: "browser_navigate",
+              arguments: { url: "https://example.com/" },
+            },
+          ],
+        };
+      },
+    };
+    await restart({
+      provider,
+      model: "mock-model",
+      approvalTimeoutMs: 2000,
+      browserAutomation: stub,
+    });
+    const c = await connect();
+    await c.rpc("settings.update", {
+      network: { allowlist: ["example.com"], allowPrivateNetwork: false },
+    });
+    await c.rpc("settings.setCapability", {
+      key: "network.outboundHttp",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "browser.automation",
+      enabled: true,
+      approval: "ask",
+    });
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-browser",
+      prompt: "open example",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "browser_navigate",
+      2000
+    );
+    const approval = requested.approval as {
+      id: string;
+      riskLevel: string;
+      summary: string;
+      args: Record<string, unknown>;
+    };
+    expect(approval.riskLevel).toBe("high");
+    expect(approval.summary).toContain("browser.automation");
+    expect(approval.args).toEqual({ url: "https://example.com/" });
+    await c.rpc("approval.respond", { id: approval.id, approved: true });
+    const result = await promptPromise;
+    expect((result.result as { output: string }).output).toBe("browser handled");
+    expect(navigated).toBe("https://example.com/");
+  });
+
+  it("blocks browser tools when the outbound allowlist is empty", async () => {
+    let called = false;
+    const stub = {
+      navigate: async () => {
+        called = true;
+        return { url: "", title: "", text: "", blockedRequests: [] };
+      },
+      close: async () => {},
+    } as unknown as BrowserAutomation;
+    const toolMessages: string[] = [];
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") {
+          toolMessages.push(last.content);
+          return { content: "browser blocked", toolCalls: [] };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "tc-browser-empty",
+              name: "browser_navigate",
+              arguments: { url: "https://example.com/" },
+            },
+          ],
+        };
+      },
+    };
+    await restart({ provider, model: "mock-model", browserAutomation: stub });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "network.outboundHttp",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "browser.automation",
+      enabled: true,
+      approval: "allow",
+    });
+    const result = await c.rpc("agent.prompt", {
+      sessionId: "web-browser-empty",
+      prompt: "open example",
+    });
+    expect((result.result as { output: string }).output).toBe("browser blocked");
+    expect(called).toBe(false);
+    expect(toolMessages[0]).toContain("NETWORK_ALLOWLIST_REQUIRED");
   });
 });

@@ -101,6 +101,12 @@ export class LocalBackend implements ExecutionBackend {
     await fsp.writeFile(target, content, "utf8");
   }
 
+  async writeBytes(relPath: string, data: Uint8Array): Promise<void> {
+    const target = this.resolveSafe(relPath);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, data);
+  }
+
   async deleteFile(relPath: string): Promise<void> {
     if (!this.workspacePath) throw new Error("LocalBackend not initialized");
     const workspaceReal = resolveRealPath(path.resolve(this.workspacePath));
