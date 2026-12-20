@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
-import { confineToWorkspace } from "@vanta-prime/policy";
+import { confineToWorkspace, scrubSecrets } from "@vanta-prime/policy";
 
 export type ApprovalRisk = "medium" | "high";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
@@ -36,6 +37,7 @@ export interface ApprovalBrokerOptions {
   workspaceRoot: string;
   timeoutMs?: number;
   blockedPathPatterns?: () => readonly string[];
+  redactionSecrets?: () => readonly string[];
   onRequest?: (record: ApprovalRecord) => void;
   onResolved?: (record: ApprovalRecord) => void;
 }
@@ -85,11 +87,24 @@ function makeUnifiedDiff(
   return diff;
 }
 
-function previewDiff(
+const MAX_PREVIEW_BYTES = 256 * 1024;
+const MAX_PREVIEW_CHARS = 256 * 1024;
+
+function scrubApprovalPreview(text: string, secrets: readonly string[]): string {
+  let out = scrubSecrets(text);
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length >= 8 && out.includes(secret)) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+  return out;
+}
+
+async function previewDiff(
   workspaceRoot: string,
   input: ApprovalRequestInput,
   blockedPatterns: readonly string[]
-): string | undefined {
+): Promise<string | undefined> {
   const target = input.args.path;
   if (typeof target !== "string") return undefined;
 
@@ -99,19 +114,19 @@ function previewDiff(
       return `Diff preview unavailable: ${deleteConfined.reason}`;
     }
     const deleteRel = path
-      .relative(fs.realpathSync(workspaceRoot), deleteConfined.resolved)
+      .relative(await fsp.realpath(workspaceRoot), deleteConfined.resolved)
       .replaceAll(path.sep, "/");
     try {
       const candidate = path.resolve(workspaceRoot, target);
-      if (fs.lstatSync(candidate).isSymbolicLink()) {
+      if ((await fsp.lstat(candidate)).isSymbolicLink()) {
         return `Delete preview unavailable: '${deleteRel}' is a symlink. Only a single regular file is supported.`;
       }
-      const stats = fs.statSync(deleteConfined.resolved);
+      const stats = await fsp.stat(deleteConfined.resolved);
       if (!stats.isFile()) return "Delete preview unavailable: not a regular file.";
-      if (stats.size > 256 * 1024) {
+      if (stats.size > MAX_PREVIEW_BYTES) {
         return "File will be removed (preview truncated: file larger than 256 KB).";
       }
-      const before = fs.readFileSync(deleteConfined.resolved, "utf8");
+      const before = await fsp.readFile(deleteConfined.resolved, "utf8");
       const diff = makeUnifiedDiff(deleteRel, before, "");
       return diff ?? "File is empty and will be removed.";
     } catch {
@@ -130,15 +145,27 @@ function previewDiff(
     return `Diff preview unavailable: ${confined.reason}`;
   }
   const rel = path
-    .relative(fs.realpathSync(workspaceRoot), confined.resolved)
+    .relative(await fsp.realpath(workspaceRoot), confined.resolved)
     .replaceAll(path.sep, "/");
   let before = "";
   try {
-    before = fs.readFileSync(confined.resolved, "utf8");
-  } catch {
+    const stats = await fsp.stat(confined.resolved);
+    if (!stats.isFile()) return "Diff preview unavailable: not a regular file.";
+    if (stats.size > MAX_PREVIEW_BYTES) {
+      return "Diff preview unavailable: existing file is larger than 256 KB.";
+    }
+    before = await fsp.readFile(confined.resolved, "utf8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      return "Diff preview unavailable: existing file could not be read.";
+    }
     // New file: every line is an addition.
   }
-  const diff = makeUnifiedDiff(rel, before, next);
+  const nextPreview =
+    next.length > MAX_PREVIEW_CHARS
+      ? `${next.slice(0, MAX_PREVIEW_CHARS)}\n… new content truncated`
+      : next;
+  const diff = makeUnifiedDiff(rel, before, nextPreview);
   if (!diff) return "No textual changes.";
   return diff;
 }
@@ -165,8 +192,8 @@ export class ApprovalBroker {
     return [...this.pending.values()].map((p) => ({ ...p.record }));
   }
 
-  request(input: ApprovalRequestInput): Promise<boolean> {
-    if (this.closed) return Promise.resolve(false);
+  async request(input: ApprovalRequestInput): Promise<boolean> {
+    if (this.closed) return false;
 
     const now = Date.now();
     const record: ApprovalRecord = {
@@ -177,11 +204,16 @@ export class ApprovalBroker {
       expiresAt: new Date(now + this.timeoutMs).toISOString(),
     };
     const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
-    record.diffPreview = previewDiff(
+    const preview = await previewDiff(
       this.options.workspaceRoot,
       record,
       blockedPatterns
     );
+    if (preview !== undefined) {
+      const secrets = this.options.redactionSecrets?.() ?? [];
+      record.diffPreview = scrubApprovalPreview(preview, secrets);
+    }
+    if (this.closed) return false;
 
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {

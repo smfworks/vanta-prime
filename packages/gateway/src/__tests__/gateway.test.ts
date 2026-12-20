@@ -1009,6 +1009,58 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     });
   });
 
+  it("scrubs configured secrets from fs_delete approval previews", async () => {
+    fs.writeFileSync(path.join(workspace, "secret-note.txt"), `token=${TOKEN}\nremove me\n`);
+    const toolMessages: string[] = [];
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-delete-secret-preview",
+                name: "fs_delete",
+                arguments: { path: "secret-note.txt" },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        if (last.role === "tool") toolMessages.push(last.content);
+        return { content: "secret preview handled", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 2000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.deleteWorkspace",
+      enabled: true,
+    });
+
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-delete-secret-preview",
+      prompt: "delete secret note",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { toolName?: string }).toolName === "fs_delete",
+      2000
+    );
+    const approval = requested.approval as { id: string; diffPreview?: string };
+    expect(approval.diffPreview).toContain("[REDACTED]");
+    expect(approval.diffPreview).not.toContain(TOKEN);
+    expect(approval.diffPreview).toContain("-remove me");
+
+    await c.rpc("approval.respond", { id: approval.id, approved: true });
+    await promptPromise;
+    expect(fs.existsSync(path.join(workspace, "secret-note.txt"))).toBe(false);
+    expect(toolMessages[0]).toContain('"deleted":true');
+  });
+
   it("blocks fs_delete when the capability is OFF and leaves the file in place", async () => {
     fs.writeFileSync(path.join(workspace, "obsolete.txt"), "remove me\n");
     const toolMessages: string[] = [];

@@ -121,13 +121,14 @@ export async function createGateway(
   const store = new SettingsStore(workspaceRoot);
   let settings = store.loadSync();
   const audit = new AuditLog(path.join(workspaceRoot, "vanta.db"));
+  const redactionSecrets = [
+    token,
+    ...(options.llmApiKey ? [options.llmApiKey] : []),
+    ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
+  ];
   const policy = new PolicyEngine(settings, {
     audit,
-    redactionSecrets: [
-      token,
-      ...(options.llmApiKey ? [options.llmApiKey] : []),
-      ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
-    ],
+    redactionSecrets,
   });
   const clients = new Set<WebSocket>();
 
@@ -166,6 +167,7 @@ export async function createGateway(
     workspaceRoot,
     timeoutMs: options.approvalTimeoutMs ?? 300_000,
     blockedPathPatterns: () => policy.getSettings().blockedPathPatterns,
+    redactionSecrets: () => redactionSecrets,
     onRequest: (record) => {
       broadcast("approval.requested", { approval: record });
     },
