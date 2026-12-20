@@ -128,15 +128,16 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       },
     };
 
-    gateway = await createGateway({
+    const gatewayHandle = await createGateway({
       workspaceRoot: workspace,
       token: TOKEN,
       host: "127.0.0.1",
-      port: 4110,
+      port: 0,
       provider,
       model: "ui-smoke-model",
       approvalTimeoutMs: 5000,
     });
+    gateway = gatewayHandle;
 
     staticServer = await startStaticServer();
     browser = await chromium.launch({
@@ -147,6 +148,11 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
     await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
 
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });

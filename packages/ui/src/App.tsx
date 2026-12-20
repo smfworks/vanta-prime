@@ -163,9 +163,22 @@ export function App() {
   useEffect(() => {
     if (!token) return;
     const configured = import.meta.env.VITE_VANTA_GATEWAY as string | undefined;
+    // The UI smoke test injects this port before load so it can bind a free port.
+    const injectedPort = (
+      window as typeof window & { __VANTA_GATEWAY_PORT__?: unknown }
+    ).__VANTA_GATEWAY_PORT__;
+    const gatewayPort =
+      typeof injectedPort === "number" &&
+      Number.isInteger(injectedPort) &&
+      injectedPort > 0 &&
+      injectedPort < 65536
+        ? injectedPort
+        : null;
+    const base = `ws://${window.location.hostname || "127.0.0.1"}`;
     const url =
-      configured ??
-      `ws://${window.location.hostname || "127.0.0.1"}:4110/?token=${encodeURIComponent(token)}`;
+      gatewayPort !== null
+        ? `${base}:${gatewayPort}/?token=${encodeURIComponent(token)}`
+        : configured ?? `${base}:4110/?token=${encodeURIComponent(token)}`;
     const client = new GatewayClient(url);
     clientRef.current = client;
     setStatus("connecting");

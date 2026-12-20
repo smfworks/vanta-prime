@@ -71,7 +71,7 @@ pnpm -r build
 pnpm test
 ```
 
-Run the optional browser smoke test (builds the UI, starts a temporary gateway and static server, and drives the approval flow and sign-out in headless Chromium on `127.0.0.1:4110`):
+Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the approval flow and sign-out in headless Chromium):
 
 ```bash
 pnpm test:ui-smoke
