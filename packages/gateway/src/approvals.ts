@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
-import { confineToWorkspace } from "@vanta-prime/policy";
+import { confineToWorkspace, scrubSecrets } from "@vanta-prime/policy";
 
 export type ApprovalRisk = "medium" | "high";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
@@ -36,6 +37,7 @@ export interface ApprovalBrokerOptions {
   workspaceRoot: string;
   timeoutMs?: number;
   blockedPathPatterns?: () => readonly string[];
+  redactionSecrets?: () => readonly string[];
   onRequest?: (record: ApprovalRecord) => void;
   onResolved?: (record: ApprovalRecord) => void;
 }
@@ -43,7 +45,8 @@ export interface ApprovalBrokerOptions {
 function makeUnifiedDiff(
   relPath: string,
   before: string,
-  after: string
+  after: string,
+  scrubText: (text: string) => string
 ): string | undefined {
   if (before === after) return undefined;
   const a = before.split("\n");
@@ -78,21 +81,81 @@ function makeUnifiedDiff(
     lines.push(` ${a[endA + i]}`);
   }
 
-  let diff = lines.join("\n");
+  let diff = scrubText(lines.join("\n"));
   if (diff.length > 8000) {
     diff = `${diff.slice(0, 8000)}\n… diff truncated`;
   }
   return diff;
 }
 
-function previewDiff(
+const MAX_PREVIEW_BYTES = 256 * 1024;
+const MAX_PREVIEW_CHARS = 256 * 1024;
+
+function scrubApprovalPreview(text: string, secrets: readonly string[]): string {
+  let out = scrubSecrets(text);
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length >= 8 && out.includes(secret)) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+  return out;
+}
+
+function scrubApprovalArgs(
+  value: unknown,
+  scrubText: (text: string) => string
+): unknown {
+  if (typeof value === "string") return scrubText(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubApprovalArgs(item, scrubText));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = scrubApprovalArgs(item, scrubText);
+    }
+    return out;
+  }
+  return value;
+}
+
+async function previewDiff(
   workspaceRoot: string,
   input: ApprovalRequestInput,
-  blockedPatterns: readonly string[]
-): string | undefined {
+  blockedPatterns: readonly string[],
+  scrubText: (text: string) => string
+): Promise<string | undefined> {
   const target = input.args.path;
+  if (typeof target !== "string") return undefined;
+
+  if (input.toolName === "fs_delete") {
+    const deleteConfined = confineToWorkspace(workspaceRoot, target, blockedPatterns);
+    if (!deleteConfined.ok) {
+      return `Diff preview unavailable: ${deleteConfined.reason}`;
+    }
+    const deleteRel = path
+      .relative(await fsp.realpath(workspaceRoot), deleteConfined.resolved)
+      .replaceAll(path.sep, "/");
+    try {
+      const candidate = path.resolve(workspaceRoot, target);
+      if ((await fsp.lstat(candidate)).isSymbolicLink()) {
+        return `Delete preview unavailable: '${deleteRel}' is a symlink. Only a single regular file is supported.`;
+      }
+      const stats = await fsp.stat(deleteConfined.resolved);
+      if (!stats.isFile()) return "Delete preview unavailable: not a regular file.";
+      if (stats.size > MAX_PREVIEW_BYTES) {
+        return "File will be removed (preview truncated: file larger than 256 KB).";
+      }
+      const before = await fsp.readFile(deleteConfined.resolved, "utf8");
+      const diff = makeUnifiedDiff(deleteRel, before, "", scrubText);
+      return diff ?? "File is empty and will be removed.";
+    } catch {
+      return "File will be removed.";
+    }
+  }
+
   const next = input.args.content;
-  if (typeof target !== "string" || typeof next !== "string") return undefined;
+  if (typeof next !== "string") return undefined;
   if (!["fs_write", "skill_create", "skill_refine"].includes(input.toolName)) {
     return undefined;
   }
@@ -102,15 +165,28 @@ function previewDiff(
     return `Diff preview unavailable: ${confined.reason}`;
   }
   const rel = path
-    .relative(fs.realpathSync(workspaceRoot), confined.resolved)
+    .relative(await fsp.realpath(workspaceRoot), confined.resolved)
     .replaceAll(path.sep, "/");
   let before = "";
   try {
-    before = fs.readFileSync(confined.resolved, "utf8");
-  } catch {
+    const stats = await fsp.stat(confined.resolved);
+    if (!stats.isFile()) return "Diff preview unavailable: not a regular file.";
+    if (stats.size > MAX_PREVIEW_BYTES) {
+      return "Diff preview unavailable: existing file is larger than 256 KB.";
+    }
+    before = await fsp.readFile(confined.resolved, "utf8");
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      return "Diff preview unavailable: existing file could not be read.";
+    }
     // New file: every line is an addition.
   }
-  const diff = makeUnifiedDiff(rel, before, next);
+  const scrubbedNext = scrubText(next);
+  const nextPreview =
+    scrubbedNext.length > MAX_PREVIEW_CHARS
+      ? `${scrubbedNext.slice(0, MAX_PREVIEW_CHARS)}\n… new content truncated`
+      : scrubbedNext;
+  const diff = makeUnifiedDiff(rel, before, nextPreview, scrubText);
   if (!diff) return "No textual changes.";
   return diff;
 }
@@ -137,23 +213,36 @@ export class ApprovalBroker {
     return [...this.pending.values()].map((p) => ({ ...p.record }));
   }
 
-  request(input: ApprovalRequestInput): Promise<boolean> {
-    if (this.closed) return Promise.resolve(false);
+  async request(input: ApprovalRequestInput): Promise<boolean> {
+    if (this.closed) return false;
 
     const now = Date.now();
+    const secrets = this.options.redactionSecrets?.() ?? [];
+    const scrubText = (text: string) => scrubApprovalPreview(text, secrets);
+    const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
+    const preview = await previewDiff(
+      this.options.workspaceRoot,
+      input,
+      blockedPatterns,
+      scrubText
+    );
+    const scrubbedArgs = scrubApprovalArgs(input.args, scrubText);
     const record: ApprovalRecord = {
       ...input,
+      args:
+        scrubbedArgs && typeof scrubbedArgs === "object" && !Array.isArray(scrubbedArgs)
+          ? (scrubbedArgs as Record<string, unknown>)
+          : input.args,
+      summary: scrubText(input.summary),
       id: `apr_${crypto.randomBytes(8).toString("hex")}`,
       status: "pending",
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + this.timeoutMs).toISOString(),
     };
-    const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
-    record.diffPreview = previewDiff(
-      this.options.workspaceRoot,
-      record,
-      blockedPatterns
-    );
+    if (preview !== undefined) {
+      record.diffPreview = preview;
+    }
+    if (this.closed) return false;
 
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {

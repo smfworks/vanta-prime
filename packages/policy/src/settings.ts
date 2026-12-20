@@ -3,16 +3,18 @@ import path from "node:path";
 import { z } from "zod";
 
 /**
- * The twelve privileged capabilities of Vanta Prime.
+ * The privileged capabilities of Vanta Prime.
  * Every selector defaults to OFF (enabled: false) on a fresh install.
  */
 export const CAPABILITY_KEYS = [
   "filesystem.readWorkspace",
   "filesystem.writeWorkspace",
+  "filesystem.deleteWorkspace",
   "shell.localExec",
   "backends.docker",
   "backends.ssh",
   "network.outboundHttp",
+  "browser.automation",
   "subagents.spawn",
   "skills.selfModify",
   "scheduler.cronWrite",
@@ -48,6 +50,12 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     risk: "medium",
     defaultApproval: "ask",
   },
+  "filesystem.deleteWorkspace": {
+    label: "Delete workspace files",
+    description: "Delete single regular files strictly inside the active workspace root. Never recursive.",
+    risk: "high",
+    defaultApproval: "ask",
+  },
   "shell.localExec": {
     label: "Local shell execution",
     description: "Execute shell commands on the local backend.",
@@ -70,6 +78,13 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     label: "Outbound HTTP(S)",
     description: "Make outbound HTTP/S requests, restricted by the domain allowlist when set.",
     risk: "medium",
+    defaultApproval: "ask",
+  },
+  "browser.automation": {
+    label: "Browser automation",
+    description:
+      "Navigate and interact with allowlisted web pages in an isolated Chromium context.",
+    risk: "high",
     defaultApproval: "ask",
   },
   "subagents.spawn": {

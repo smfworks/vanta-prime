@@ -1,7 +1,8 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectConfig } from "ssh2";
 import {
   PolicyEngine,
@@ -96,6 +97,67 @@ describe("LocalBackend", () => {
       fs.symlinkSync(path.join(outside, "nested"), path.join(dir, "dir-link"));
       await expect(backend.writeFile("dir-link/../escaped.txt", "payload")).rejects.toThrow(/escape/);
       expect(fs.existsSync(path.join(outside, "escaped.txt"))).toBe(false);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("deletes a single regular file and refuses directories, symlinks, and escapes", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    await backend.writeFile("notes.txt", "delete me");
+    await backend.deleteFile("notes.txt");
+    expect(fs.existsSync(path.join(dir, "notes.txt"))).toBe(false);
+    await expect(backend.deleteFile("notes.txt")).rejects.toThrow(/not found/i);
+
+    fs.mkdirSync(path.join(dir, "folder"));
+    await expect(backend.deleteFile("folder")).rejects.toThrow(/single regular file/i);
+    expect(fs.existsSync(path.join(dir, "folder"))).toBe(true);
+
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "secret.txt"), "outside");
+      fs.writeFileSync(path.join(dir, "inside.txt"), "inside");
+      fs.symlinkSync(path.join(dir, "inside.txt"), path.join(dir, "inside-link"));
+      fs.symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "outside-link"));
+      fs.symlinkSync(outside, path.join(dir, "outside-dir"));
+
+      await expect(backend.deleteFile("inside-link")).rejects.toThrow(/symlink/i);
+      await expect(backend.deleteFile("outside-link")).rejects.toThrow(/escape/i);
+      await expect(backend.deleteFile("outside-dir/secret.txt")).rejects.toThrow(/escape/i);
+      await expect(backend.deleteFile("../outside-file.txt")).rejects.toThrow(/escape/i);
+      expect(fs.existsSync(path.join(dir, "inside.txt"))).toBe(true);
+      expect(fs.existsSync(path.join(outside, "secret.txt"))).toBe(true);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("does not follow a parent directory swapped for a symlink after lstat", async () => {
+    const backend = new LocalBackend();
+    await backend.init(dir);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    const targetDir = path.join(dir, "target");
+    const movedDir = path.join(dir, "target-real");
+    try {
+      fs.mkdirSync(targetDir);
+      fs.writeFileSync(path.join(targetDir, "item.txt"), "inside");
+      fs.writeFileSync(path.join(outside, "item.txt"), "outside");
+
+      const originalLstat = fsp.lstat.bind(fsp);
+      const spy = vi.spyOn(fsp, "lstat").mockImplementationOnce(async (...args) => {
+        const stats = await originalLstat(...args);
+        fs.renameSync(targetDir, movedDir);
+        fs.symlinkSync(outside, targetDir);
+        return stats;
+      });
+      try {
+        await expect(backend.deleteFile("target/item.txt")).rejects.toThrow(/changed/i);
+        expect(fs.existsSync(path.join(outside, "item.txt"))).toBe(true);
+        expect(fs.existsSync(path.join(movedDir, "item.txt"))).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }

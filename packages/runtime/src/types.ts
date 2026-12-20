@@ -19,6 +19,7 @@ export interface RegisteredTool {
   name: string;
   description: string;
   requiredCapability?: CapabilityKey;
+  requiredCapabilities?: CapabilityKey[];
   parameters: Record<string, unknown>;
   execute: (
     args: Record<string, unknown>,

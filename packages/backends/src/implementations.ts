@@ -101,6 +101,84 @@ export class LocalBackend implements ExecutionBackend {
     await fsp.writeFile(target, content, "utf8");
   }
 
+  async writeBytes(relPath: string, data: Uint8Array): Promise<void> {
+    const target = this.resolveSafe(relPath);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, data);
+  }
+
+  async deleteFile(relPath: string): Promise<void> {
+    if (!this.workspacePath) throw new Error("LocalBackend not initialized");
+    const workspaceReal = resolveRealPath(path.resolve(this.workspacePath));
+    const candidate = path.resolve(this.workspacePath, relPath);
+    const resolved = resolveWithin(this.workspacePath, relPath);
+
+    let expected: fs.Stats;
+    try {
+      expected = await fsp.lstat(candidate);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error(`File not found: ${relPath}`);
+      }
+      throw err;
+    }
+    if (expected.isSymbolicLink()) {
+      throw new Error(`Refusing to delete symlink '${relPath}'. Only a single regular file is supported.`);
+    }
+    if (!expected.isFile()) {
+      throw new Error(`Refusing to delete non-file '${relPath}'. Only a single regular file is supported.`);
+    }
+
+    // Tie the final identity check and unlink to an open parent-directory fd.
+    // A parent swapped for a symlink after the lstat above cannot redirect the
+    // delete outside the workspace; every check is synchronous after the open.
+    const parentDir = path.dirname(resolved);
+    const baseName = path.basename(resolved);
+    let dirFd: number | undefined;
+    try {
+      try {
+        dirFd = fs.openSync(
+          parentDir,
+          fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+        );
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ELOOP" || code === "ENOTDIR") {
+          throw new Error(`Parent path changed during delete: ${relPath}`);
+        }
+        throw err;
+      }
+      const procDir = `/proc/self/fd/${dirFd}`;
+      const openedDirReal = fs.realpathSync(procDir);
+      if (
+        openedDirReal !== workspaceReal &&
+        !openedDirReal.startsWith(`${workspaceReal}${path.sep}`)
+      ) {
+        throw new Error(`Parent path moved outside the workspace during delete: ${relPath}`);
+      }
+      const procPath = path.join(procDir, baseName);
+      const resolvedNow = fs.lstatSync(procPath);
+      if (
+        !resolvedNow.isFile() ||
+        resolvedNow.dev !== expected.dev ||
+        resolvedNow.ino !== expected.ino
+      ) {
+        throw new Error(`Path changed during delete: ${relPath}`);
+      }
+      const candidateNow = fs.lstatSync(candidate);
+      if (
+        !candidateNow.isFile() ||
+        candidateNow.dev !== expected.dev ||
+        candidateNow.ino !== expected.ino
+      ) {
+        throw new Error(`Path changed during delete: ${relPath}`);
+      }
+      fs.unlinkSync(procPath);
+    } finally {
+      if (dirFd !== undefined) fs.closeSync(dirFd);
+    }
+  }
+
   async teardown(): Promise<void> {
     // No persistent resources.
   }

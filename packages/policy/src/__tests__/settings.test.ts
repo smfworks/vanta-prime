@@ -14,13 +14,17 @@ import {
 } from "../index.js";
 
 describe("Secure-by-default capability selectors", () => {
-  it("defines exactly the twelve spec capability selectors, all OFF by default", () => {
-    expect(CAPABILITY_KEYS).toHaveLength(12);
+  it("defines exactly the fourteen spec capability selectors, all OFF by default", () => {
+    expect(CAPABILITY_KEYS).toHaveLength(14);
     const settings = loadDefaultSettings("/tmp/vp-workspace");
     for (const key of CAPABILITY_KEYS) {
       expect(settings.capabilities[key].enabled).toBe(false);
       expect(effectiveMode(settings, key)).toBe("deny");
     }
+    expect(settings.capabilities["filesystem.deleteWorkspace"]).toEqual({
+      enabled: false,
+      approval: "ask",
+    });
     expect(enabledCapabilityCount(settings)).toBe(0);
   });
 

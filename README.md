@@ -12,10 +12,10 @@ The platform pairs an OpenAI-compatible model provider with a local control plan
 
 ## Operator Console
 
-The Black & Electric Blue Operator Console at first run: 0/12 capabilities online, 0 validated sources, 0 scheduled jobs, and 0 audit events.
+The Black & Electric Blue Operator Console at first run: 0/13 capabilities online, 0 validated sources, 0 scheduled jobs, and 0 audit events.
 
 <p align="center">
-  <img src="docs/assets/vanta-prime-console.jpg" alt="Vanta Prime v0.1.0 Operator Console in its empty state: Gateway Online, Regulatory Off, twelve Security Posture capability cards all off and marked STANDBY, and empty Operator Stream, Validated Sources, Scheduled Jobs, and Policy Audit Trail panels." width="64%">
+  <img src="docs/assets/vanta-prime-console.jpg" alt="Vanta Prime Operator Console in its empty state: Gateway Online, Regulatory Off, capability cards all off and marked STANDBY, and empty Operator Stream, Validated Sources, Scheduled Jobs, and Policy Audit Trail panels." width="64%">
 </p>
 
 ## Live end-to-end run
@@ -24,12 +24,13 @@ A manual run on 2026-12-20 exercised the full operator loop: enable `filesystem.
 
 ## Agent capabilities at present
 
-Every privilege is a named capability selector. All twelve start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
+Every privilege is a named capability selector. All thirteen start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
 
 | Capability selector | What it lets the agent do | Risk | Default approval |
 | --- | --- | --- | --- |
 | `filesystem.readWorkspace` | Read files strictly inside the active workspace root. | low | allow |
 | `filesystem.writeWorkspace` | Create or modify files strictly inside the active workspace root. | medium | ask |
+| `filesystem.deleteWorkspace` | Delete single regular files strictly inside the active workspace root. Never recursive and never follows symlinks. | high | ask |
 | `shell.localExec` | Execute shell commands on the local backend. | high | ask |
 | `backends.docker` | Provision isolated Docker containers for execution and subagents. | medium | ask |
 | `backends.ssh` | Run commands and transfer files on registered remote hosts. | high | ask |
@@ -44,7 +45,7 @@ Every privilege is a named capability selector. All twelve start **OFF** on a fr
 ## What exists today (Phases 1–4)
 
 - `@vanta-prime/policy` — the security core.
-  - Twelve capability selectors (see the table above). Every selector is **OFF** on a fresh install.
+  - Thirteen capability selectors (see the table above). Every selector is **OFF** on a fresh install.
   - Per-capability HITL approval mode (`ask` or `allow`); a disabled capability is always `deny`.
   - Fail-closed `PolicyEngine`. Built-in hooks run in priority order: capability gate (0), workspace confinement (10), outbound network allowlist (15), secret redaction (20), destructive shell interceptor (30). A hook that throws or times out blocks the tool call.
   - Workspace confinement resolves symlinks and blocks credential files (`.gateway-token`, `.env`, `*.pem`, `*.key`, `id_rsa*`, `.ssh/*`, `.aws/credentials`, `.config/gcloud/*`, configurable).
@@ -59,7 +60,7 @@ Every privilege is a named capability selector. All twelve start **OFF** on a fr
 - `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability snapshot taken at spawn so children cannot escalate later).
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
 - `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update` chunks), forwarding prompts to the gateway's `agent.prompt` RPC. stdout carries protocol messages only; diagnostics go to stderr.
-- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, 12 capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, operator stream, cron job manager, and the policy audit trail with chain verification.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, 13 capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, operator stream, cron job manager, and the policy audit trail with chain verification.
 
 ## Quickstart
 

@@ -1,4 +1,4 @@
-import type { LocalBackend } from "@vanta-prime/backends";
+import type { BrowserAutomation, LocalBackend } from "@vanta-prime/backends";
 import type { AgentRuntime } from "@vanta-prime/runtime";
 
 const MAX_OUTPUT_CHARS = 100_000;
@@ -27,7 +27,8 @@ function capOutput(value: string): string {
  */
 export function registerCoreTools(
   runtime: AgentRuntime,
-  localBackend: LocalBackend
+  localBackend: LocalBackend,
+  browserAutomation: BrowserAutomation
 ): void {
   runtime.registerTool({
     name: "fs_read",
@@ -71,6 +72,25 @@ export function registerCoreTools(
   });
 
   runtime.registerTool({
+    name: "fs_delete",
+    description:
+      "Delete one regular file inside the workspace. Does not delete directories or follow symlinks.",
+    requiredCapability: "filesystem.deleteWorkspace",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Workspace-relative file path." },
+      },
+      required: ["path"],
+    },
+    async execute(args) {
+      const relPath = requireString(args, "path");
+      await localBackend.deleteFile(relPath);
+      return JSON.stringify({ deleted: true, path: relPath });
+    },
+  });
+
+  runtime.registerTool({
     name: "shell_exec",
     description: "Run a shell command in the workspace.",
     requiredCapability: "shell.localExec",
@@ -93,6 +113,106 @@ export function registerCoreTools(
       const timeoutMs = Math.min(60_000, Math.max(100, Math.trunc(requested)));
       const result = await localBackend.exec(command, { cwd, timeoutMs });
       return JSON.stringify(result);
+    },
+  });
+
+  runtime.registerTool({
+    name: "browser_navigate",
+    description:
+      "Navigate an isolated Chromium page to an allowlisted HTTP/HTTPS URL and return a capped text excerpt.",
+    requiredCapability: "browser.automation",
+    requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Allowlisted HTTP or HTTPS URL." },
+      },
+      required: ["url"],
+    },
+    async execute(args, ctx) {
+      const url = requireString(args, "url");
+      const page = await browserAutomation.navigate(ctx.sessionId, url);
+      return JSON.stringify(page);
+    },
+  });
+
+  runtime.registerTool({
+    name: "browser_click",
+    description: "Click an element by CSS selector in the active browser page.",
+    requiredCapability: "browser.automation",
+    requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+    parameters: {
+      type: "object",
+      properties: {
+        selector: { type: "string", description: "CSS selector for the element to click." },
+      },
+      required: ["selector"],
+    },
+    async execute(args, ctx) {
+      const selector = requireString(args, "selector");
+      return JSON.stringify(await browserAutomation.click(ctx.sessionId, selector));
+    },
+  });
+
+  runtime.registerTool({
+    name: "browser_type",
+    description: "Fill a CSS-selected form field with text in the active browser page.",
+    requiredCapability: "browser.automation",
+    requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+    parameters: {
+      type: "object",
+      properties: {
+        selector: { type: "string", description: "CSS selector for the form field." },
+        text: { type: "string", description: "Text to enter (max 4000 characters)." },
+      },
+      required: ["selector", "text"],
+    },
+    async execute(args, ctx) {
+      const selector = requireString(args, "selector");
+      const text = typeof args.text === "string" ? args.text : "";
+      return JSON.stringify(await browserAutomation.type(ctx.sessionId, selector, text));
+    },
+  });
+
+  runtime.registerTool({
+    name: "browser_page_text",
+    description: "Return a capped text excerpt from the active browser page.",
+    requiredCapability: "browser.automation",
+    requiredCapabilities: ["browser.automation", "network.outboundHttp"],
+    parameters: { type: "object", properties: {} },
+    async execute(_args, ctx) {
+      return JSON.stringify(await browserAutomation.pageText(ctx.sessionId));
+    },
+  });
+
+  runtime.registerTool({
+    name: "browser_screenshot",
+    description:
+      "Save a PNG screenshot of the active browser page into the workspace (max 2 MB).",
+    requiredCapability: "browser.automation",
+    requiredCapabilities: [
+      "browser.automation",
+      "network.outboundHttp",
+      "filesystem.writeWorkspace",
+    ],
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Workspace-relative PNG output path." },
+      },
+      required: ["path"],
+    },
+    async execute(args, ctx) {
+      const relPath = requireString(args, "path");
+      const bytes = await browserAutomation.screenshot(ctx.sessionId);
+      await localBackend.writeBytes(relPath, bytes);
+      return JSON.stringify({
+        saved: true,
+        path: relPath,
+        bytes: bytes.byteLength,
+        width: 1280,
+        height: 720,
+      });
     },
   });
 

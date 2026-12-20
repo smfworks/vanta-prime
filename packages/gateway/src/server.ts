@@ -25,7 +25,7 @@ import {
   OpenAiCompatibleProvider,
   type LlmProvider,
 } from "@vanta-prime/runtime";
-import { LocalBackend } from "@vanta-prime/backends";
+import { BrowserAutomation, LocalBackend } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
 import { ApprovalBroker } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
@@ -44,6 +44,8 @@ export interface GatewayOptions {
   llmApiKey?: string;
   /** How long an unanswered approval request waits before failing closed. */
   approvalTimeoutMs?: number;
+  /** Injectable browser automation (tests); defaults to an isolated Chromium instance. */
+  browserAutomation?: BrowserAutomation;
 }
 
 export interface GatewayHandle {
@@ -121,13 +123,14 @@ export async function createGateway(
   const store = new SettingsStore(workspaceRoot);
   let settings = store.loadSync();
   const audit = new AuditLog(path.join(workspaceRoot, "vanta.db"));
+  const redactionSecrets = [
+    token,
+    ...(options.llmApiKey ? [options.llmApiKey] : []),
+    ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
+  ];
   const policy = new PolicyEngine(settings, {
     audit,
-    redactionSecrets: [
-      token,
-      ...(options.llmApiKey ? [options.llmApiKey] : []),
-      ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
-    ],
+    redactionSecrets,
   });
   const clients = new Set<WebSocket>();
 
@@ -160,12 +163,19 @@ export async function createGateway(
 
   const localBackend = new LocalBackend();
   await localBackend.init(workspaceRoot);
-  registerCoreTools(runtime, localBackend);
+  const browserAutomation =
+    options.browserAutomation ??
+    new BrowserAutomation({
+      workspaceRoot,
+      getNetworkAllowlist: () => settings.network.allowlist,
+    });
+  registerCoreTools(runtime, localBackend, browserAutomation);
 
   const approvals = new ApprovalBroker({
     workspaceRoot,
     timeoutMs: options.approvalTimeoutMs ?? 300_000,
     blockedPathPatterns: () => policy.getSettings().blockedPathPatterns,
+    redactionSecrets: () => redactionSecrets,
     onRequest: (record) => {
       broadcast("approval.requested", { approval: record });
     },
@@ -857,6 +867,7 @@ export async function createGateway(
     scheduler.close();
     memory.close();
     registry.close();
+    await browserAutomation.close();
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
     });
