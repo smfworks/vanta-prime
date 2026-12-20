@@ -18,6 +18,10 @@ The Black & Electric Blue Operator Console at first run: 0/12 capabilities onlin
   <img src="docs/assets/vanta-prime-console.jpg" alt="Vanta Prime v0.1.0 Operator Console in its empty state: Gateway Online, Regulatory Off, twelve Security Posture capability cards all off and marked STANDBY, and empty Operator Stream, Validated Sources, Scheduled Jobs, and Policy Audit Trail panels." width="64%">
 </p>
 
+## Live end-to-end run
+
+A manual run on 2026-12-20 exercised the full operator loop: enable `filesystem.readWorkspace` in `ask` mode, let a real model request `fs_read`, approve it in the console, and verify the audit chain. See [docs/e2e-demo-run.md](docs/e2e-demo-run.md) for the record and screenshots.
+
 ## Agent capabilities at present
 
 Every privilege is a named capability selector. All twelve start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
