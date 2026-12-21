@@ -202,6 +202,17 @@ export function IconBolt({ className = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function IconBranch({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <Glyph className={className}>
+      <circle cx="6" cy="6" r="2.2" />
+      <circle cx="6" cy="18" r="2.2" />
+      <circle cx="18" cy="12" r="2.2" />
+      <path d="M6 8.2v7.6M8.2 6h4.3A3.5 3.5 0 0 1 16 9.5V10" />
+    </Glyph>
+  );
+}
+
 export function IconTrash({ className = "h-4 w-4" }: IconProps) {
   return (
     <Glyph className={className}>

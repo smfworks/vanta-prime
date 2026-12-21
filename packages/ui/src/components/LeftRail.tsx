@@ -13,6 +13,7 @@ import {
   IconTerminal,
   IconX,
   IconBolt,
+  IconBranch,
 } from "./icons.js";
 
 function sectionIcon(id: ConsoleSectionId): ReactNode {
@@ -37,6 +38,8 @@ function sectionIcon(id: ConsoleSectionId): ReactNode {
       return <IconNodes />;
     case "improve":
       return <IconBolt />;
+    case "workflows":
+      return <IconBranch />;
     case "audit":
       return <IconLock />;
     default: {
