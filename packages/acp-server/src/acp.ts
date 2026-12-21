@@ -141,6 +141,8 @@ interface GatewayPromptResult {
   output?: string;
   regulatoryPassed?: boolean;
   blockedTools?: Array<{ toolName: string; code: string; reason: string }>;
+  cancelled?: boolean;
+  stopReason?: string;
 }
 
 /**
@@ -206,6 +208,16 @@ export function createAcpServer(options: AcpServerOptions): AcpServer {
       const sessionId = String(params.sessionId ?? "");
       const sess = sessions.get(sessionId);
       if (sess) sess.canceled = true;
+      if (sessionId) {
+        try {
+          await options.gateway.request("agent.cancel", { sessionId });
+        } catch (err: unknown) {
+          console.error(
+            "[Vanta ACP] agent.cancel failed:",
+            err instanceof Error ? err.message : err
+          );
+        }
+      }
       if (id !== undefined) sendResult(id, {});
       return;
     }
@@ -243,15 +255,19 @@ export function createAcpServer(options: AcpServerOptions): AcpServer {
         return;
       }
 
+      const cancelled =
+        sess.canceled ||
+        result?.cancelled === true ||
+        result?.stopReason === "cancelled";
       const output = result?.output ?? "";
-      if (!sess.canceled) {
+      if (!cancelled) {
         sendUpdate(sessionId, "agent_message_chunk", {
           content: { type: "text", text: output },
         });
       }
 
       sendResult(id, {
-        stopReason: sess.canceled ? "cancelled" : "end_turn",
+        stopReason: cancelled ? "cancelled" : "end_turn",
       });
       return;
     }
@@ -285,6 +301,27 @@ export function createAcpServer(options: AcpServerOptions): AcpServer {
   function attachStream(input: Readable): { close(): void } {
     const rl = readline.createInterface({ input, crlfDelay: Infinity });
     rl.on("line", (line) => {
+      const trimmed = line.trim();
+      let isCancel = false;
+      if (trimmed) {
+        try {
+          const parsed = JSON.parse(trimmed) as { method?: unknown };
+          isCancel = parsed?.method === "session/cancel";
+        } catch {
+          isCancel = false;
+        }
+      }
+      // session/cancel must run while a prompt is in flight; do not queue it
+      // behind the serialized request chain.
+      if (isCancel) {
+        void handleLine(line).catch((err: unknown) => {
+          console.error(
+            "[Vanta ACP] handler error:",
+            err instanceof Error ? err.message : err
+          );
+        });
+        return;
+      }
       chain = chain
         .then(() => handleLine(line))
         .catch((err: unknown) => {

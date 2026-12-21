@@ -5,7 +5,12 @@ import path from "node:path";
 import { confineToWorkspace, scrubSecrets } from "@vanta-prime/policy";
 
 export type ApprovalRisk = "medium" | "high";
-export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+export type ApprovalStatus =
+  | "pending"
+  | "approved"
+  | "denied"
+  | "expired"
+  | "cancelled";
 export type ApprovalBackend = "local" | "docker" | "ssh";
 
 export function approvalBackendForRequest(
@@ -30,9 +35,12 @@ export interface ApprovalRequestInput {
   sessionId?: string;
   backend?: ApprovalBackend;
   source?: string;
+  /** When aborted, the pending approval is cancelled and the waiter unblocks. */
+  signal?: AbortSignal;
 }
 
-export interface ApprovalRecord extends ApprovalRequestInput {
+export interface ApprovalRecord
+  extends Omit<ApprovalRequestInput, "signal"> {
   id: string;
   status: ApprovalStatus;
   createdAt: string;
@@ -44,6 +52,8 @@ interface PendingApproval {
   record: ApprovalRecord;
   resolve: (approved: boolean) => void;
   timer: NodeJS.Timeout;
+  signal?: AbortSignal;
+  onAbort?: () => void;
 }
 
 export interface ApprovalBrokerOptions {
@@ -228,6 +238,7 @@ export class ApprovalBroker {
 
   async request(input: ApprovalRequestInput): Promise<boolean> {
     if (this.closed) return false;
+    if (input.signal?.aborted) return false;
 
     const now = Date.now();
     const secrets = this.options.redactionSecrets?.() ?? [];
@@ -239,9 +250,10 @@ export class ApprovalBroker {
       blockedPatterns,
       scrubText
     );
+    const { signal: _signal, ...persisted } = input;
     const scrubbedArgs = scrubApprovalArgs(input.args, scrubText);
     const record: ApprovalRecord = {
-      ...input,
+      ...persisted,
       args:
         scrubbedArgs && typeof scrubbedArgs === "object" && !Array.isArray(scrubbedArgs)
           ? (scrubbedArgs as Record<string, unknown>)
@@ -256,13 +268,24 @@ export class ApprovalBroker {
       record.diffPreview = preview;
     }
     if (this.closed) return false;
+    if (input.signal?.aborted) return false;
 
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         this.finish(record.id, false, "expired");
       }, this.timeoutMs);
       timer.unref?.();
-      this.pending.set(record.id, { record, resolve, timer });
+      const onAbort = (): void => {
+        this.finish(record.id, false, "cancelled");
+      };
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(record.id, {
+        record,
+        resolve,
+        timer,
+        signal: input.signal,
+        onAbort,
+      });
       this.options.onRequest?.({ ...record });
     });
   }
@@ -286,6 +309,9 @@ export class ApprovalBroker {
     const pending = this.pending.get(id);
     if (!pending) return undefined;
     clearTimeout(pending.timer);
+    if (pending.signal && pending.onAbort) {
+      pending.signal.removeEventListener("abort", pending.onAbort);
+    }
     this.pending.delete(id);
     pending.record.status = status;
     this.options.onResolved?.({ ...pending.record });

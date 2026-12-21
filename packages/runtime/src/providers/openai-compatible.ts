@@ -1,3 +1,4 @@
+import { combineAbortSignals } from "../abort.js";
 import type {
   ChatMessage,
   LlmCompletionRequest,
@@ -75,18 +76,20 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       }));
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), this.timeoutMs);
+    const combined = combineAbortSignals([timeoutController.signal, req.signal]);
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}/chat/completions`, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: combined.signal,
       });
     } finally {
       clearTimeout(timer);
+      combined.cleanup();
     }
 
     if (!res.ok) {

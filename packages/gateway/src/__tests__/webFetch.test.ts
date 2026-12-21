@@ -177,6 +177,31 @@ describe("web_fetch SSRF protection", () => {
     expect(pulls).toBeGreaterThan(0);
   });
 
+  it("aborts an in-flight fetch when the caller signal fires", async () => {
+    const controller = new AbortController();
+    const pending = executeWebFetch("https://example.com/slow", {
+      lookup: publicLookup,
+      timeoutMs: 5_000,
+      signal: controller.signal,
+      fetch: async (_input, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          const abort = (): void => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (signal?.aborted) {
+            abort();
+            return;
+          }
+          signal?.addEventListener("abort", abort, { once: true });
+        }),
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("falls back to text() when a mock response has no readable stream", async () => {
     const mock = {
       status: 200,

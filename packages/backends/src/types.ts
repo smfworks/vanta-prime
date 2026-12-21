@@ -4,6 +4,8 @@ export interface ExecOptions {
   cwd?: string;
   timeoutMs?: number;
   env?: Record<string, string>;
+  /** Abort the running command when this signal fires. */
+  signal?: AbortSignal;
 }
 
 export interface ExecResult {

@@ -229,6 +229,72 @@ describe("DockerBackend", () => {
     expect(backend.currentContainer).toBeUndefined();
   });
 
+  it("times out a hung container exec without requiring a live Docker daemon", async () => {
+    let killed = 0;
+    const client: DockerClientHandle = {
+      async createContainer() {
+        return {
+          start: async () => undefined,
+          exec: async () => ({
+            output: () => new Promise(() => undefined),
+            kill: () => {
+              killed += 1;
+            },
+          }),
+          stop: async () => undefined,
+          remove: async () => undefined,
+        };
+      },
+    };
+    const backend = new DockerBackend({ client });
+    await backend.init(dir);
+    const started = Date.now();
+    const res = await backend.exec("sleep 30", { timeoutMs: 40 });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(res.exitCode).toBe(124);
+    expect(res.stderr).toMatch(/timed out/i);
+    expect(killed).toBeGreaterThan(0);
+    await backend.teardown();
+  });
+
+  it("aborts a hung container exec when the caller signal fires", async () => {
+    let killed = 0;
+    const client: DockerClientHandle = {
+      async createContainer() {
+        return {
+          start: async () => undefined,
+          exec: async () => ({
+            output: () => new Promise(() => undefined),
+            kill: () => {
+              killed += 1;
+            },
+          }),
+          stop: async () => undefined,
+          remove: async () => undefined,
+        };
+      },
+    };
+    const backend = new DockerBackend({ client });
+    await backend.init(dir);
+    const controller = new AbortController();
+    const pending = backend.exec("sleep 30", {
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    controller.abort();
+    const res = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("docker exec did not abort")), 1000)
+      ),
+    ]);
+    expect(res.exitCode).toBe(130);
+    expect(res.stderr).toMatch(/aborted/i);
+    expect(killed).toBeGreaterThan(0);
+    await backend.teardown();
+  });
+
   it("reads and writes files inside the bind-mounted workspace", async () => {
     const fake = fakeDocker();
     const backend = new DockerBackend({ client: fake.client });

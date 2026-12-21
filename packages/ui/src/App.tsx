@@ -62,6 +62,8 @@ interface PromptResult {
   output: string;
   regulatoryPassed?: boolean;
   blockedTools?: Array<{ toolName: string; code: string; reason: string }>;
+  cancelled?: boolean;
+  stopReason?: string;
 }
 
 interface CapResult {
@@ -134,6 +136,7 @@ export function App() {
   ]);
 
   const [prompt, setPrompt] = useState("");
+  const [turnRunning, setTurnRunning] = useState(false);
   const [auditCheck, setAuditCheck] = useState<string>("");
 
   const [srcTitle, setSrcTitle] = useState("");
@@ -296,6 +299,7 @@ export function App() {
     const text = prompt.trim();
     if (!text) return;
     setPrompt("");
+    setTurnRunning(true);
     pushStream("info", `You: ${text}`);
     try {
       const res = await clientRef.current?.request<PromptResult>("agent.prompt", {
@@ -303,7 +307,11 @@ export function App() {
         prompt: text,
       });
       if (res) {
-        pushStream("reply", res.output || "(empty response)");
+        if (res.cancelled || res.stopReason === "cancelled") {
+          pushStream("info", res.output || "Turn cancelled.");
+        } else {
+          pushStream("reply", res.output || "(empty response)");
+        }
         for (const blocked of res.blockedTools ?? []) {
           pushStream("block", `Blocked ${blocked.toolName}: ${blocked.code} — ${blocked.reason}`);
         }
@@ -311,6 +319,22 @@ export function App() {
       await refreshAudit();
     } catch (err: unknown) {
       pushStream("error", err instanceof Error ? err.message : "Prompt failed");
+    } finally {
+      setTurnRunning(false);
+    }
+  }
+
+  async function stopTurn(): Promise<void> {
+    try {
+      const res = await clientRef.current?.request<{
+        cancelled: boolean;
+        sessionId: string;
+      }>("agent.cancel", { sessionId: "web" });
+      if (res && !res.cancelled) {
+        pushStream("info", "No active turn to cancel.");
+      }
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Cancel failed");
     }
   }
 
@@ -916,13 +940,23 @@ export function App() {
                           disabled={!online}
                         />
                       </div>
-                      <button
-                        type="submit"
-                        disabled={!online || !prompt.trim()}
-                        className="vp-button-primary inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold disabled:cursor-not-allowed"
-                      >
-                        Execute <IconArrowRight className="h-4 w-4" />
-                      </button>
+                      {turnRunning ? (
+                        <button
+                          type="button"
+                          onClick={() => void stopTurn()}
+                          className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-vp-block/50 bg-vp-block/15 px-5 py-3 text-sm font-semibold text-vp-block transition hover:bg-vp-block/25"
+                        >
+                          Stop <IconX className="h-4 w-4" />
+                        </button>
+                      ) : (
+                        <button
+                          type="submit"
+                          disabled={!online || !prompt.trim()}
+                          className="vp-button-primary inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold disabled:cursor-not-allowed"
+                        >
+                          Execute <IconArrowRight className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                     <div className="mt-2 flex items-center justify-between gap-3 px-1 font-mono text-[9px] uppercase tracking-[0.14em] text-vp-muted/70">
                       <span>Policy-gated · audit-logged</span>

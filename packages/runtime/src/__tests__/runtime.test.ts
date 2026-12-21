@@ -12,6 +12,8 @@ import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
   ABSTAIN_TEXT,
   AgentRuntime,
+  CANCELLED_TURN_OUTPUT,
+  type LlmCompletionRequest,
   type LlmCompletionResponse,
   type LlmProvider,
 } from "../index.js";
@@ -225,6 +227,116 @@ describe("AgentRuntime tool loop", () => {
     expect(secondReq.messages.find((m) => m.role === "tool")?.content).toContain(
       "Unknown tool: ghost"
     );
+  });
+
+  it("returns a cancelled result when the turn signal aborts during a provider call", async () => {
+    const settings = loadDefaultSettings(dir);
+    let started: (() => void) | undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "mock",
+      complete(req: LlmCompletionRequest) {
+        started?.();
+        return new Promise((_resolve, reject) => {
+          const abort = (): void => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (req.signal?.aborted) {
+            abort();
+            return;
+          }
+          req.signal?.addEventListener("abort", abort, { once: true });
+        });
+      },
+    };
+    const runtime = buildRuntime({ provider, settings });
+    const controller = new AbortController();
+    const turn = runtime.runTurn({
+      sessionId: "s-cancel",
+      userPrompt: "hang please",
+      settings,
+      signal: controller.signal,
+    });
+    await startedPromise;
+    controller.abort();
+    const result = await Promise.race([
+      turn,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("turn did not settle after abort")), 1000)
+      ),
+    ]);
+    expect(result.cancelled).toBe(true);
+    expect(result.stopReason).toBe("cancelled");
+    expect(result.output).toBe(CANCELLED_TURN_OUTPUT);
+    expect(result.blockedTools).toEqual([]);
+  });
+
+  it("cancels a pending approval wait and unblocks the turn", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { capabilities: { "shell.localExec": { enabled: true } } },
+      dir
+    );
+    const { provider } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "shell_exec", arguments: { command: "ls" } }],
+      },
+      { content: "should not run", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    runtime.registerTool({
+      name: "shell_exec",
+      description: "Run shell command",
+      requiredCapability: "shell.localExec",
+      parameters: { type: "object", properties: { command: { type: "string" } } },
+      execute: async () => "ok",
+    });
+
+    let approvalStarted: (() => void) | undefined;
+    const approvalWait = new Promise<void>((resolve) => {
+      approvalStarted = resolve;
+    });
+    const controller = new AbortController();
+    const requestApproval = vi.fn(
+      (approval: { signal?: AbortSignal }) =>
+        new Promise<boolean>((resolve) => {
+          approvalStarted?.();
+          const finish = (): void => resolve(false);
+          if (approval.signal?.aborted) {
+            finish();
+            return;
+          }
+          approval.signal?.addEventListener("abort", finish, { once: true });
+        })
+    );
+
+    const turn = runtime.runTurn({
+      sessionId: "s-approval-cancel",
+      userPrompt: "list files",
+      settings,
+      requestApproval,
+      signal: controller.signal,
+    });
+    await approvalWait;
+    controller.abort();
+    const result = await Promise.race([
+      turn,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("approval wait did not settle after abort")),
+          1000
+        )
+      ),
+    ]);
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(result.cancelled).toBe(true);
+    expect(result.stopReason).toBe("cancelled");
+    expect(result.output).toBe(CANCELLED_TURN_OUTPUT);
   });
 });
 

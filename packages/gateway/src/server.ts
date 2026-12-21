@@ -250,11 +250,29 @@ export async function createGateway(
             ? "APPROVAL_GRANTED"
             : record.status === "expired"
               ? "APPROVAL_TIMEOUT"
-              : "APPROVAL_DENIED",
+              : record.status === "cancelled"
+                ? "APPROVAL_CANCELLED"
+                : "APPROVAL_DENIED",
         reason: record.summary,
       });
     },
   });
+
+  const activeTurns = new Map<string, AbortController>();
+
+  function beginTurn(sessionId: string): AbortController {
+    const existing = activeTurns.get(sessionId);
+    if (existing && !existing.signal.aborted) existing.abort();
+    const controller = new AbortController();
+    activeTurns.set(sessionId, controller);
+    return controller;
+  }
+
+  function endTurn(sessionId: string, controller: AbortController): void {
+    if (activeTurns.get(sessionId) === controller) {
+      activeTurns.delete(sessionId);
+    }
+  }
 
   const maxPayload = options.maxPayload ?? DEFAULT_WS_MAX_PAYLOAD;
   if (!Number.isInteger(maxPayload) || maxPayload < 1) {
@@ -345,22 +363,30 @@ export async function createGateway(
         ...settings,
         regulatory: { ...settings.regulatory, enabled: job.regulatoryMode },
       };
-      const result = await runtime.runTurn({
-        sessionId: `cron_${job.id}`,
-        agentId: "cron",
-        userPrompt: job.prompt,
-        settings: jobSettings,
-        approvalSource: "cron.execute",
-        requestApproval: (req) =>
-          approvals.request({
-            ...req,
-            agentId: "cron",
-            sessionId: `cron_${job.id}`,
-            backend: approvalBackendForRequest(req.toolName, req.args),
-            source: "cron.execute",
-          }),
-      });
-      return result.output;
+      const sessionId = `cron_${job.id}`;
+      const controller = beginTurn(sessionId);
+      try {
+        const result = await runtime.runTurn({
+          sessionId,
+          agentId: "cron",
+          userPrompt: job.prompt,
+          settings: jobSettings,
+          approvalSource: "cron.execute",
+          signal: controller.signal,
+          requestApproval: (req) =>
+            approvals.request({
+              ...req,
+              agentId: "cron",
+              sessionId,
+              backend: approvalBackendForRequest(req.toolName, req.args),
+              source: "cron.execute",
+              signal: controller.signal,
+            }),
+        });
+        return result.output;
+      } finally {
+        endTurn(sessionId, controller);
+      }
     },
     async (channel, message, recipient) => {
       if (channel === "web" || channel === "ui" || channel === "console") {
@@ -698,22 +724,54 @@ export async function createGateway(
           ? params.sessionId
           : "web";
       const agentId = originFor(ws);
-      const result = await runtime.runTurn({
-        sessionId,
-        agentId,
-        userPrompt: prompt,
-        settings,
-        approvalSource: "agent.prompt",
-        requestApproval: (req) =>
-          approvals.request({
-            ...req,
-            agentId,
-            sessionId,
-            backend: approvalBackendForRequest(req.toolName, req.args),
-            source: "agent.prompt",
-          }),
-      });
-      sendResult(ws, id, result);
+      const controller = beginTurn(sessionId);
+      try {
+        const result = await runtime.runTurn({
+          sessionId,
+          agentId,
+          userPrompt: prompt,
+          settings,
+          approvalSource: "agent.prompt",
+          signal: controller.signal,
+          requestApproval: (req) =>
+            approvals.request({
+              ...req,
+              agentId,
+              sessionId,
+              backend: approvalBackendForRequest(req.toolName, req.args),
+              source: "agent.prompt",
+              signal: controller.signal,
+            }),
+        });
+        sendResult(ws, id, result);
+      } finally {
+        endTurn(sessionId, controller);
+      }
+    },
+
+    "agent.cancel"(ws, id, params) {
+      const sessionId =
+        typeof params.sessionId === "string" ? params.sessionId.trim() : "";
+      if (!sessionId) {
+        sendError(ws, id, -32602, "sessionId is required.");
+        return;
+      }
+      const controller = activeTurns.get(sessionId);
+      const cancelled = Boolean(controller && !controller.signal.aborted);
+      if (cancelled && controller) {
+        controller.abort();
+        audit.append({
+          sessionId,
+          agentId: originFor(ws),
+          toolName: "agent.cancel",
+          hookId: "runtime",
+          outcome: "block",
+          code: "TURN_CANCELLED",
+          reason: "Active turn cancelled",
+        });
+        broadcast("agent.cancelled", { sessionId });
+      }
+      sendResult(ws, id, { cancelled, sessionId });
     },
 
     "skills.list"(ws, id) {
@@ -991,6 +1049,10 @@ export async function createGateway(
       }
     }
     clients.clear();
+    for (const controller of activeTurns.values()) {
+      if (!controller.signal.aborted) controller.abort();
+    }
+    activeTurns.clear();
     approvals.close();
     scheduler.close();
     await subagents.teardownAll();

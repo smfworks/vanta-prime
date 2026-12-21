@@ -63,6 +63,9 @@ export class LocalBackend implements ExecutionBackend {
     if (opts.cwd) cwd = this.resolveSafe(opts.cwd);
 
     try {
+      if (opts.signal?.aborted) {
+        return { exitCode: 130, stdout: "", stderr: "Execution aborted" };
+      }
       const { stdout, stderr } = await execFileAsync("/bin/sh", ["-c", command], {
         cwd,
         timeout: opts.timeoutMs ?? 30_000,
@@ -71,6 +74,7 @@ export class LocalBackend implements ExecutionBackend {
           ...(opts.env ?? {}),
         },
         maxBuffer: 4 * 1024 * 1024,
+        signal: opts.signal,
       });
       return { exitCode: 0, stdout, stderr };
     } catch (err: unknown) {
@@ -81,12 +85,25 @@ export class LocalBackend implements ExecutionBackend {
         message?: string;
         killed?: boolean;
         signal?: string;
+        name?: string;
       };
-      const exitCode = e.signal === "SIGTERM" && e.killed ? 124 : typeof e.code === "number" ? e.code : 1;
+      const aborted =
+        opts.signal?.aborted ||
+        e.name === "AbortError" ||
+        (typeof e.code === "string" && e.code === "ABORT_ERR");
+      const exitCode = aborted
+        ? 130
+        : e.signal === "SIGTERM" && e.killed
+          ? 124
+          : typeof e.code === "number"
+            ? e.code
+            : 1;
       return {
         exitCode,
         stdout: e.stdout ?? "",
-        stderr: e.stderr ?? e.message ?? "Execution failed",
+        stderr: aborted
+          ? "Execution aborted"
+          : (e.stderr ?? e.message ?? "Execution failed"),
       };
     }
   }
@@ -202,6 +219,70 @@ export interface DockerContainerSpec {
 
 export interface DockerExecHandle {
   output(): Promise<ExecResult>;
+  /** Best-effort stop of a hung exec stream. */
+  kill?(): void | Promise<void>;
+}
+
+export const DEFAULT_DOCKER_EXEC_TIMEOUT_MS = 60_000;
+
+async function settleDockerExec(
+  handle: DockerExecHandle,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<ExecResult> {
+  if (signal?.aborted) {
+    await Promise.resolve(handle.kill?.()).catch(() => undefined);
+    return { exitCode: 130, stdout: "", stderr: "Execution aborted" };
+  }
+
+  return new Promise<ExecResult>((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const onAbort = (): void => {
+      void Promise.resolve(handle.kill?.())
+        .catch(() => undefined)
+        .finally(() => {
+          finish({ exitCode: 130, stdout: "", stderr: "Execution aborted" });
+        });
+    };
+
+    const cleanup = (): void => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const finish = (result: ExecResult): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const fail = (err: unknown): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    timer = setTimeout(() => {
+      void Promise.resolve(handle.kill?.())
+        .catch(() => undefined)
+        .finally(() => {
+          finish({ exitCode: 124, stdout: "", stderr: "Execution timed out" });
+        });
+    }, timeoutMs);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    handle.output().then(finish, (err: unknown) => {
+      if (signal?.aborted) {
+        finish({ exitCode: 130, stdout: "", stderr: "Execution aborted" });
+        return;
+      }
+      fail(err);
+    });
+  });
 }
 
 export interface DockerContainerHandle {
@@ -250,21 +331,30 @@ class DockerodeClient implements DockerClientHandle {
             : undefined,
         });
 
+        let stream: { destroy?: () => void } | undefined;
+        let killed = false;
         const run = async (): Promise<ExecResult> => {
-          const stream = await exec.start({ hijack: true, stdin: false });
+          if (killed) {
+            return { exitCode: 130, stdout: "", stderr: "Execution aborted" };
+          }
+          const started = await exec.start({ hijack: true, stdin: false });
+          stream = started as { destroy?: () => void };
           const stdoutChunks: Buffer[] = [];
           const stderrChunks: Buffer[] = [];
           await new Promise<void>((resolve, reject) => {
             const out = { write: (chunk: Buffer) => stdoutChunks.push(Buffer.from(chunk)) };
             const errSink = { write: (chunk: Buffer) => stderrChunks.push(Buffer.from(chunk)) };
             this.docker.modem.demuxStream(
-              stream,
+              started,
               out as unknown as NodeJS.WritableStream,
               errSink as unknown as NodeJS.WritableStream
             );
-            stream.on("end", () => resolve());
-            stream.on("error", reject);
+            started.on("end", () => resolve());
+            started.on("error", reject);
           });
+          if (killed) {
+            return { exitCode: 130, stdout: "", stderr: "Execution aborted" };
+          }
           const inspect = await exec.inspect();
           return {
             exitCode: inspect.ExitCode ?? 0,
@@ -273,7 +363,17 @@ class DockerodeClient implements DockerClientHandle {
           };
         };
 
-        return { output: run };
+        return {
+          output: run,
+          kill: () => {
+            killed = true;
+            try {
+              stream?.destroy?.();
+            } catch {
+              // stream may already be closed
+            }
+          },
+        };
       },
       stop: async () => {
         await container.stop().catch(() => undefined);
@@ -348,8 +448,12 @@ export class DockerBackend implements ExecutionBackend {
       }
       cwd = joined;
     }
+    const timeoutMs =
+      typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs)
+        ? Math.max(1, Math.trunc(opts.timeoutMs))
+        : DEFAULT_DOCKER_EXEC_TIMEOUT_MS;
     const handle = await this.container.exec(command, { cwd, env: opts.env });
-    return handle.output();
+    return settleDockerExec(handle, timeoutMs, opts.signal);
   }
 
   async readFile(relPath: string): Promise<string> {
