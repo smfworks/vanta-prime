@@ -320,6 +320,18 @@ describe("vanta CLI", () => {
     const testPayload = JSON.parse(tested.stdout) as { ok: boolean; model: string };
     expect(testPayload.ok).toBe(true);
     expect(testPayload.model).toBe("mock-model");
+
+    const roles = runCli(["providers", "roles", "--json"], home, {
+      VANTA_LLM_URL: "",
+      VANTA_LLM_BASE_URL: "",
+      VANTA_LLM_MODEL: "",
+      VANTA_LLM_API_KEY: "",
+    });
+    expect(roles.status, roles.stderr + roles.stdout).toBe(0);
+    const rolesPayload = JSON.parse(roles.stdout) as {
+      roles: { chat: { chain: string[] } };
+    };
+    expect(rolesPayload.roles.chat.chain).toEqual(["mock-local"]);
   });
 
   it("starts from settings.json providers without VANTA_LLM_URL", async () => {

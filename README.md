@@ -48,7 +48,7 @@ Every privilege is a named capability selector. All sixteen start **OFF** on a f
 | `vcs.local` | Create, inspect, commit, and remove isolated run worktrees without mutating the primary checkout. | medium | ask |
 | `vcs.remotePush` | Push a run branch to a remote after a diff-first preview. Always requires explicit human approval. | high | ask |
 
-## What exists today (Phases 1–5)
+## What exists today (Phases 1–6)
 
 - `@vanta-prime/policy` — the security core.
   - Sixteen capability selectors (see the table above). Every selector is **OFF** on a fresh install.
@@ -64,7 +64,7 @@ Every privilege is a named capability selector. All sixteen start **OFF** on a f
 - `@vanta-prime/runtime` — provider-agnostic inference (OpenAI-compatible provider), a policy-gated tool loop with secret redaction and HITL approval hooks, and the 4-stage **Regulatory Mode** pipeline: constrained registry retrieval → grounded generation at temperature 0 → deterministic citation/coverage/entailment verification with repair loops → appended citation manifest plus an exportable `<filename>.citations.json`.
 - `@vanta-prime/skills` — disk-backed skill registry in the agentskills.io layout (`<root>/<name>/SKILL.md` plus optional `references/`, `scripts/`, and `assets/`), progressive disclosure (name/description indexed at startup, body loaded on demand), schema validation, confined skill-resource reads, and policy-gated `saveSkill` (`skills.selfModify`, OFF by default). Discovery walks four roots from lowest to highest precedence: `bundled` < `user` < `workspace` < `agent`. A valid higher-precedence skill shadows lower copies and records the hidden definitions. Invalid skills are listed with structured errors and never loaded; if a higher layer is invalid, a valid lower-precedence skill of the same name stays active. The registry can watch existing roots with `fs.watch`, debounce reloads, and tear watchers down on close. Runtime tools `skill_list`, `skill_load`, and `skill_resource_read` load skills on demand. An active skill's `allowed-tools` list can only narrow the tools available to the model; policy, verification, HITL, and Regulatory Mode still apply. `vanta skills validate [path]` checks frontmatter, folder-name match, size caps, relative Markdown links, and secret patterns.
 - `@vanta-prime/memory` — append-only JSONL transcripts (`workspace/sessions/<id>.jsonl`), `MEMORY.md`, dated notes, and a SQLite FTS5 index with sanitized queries. Session ids are validated as safe slugs, secrets are redacted before persistence, and later turns reload a bounded history window. Durable note writes are gated by `memory.autoPersist`.
-- `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps; hardened defender mode adds a read-only workspace, non-root user, PID limit, and `no-new-privileges`), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability intersection at spawn, defender read-only role, and a kill switch that drops capabilities and verifies teardown).
+- `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps; hardened defender mode adds a read-only workspace, non-root user, PID limit, and `no-new-privileges`), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability intersection at spawn, defender read-only role, and a kill switch that drops capabilities and verifies teardown), and `ProviderRegistry` (typed `chat` / `vision` / `embeddings` / `media` roles, ordered fallback chains, declared outbound hosts, secret references, and multimodal image validation).
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
 - `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`, streaming `session/update`, and `session/request_permission`). Prompts run through the gateway so `PolicyEngine`, `ApprovalBroker`, `Verifier`, and `AuditLog` stay authoritative. Incremental text, tool-call, and verification updates stream while a turn runs. IDE permission decisions resolve the exact pending `ApprovalBroker` request and never widen capability. `session/cancel` aborts the active turn, denies pending approvals, and records cancellation. `session/load` restores a persisted session and replays its transcript. stdout carries protocol messages only; diagnostics go to stderr.
 - `@vanta-prime/plugins` — plugin manifest (`vanta-plugin.json`) validation, SHA-256 integrity checks, permission request/grant intersection, and a durable install → disabled → enable → disable → remove lifecycle. Plugins never auto-activate on install; `in-process` runtime is limited to bundled first-party plugins. Non-bundled plugins run in an isolated Node child process over newline-delimited JSON-RPC 2.0 with a stripped environment, granted-secret injection, heap limits, timeouts, and fail-closed auto-disable. Active plugins can contribute tools, tighten-only policy hooks, providers, channel contracts, scheduler triggers, and sandboxed UI panels. Plugin tools without `verify` declarations are ask-only. Gateway RPCs `plugins.*` and `vanta plugins` expose list, inspect, validate, install, enable, disable, remove, health, extensions, providers, and UI panels.
@@ -173,6 +173,30 @@ VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 
 Phase 5 exit tests cover identical workflow reruns, IDE approve/cancel/load over ACP, and remote push blocked unless capability and matching diff-first approval are both present.
 
+## Phase 6 — Multi-provider registry
+
+Phase 6 Slice 6.1 adds a typed provider registry with explicit roles, ordered fallback chains, secret references, declared outbound hosts, and multimodal image input.
+
+| Slice | What landed |
+| --- | --- |
+| 6.1 | Multi-provider registry (`chat`, `vision`, `embeddings`, `media`), bounded failover, declared-host checks, secret refs, and image input. |
+
+Hard safety invariants:
+
+- Every registered provider declares `id`, `kind`, `roles`, `baseUrl`, `declaredHosts`, and `secretRef`. Plaintext secrets never appear in config, logs, or audit receipts.
+- Fallback happens only on transient or unavailable errors (timeout, 5xx, connection refused, rate limit). Policy denial, Integrity Lockdown, and undeclared outbound hosts stop the chain.
+- Image inputs are workspace-confined files or bounded base64 data URIs with a MIME/size allowlist. Audit records store `imageSha256`, `mimeType`, and byte size only.
+- Messages with image parts route through the `vision` role, or fail with a typed error when no vision-capable provider is configured.
+- Phase 2 `settings.json` provider entries remain valid: omitted roles default to `chat`, omitted `declaredHosts` are derived from `baseUrl`, and `apiKeyRef` remains accepted as an alias of `secretRef`.
+
+CLI:
+
+```bash
+vanta providers list
+vanta providers roles
+vanta providers test [id]
+```
+
 ## Quickstart
 
 Requires Node.js 22+ and pnpm 9+.
@@ -198,6 +222,7 @@ Optional follow-up commands:
 vanta status
 vanta audit verify
 vanta providers list
+vanta providers roles
 vanta providers test
 vanta rollback --list
 vanta skills validate
@@ -221,7 +246,7 @@ Skills and plugins follow the same local authoring loop: `vanta skills validate`
 
 `vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. Pass `--show-token` only when you need the raw token on stdout.
 
-Model providers live in `<home>/settings.json` under `providers`. Each entry stores an optional `apiKeyRef` (`env:NAME`, `file:PATH`, or `none`) and never a raw API key. `vanta start` reads that file; `VANTA_LLM_URL` / `VANTA_LLM_BASE_URL`, `VANTA_LLM_MODEL`, and `VANTA_LLM_API_KEY` still override when set. Use `vanta providers list` and `vanta providers test [id]` to inspect secret status and reachability.
+Model providers live in `<home>/settings.json` under `providers`. Each entry stores an optional `apiKeyRef` or `secretRef` (`env:NAME`, `file:PATH`, or `none`) and never a raw API key. Entries may declare `roles`, `declaredHosts`, and ordered `fallbackChains`. `vanta start` reads that file; `VANTA_LLM_URL` / `VANTA_LLM_BASE_URL`, `VANTA_LLM_MODEL`, and `VANTA_LLM_API_KEY` still override when set. Use `vanta providers list`, `vanta providers roles`, and `vanta providers test [id]` to inspect secret status, role chains, and reachability.
 
 From a development tree without installing the wrapper:
 
@@ -271,7 +296,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`, `evidence.list`, `evidence.get`, `evidence.verify`, `improve.lessons.list`, `improve.lessons.get`, `improve.lessons.search`, `improve.lessons.record`, `improve.lessons.archive`, `improve.probe.run`, `improve.probe.list`, `improve.probe.status`, `improve.probe.kill`, `improve.probe.killAll`, `improve.candidates.propose`, `improve.candidates.list`, `improve.candidates.get`, `improve.candidates.probe`, `improve.candidates.retry`, `improve.candidates.reject`, `improve.promotions.list`, `improve.promotions.get`, `improve.promotions.promote`, `improve.promotions.recordOutcome`, `improve.promotions.rollback`, `improve.promotions.noChange`, `workflows.discover`, `workflows.validate`, `workflows.run`, `workflows.status`, `workflows.listRuns`, `workflows.cancel`, `vcs.worktree.create`, `vcs.worktree.list`, `vcs.worktree.diff`, `vcs.worktree.commit`, `vcs.worktree.remove`, `vcs.remotePush`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.roles`, `providers.health`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`, `evidence.list`, `evidence.get`, `evidence.verify`, `improve.lessons.list`, `improve.lessons.get`, `improve.lessons.search`, `improve.lessons.record`, `improve.lessons.archive`, `improve.probe.run`, `improve.probe.list`, `improve.probe.status`, `improve.probe.kill`, `improve.probe.killAll`, `improve.candidates.propose`, `improve.candidates.list`, `improve.candidates.get`, `improve.candidates.probe`, `improve.candidates.retry`, `improve.candidates.reject`, `improve.promotions.list`, `improve.promotions.get`, `improve.promotions.promote`, `improve.promotions.recordOutcome`, `improve.promotions.rollback`, `improve.promotions.noChange`, `workflows.discover`, `workflows.validate`, `workflows.run`, `workflows.status`, `workflows.listRuns`, `workflows.cancel`, `vcs.worktree.create`, `vcs.worktree.list`, `vcs.worktree.diff`, `vcs.worktree.commit`, `vcs.worktree.remove`, `vcs.remotePush`.
 
 ## Security posture
 
@@ -287,7 +312,7 @@ packages/
   runtime/   @vanta-prime/runtime   providers, tool loop, Regulatory Mode pipeline
   skills/    @vanta-prime/skills    SKILL.md loader/validator, policy-gated self-modify
   memory/    @vanta-prime/memory    JSONL transcripts, MEMORY.md, FTS5 session search
-  backends/  @vanta-prime/backends  local/docker/ssh execution + subagent manager
+  backends/  @vanta-prime/backends  local/docker/ssh execution + subagent manager + provider registry
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
   verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots, failure classification, artifact post-checks, hash-bound evidence bundles

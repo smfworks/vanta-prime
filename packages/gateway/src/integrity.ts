@@ -109,6 +109,8 @@ export const FORENSIC_RPC_METHODS = new Set([
   "system.status",
   "settings.get",
   "providers.list",
+  "providers.roles",
+  "providers.health",
   "policy.capabilities",
   "policy.testToolCall",
   "regulatory.verify",

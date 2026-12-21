@@ -268,6 +268,7 @@ Commands:
   acp                  Launch the stdio ACP server against this home
   audit verify         Verify the audit hash chain (and sources if present)
   providers list       List configured model providers and secret status
+  providers roles      Show configured provider roles and fallback chains
   providers test [id]  Test reachability of a provider
   rollback --list      List workspace snapshots
   rollback <id>        Restore a snapshot after integrity verification

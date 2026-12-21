@@ -1,16 +1,26 @@
 import {
   resolveActiveProvider,
   testProviderConnection,
+  type AuditLog,
   type FetchLike,
   type ProviderKind,
   type ResolvedProvider,
   type VantaSecuritySettings,
 } from "@vanta-prime/policy";
 import {
+  AnthropicCompatibleProvider,
   MockProvider,
   OpenAiCompatibleProvider,
+  messagesHaveImages,
+  type LlmCompletionRequest,
+  type LlmCompletionResponse,
   type LlmProvider,
 } from "@vanta-prime/runtime";
+import {
+  ProviderRegistry,
+  invokeRoleHttp,
+  type FallbackReceipt,
+} from "@vanta-prime/backends";
 
 export interface GatewayProviderOverrides {
   provider?: LlmProvider;
@@ -41,6 +51,15 @@ export function createLlmProviderFromResolved(
   if (resolved.kind === "mock") {
     return new MockProvider(resolved.id);
   }
+  if (resolved.kind === "anthropic-compatible") {
+    return new AnthropicCompatibleProvider({
+      id: resolved.id,
+      baseUrl: resolved.baseUrl,
+      apiKey: resolved.apiKey,
+      maxTokens: resolved.maxTokens,
+      timeoutMs: resolved.timeoutMs,
+    });
+  }
   return new OpenAiCompatibleProvider({
     id: resolved.id,
     baseUrl: resolved.baseUrl,
@@ -48,6 +67,77 @@ export function createLlmProviderFromResolved(
     maxTokens: resolved.maxTokens,
     timeoutMs: resolved.timeoutMs,
   });
+}
+
+export function createRegistryFromSettings(
+  settings: VantaSecuritySettings,
+  options: { homeDir?: string; env?: NodeJS.ProcessEnv; fetch?: typeof fetch } = {}
+): ProviderRegistry {
+  return ProviderRegistry.fromSettings(settings, options);
+}
+
+export class RoleRoutingProvider implements LlmProvider {
+  readonly id: string;
+  lastReceipt: FallbackReceipt | undefined;
+
+  constructor(
+    private readonly registry: ProviderRegistry,
+    private readonly options: {
+      audit?: AuditLog;
+      isLockdown?: () => boolean;
+      sessionId?: string;
+      agentId?: string;
+    } = {}
+  ) {
+    this.id = "provider-registry";
+  }
+
+  async complete(req: LlmCompletionRequest): Promise<LlmCompletionResponse> {
+    const role = this.registry.selectRoleForMessages(messagesHaveImages(req.messages));
+    const invoked = await this.registry.invokeRole(
+      role,
+      async (entry, secret) => {
+        const provider = createLlmProviderFromResolved({
+          id: entry.id,
+          label: entry.label ?? entry.id,
+          kind: entry.kind,
+          baseUrl: entry.baseUrl,
+          model: entry.model ?? req.model,
+          maxTokens: entry.maxTokens,
+          timeoutMs: entry.timeoutMs,
+          secretRef: entry.secretRef,
+          apiKey: secret,
+          roles: entry.roles,
+          declaredHosts: entry.declaredHosts,
+          source: "settings",
+          secretStatus: secret ? "resolved" : "none",
+        });
+        try {
+          return await provider.complete({
+            ...req,
+            model: entry.model ?? req.model,
+          });
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : "Provider failed.";
+          const statusMatch = /HTTP (\d{3})/.exec(message);
+          if (statusMatch) {
+            const wrapped = new Error(message) as Error & { status: number };
+            wrapped.status = Number(statusMatch[1]);
+            throw wrapped;
+          }
+          throw err;
+        }
+      },
+      {
+        lockdown: this.options.isLockdown?.() ?? false,
+        audit: this.options.audit,
+        sessionId: this.options.sessionId,
+        agentId: this.options.agentId,
+      }
+    );
+    this.lastReceipt = invoked.receipt;
+    return invoked.value;
+  }
 }
 
 export async function runProviderTest(input: {
@@ -85,12 +175,41 @@ export async function runProviderTest(input: {
     };
   }
 
+  if (resolved.kind !== "mock") {
+    const registry = createRegistryFromSettings(input.settings, {
+      homeDir: input.homeDir,
+      env: input.env,
+    });
+    const entry = registry.get(resolved.id);
+    if (entry) {
+      registry.assertDeclaredHost(entry, resolved.baseUrl);
+    }
+  }
+
   return testProviderConnection({
     baseUrl: resolved.baseUrl,
     model: resolved.model,
-    kind: resolved.kind,
+    kind: resolved.kind as ProviderKind,
     apiKey: resolved.apiKey,
     timeoutMs: resolved.timeoutMs ?? 5_000,
     fetch: input.fetch,
   });
+}
+
+export async function runProviderRoleInvoke(
+  settings: VantaSecuritySettings,
+  role: "chat" | "vision" | "embeddings" | "media",
+  body: unknown,
+  options: {
+    homeDir?: string;
+    fetch?: typeof fetch;
+    audit?: AuditLog;
+    lockdown?: boolean;
+  } = {}
+) {
+  const registry = createRegistryFromSettings(settings, {
+    homeDir: options.homeDir,
+    fetch: options.fetch,
+  });
+  return invokeRoleHttp(registry, role, body, options);
 }

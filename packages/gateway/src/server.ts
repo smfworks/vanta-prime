@@ -16,6 +16,7 @@ import {
   effectiveMode,
   enabledCapabilityCount,
   listProviders,
+  listProviderRoles,
   listPosturePresets,
   stampConnectionOrigin,
   scrubSecrets,
@@ -57,18 +58,25 @@ import {
   CANCELLED_TURN_OUTPUT,
   registerSkillTools,
   type LlmProvider,
+  type ChatContentPart,
   type RunTurnResult,
   type VerificationEvent,
 } from "@vanta-prime/runtime";
 import {
-  createLlmProviderFromResolved,
+  RoleRoutingProvider,
+  createRegistryFromSettings,
   resolveGatewayProvider,
   runProviderTest,
 } from "./providers.js";
 import {
   BrowserAutomation,
   LocalBackend,
+  ProviderRegistry,
   SubagentManager,
+  imageToDataUri,
+  toImageAuditRecord,
+  validateImageDataUri,
+  validateImageFile,
   type SubagentManagerOptions,
   type SubagentRole,
 } from "@vanta-prime/backends";
@@ -506,8 +514,15 @@ export async function createGateway(
   });
   const injectedProvider = options.provider;
   let activeResolved = resolvedProvider;
+  let providerRegistry: ProviderRegistry = createRegistryFromSettings(settings, {
+    homeDir,
+  });
   let provider: LlmProvider =
-    injectedProvider ?? createLlmProviderFromResolved(resolvedProvider);
+    injectedProvider ??
+    new RoleRoutingProvider(providerRegistry, {
+      audit,
+      isLockdown: () => lockdown.active,
+    });
   let activeModel =
     options.model ??
     (injectedProvider ? process.env.VANTA_LLM_MODEL : undefined) ??
@@ -1148,10 +1163,73 @@ export async function createGateway(
       }
       policy.addRedactionSecrets([activeResolved.apiKey]);
     }
-    provider = createLlmProviderFromResolved(activeResolved);
+    providerRegistry = createRegistryFromSettings(next, { homeDir });
+    provider = new RoleRoutingProvider(providerRegistry, {
+      audit,
+      isLockdown: () => lockdown.active,
+    });
     activeModel = options.model ?? activeResolved.model;
     runtime.setProvider(provider);
     runtime.setModel(activeModel);
+  }
+
+  function parsePromptImages(params: Record<string, unknown>): ChatContentPart[] {
+    const limits = settings.providers.multimodal;
+    const parts: ChatContentPart[] = [];
+    const rawImages = Array.isArray(params.images) ? params.images : [];
+    const rawParts = Array.isArray(params.parts) ? params.parts : [];
+    const candidates = [...rawImages, ...rawParts];
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+        continue;
+      }
+      const row = candidate as Record<string, unknown>;
+      if (row.type === "text" && typeof row.text === "string") {
+        parts.push({ type: "text", text: row.text });
+        continue;
+      }
+      const pathValue =
+        typeof row.path === "string"
+          ? row.path
+          : typeof row.imagePath === "string"
+            ? row.imagePath
+            : undefined;
+      const dataUri =
+        typeof row.dataUri === "string"
+          ? row.dataUri
+          : typeof row.image === "string"
+            ? row.image
+            : undefined;
+      if (!pathValue && !dataUri && row.type !== "image") continue;
+      const validated = pathValue
+        ? validateImageFile(
+            workspaceRoot,
+            pathValue,
+            settings.blockedPathPatterns,
+            limits
+          )
+        : validateImageDataUri(String(dataUri ?? ""), limits);
+      const auditRecord = toImageAuditRecord(validated);
+      audit.append({
+        sessionId: "gateway",
+        agentId: "operator",
+        toolName: "chat.image",
+        hookId: "providers",
+        outcome: "allow",
+        code: "PROVIDER_IMAGE_ACCEPTED",
+        reason: `imageSha256=${auditRecord.imageSha256} mimeType=${auditRecord.mimeType} bytes=${auditRecord.byteSize}`,
+        evidenceSha256: auditRecord.imageSha256,
+      });
+      parts.push({
+        type: "image",
+        mimeType: validated.mimeType,
+        imageSha256: validated.imageSha256,
+        byteSize: validated.byteSize,
+        dataUri: imageToDataUri(validated),
+        ...(validated.path ? { path: validated.path } : {}),
+      });
+    }
+    return parts;
   }
 
   const scheduler = new CronScheduler(
@@ -2313,6 +2391,33 @@ export async function createGateway(
       );
     },
 
+    "providers.roles"(ws, id) {
+      sendResult(ws, id, {
+        ...listProviderRoles(settings),
+        registry: providerRegistry.roles(),
+      });
+    },
+
+    async "providers.health"(ws, id, params) {
+      const providerId =
+        typeof params.providerId === "string"
+          ? params.providerId
+          : typeof params.id === "string"
+            ? params.id
+            : undefined;
+      try {
+        const results = await providerRegistry.health(providerId);
+        sendResult(ws, id, { results });
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32603,
+          err instanceof Error ? err.message : "Provider health check failed."
+        );
+      }
+    },
+
     async "providers.test"(ws, id, params) {
       const providerId =
         typeof params.providerId === "string" ? params.providerId : undefined;
@@ -2327,7 +2432,7 @@ export async function createGateway(
               apiKeyRef:
                 typeof params.apiKeyRef === "string" ? params.apiKeyRef : undefined,
               kind:
-                params.kind === "mock" || params.kind === "openai-compatible"
+                typeof params.kind === "string"
                   ? (params.kind as ProviderKind)
                   : undefined,
             }
@@ -3157,9 +3262,35 @@ export async function createGateway(
 
     async "agent.prompt"(ws, id, params) {
       const prompt = typeof params.prompt === "string" ? params.prompt : "";
-      if (!prompt.trim()) {
+      let userParts: ChatContentPart[] = [];
+      try {
+        userParts = parsePromptImages(params);
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "Invalid image input."
+        );
+        return;
+      }
+      const hasImages = userParts.some((part) => part.type === "image");
+      if (!prompt.trim() && !hasImages) {
         sendError(ws, id, -32602, "prompt is required.");
         return;
+      }
+      if (hasImages && !injectedProvider) {
+        try {
+          providerRegistry.selectRoleForMessages(true);
+        } catch (err: unknown) {
+          sendError(
+            ws,
+            id,
+            -32602,
+            err instanceof Error ? err.message : "No vision-capable provider is configured."
+          );
+          return;
+        }
       }
       try {
         assertIntegrityReady("agent.prompt");
@@ -3188,6 +3319,7 @@ export async function createGateway(
           sessionId,
           agentId,
           userPrompt: prompt,
+          ...(userParts.length ? { userParts } : {}),
           settings,
           approvalSource: "agent.prompt",
           signal: controller.signal,

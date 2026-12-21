@@ -173,6 +173,20 @@ export class OpenAiCompatibleProvider implements LlmProvider {
           })),
         };
       }
+      if (m.parts?.some((part) => part.type === "image")) {
+        return {
+          role: m.role,
+          content: m.parts.map((part) => {
+            if (part.type === "text") {
+              return { type: "text", text: part.text };
+            }
+            return {
+              type: "image_url",
+              image_url: { url: part.dataUri ?? "" },
+            };
+          }),
+        };
+      }
       return { role: m.role, content: m.content };
     });
 

@@ -23,11 +23,38 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
+export type ChatTextPart = { type: "text"; text: string };
+
+export type ChatImagePart = {
+  type: "image";
+  mimeType: string;
+  imageSha256: string;
+  byteSize: number;
+  /** data URI used only for the outbound provider request; never persisted. */
+  dataUri?: string;
+  path?: string;
+};
+
+export type ChatContentPart = ChatTextPart | ChatImagePart;
+
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+  parts?: ChatContentPart[];
   toolCallId?: string;
   toolCalls?: ToolCall[];
+}
+
+export function messageHasImages(message: ChatMessage): boolean {
+  return Boolean(message.parts?.some((part) => part.type === "image"));
+}
+
+export function messagesHaveImages(messages: readonly ChatMessage[]): boolean {
+  return messages.some((message) => messageHasImages(message));
+}
+
+export function formatImageAuditSummary(part: ChatImagePart): string {
+  return `[image mimeType=${part.mimeType} bytes=${part.byteSize} sha256=${part.imageSha256}]`;
 }
 
 export interface ToolExecutionContext {
