@@ -1,0 +1,916 @@
+import type { LocalBackend } from "@vanta-prime/backends";
+import type { AuditLog, PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
+import type {
+  AgentRuntime,
+  RegisteredTool,
+  RunTurnResult,
+  ToolCall,
+} from "@vanta-prime/runtime";
+import {
+  checkBudgets,
+  checkDuplicate,
+  clampGateTimeoutMs,
+  detectStuck,
+  emptyLedger,
+  emptyUsage,
+  fingerprintRound,
+  isSideEffectTool,
+  isTerminalState,
+  newRunId,
+  recordSideEffect,
+  recordSuppression,
+  remainingWallClockMs,
+  resolveBudget,
+  sideEffectKey,
+  summarizeArgs,
+  transition,
+  PersistentRunStore,
+  type BudgetConfig,
+  type BudgetProfile,
+  type CompletionContract,
+  type PersistentPauseReason,
+  type PersistentRun,
+  type RunOrigin,
+  type VerificationGate,
+} from "@vanta-prime/persistent";
+import { createProposal, type Verifier } from "@vanta-prime/verify";
+import type { ApprovalBroker } from "../approvals.js";
+import { buildPersistentTools } from "./tools.js";
+
+const GATE_AGENT_ID = "persistent-gate";
+const HUMAN_ORIGINS = new Set(["operator_console", "human_turn"]);
+
+export interface PersistentDriverServices {
+  workspaceRoot: string;
+  runtime: AgentRuntime;
+  policy: PolicyEngine;
+  audit: AuditLog;
+  approvals: ApprovalBroker;
+  localBackend: LocalBackend;
+  verifier?: Verifier;
+  getSettings: () => VantaSecuritySettings;
+  isLockdownActive: () => boolean;
+  broadcast: (event: string, params: Record<string, unknown>) => void;
+}
+
+interface QueueJob<T> {
+  kind: "human" | "continuation";
+  run: (controller: AbortController) => Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+  controller: AbortController;
+}
+
+interface SessionQueueState {
+  pumping: boolean;
+  human: Array<QueueJob<unknown>>;
+  continuation: Array<QueueJob<unknown>>;
+  controllers: Set<AbortController>;
+}
+
+export class SessionTurnQueue {
+  private readonly sessions = new Map<string, SessionQueueState>();
+
+  private stateFor(sessionId: string): SessionQueueState {
+    let state = this.sessions.get(sessionId);
+    if (!state) {
+      state = {
+        pumping: false,
+        human: [],
+        continuation: [],
+        controllers: new Set(),
+      };
+      this.sessions.set(sessionId, state);
+    }
+    return state;
+  }
+
+  enqueue<T>(
+    sessionId: string,
+    kind: "human" | "continuation",
+    run: (controller: AbortController) => Promise<T>
+  ): Promise<T> {
+    const state = this.stateFor(sessionId);
+    const controller = new AbortController();
+    state.controllers.add(controller);
+    return new Promise<T>((resolve, reject) => {
+      const job: QueueJob<T> = { kind, run, resolve, reject, controller };
+      if (kind === "human") state.human.push(job as QueueJob<unknown>);
+      else state.continuation.push(job as QueueJob<unknown>);
+      void this.pump(sessionId);
+    });
+  }
+
+  abortSession(sessionId: string): boolean {
+    const state = this.sessions.get(sessionId);
+    if (!state) return false;
+    let aborted = false;
+    for (const controller of state.controllers) {
+      if (!controller.signal.aborted) {
+        controller.abort();
+        aborted = true;
+      }
+    }
+    return aborted;
+  }
+
+  abortAll(): void {
+    for (const sessionId of this.sessions.keys()) {
+      this.abortSession(sessionId);
+    }
+  }
+
+  private async pump(sessionId: string): Promise<void> {
+    const state = this.stateFor(sessionId);
+    if (state.pumping) return;
+    state.pumping = true;
+    try {
+      while (state.human.length > 0 || state.continuation.length > 0) {
+        const job = state.human.shift() ?? state.continuation.shift();
+        if (!job) break;
+        try {
+          const value = await job.run(job.controller);
+          job.resolve(value);
+        } catch (err: unknown) {
+          job.reject(err);
+        } finally {
+          state.controllers.delete(job.controller);
+        }
+      }
+    } finally {
+      state.pumping = false;
+      if (state.human.length === 0 && state.continuation.length === 0) {
+        this.sessions.delete(sessionId);
+      } else {
+        void this.pump(sessionId);
+      }
+    }
+  }
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function requireContract(value: unknown): CompletionContract {
+  if (!value || typeof value !== "object") {
+    throw new Error("contract is required.");
+  }
+  const input = value as Record<string, unknown>;
+  const fields: Array<keyof CompletionContract> = [
+    "outcome",
+    "verification",
+    "constraints",
+    "boundaries",
+    "stopWhen",
+  ];
+  const contract = {} as CompletionContract;
+  for (const field of fields) {
+    const text = input[field];
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error(`contract.${field} must be a non-empty string.`);
+    }
+    contract[field] = text.trim();
+  }
+  return contract;
+}
+
+function parseGates(value: unknown): VerificationGate[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error("gates must be an array.");
+  return value.map((item, index) => {
+    if (!item || typeof item !== "object") {
+      throw new Error(`gates[${index}] must be an object.`);
+    }
+    const gate = item as Record<string, unknown>;
+    const command = typeof gate.command === "string" ? gate.command.trim() : "";
+    if (!command) throw new Error(`gates[${index}].command is required.`);
+    const id =
+      typeof gate.id === "string" && gate.id.trim()
+        ? gate.id.trim()
+        : `gate-${index + 1}`;
+    const parsed: VerificationGate = {
+      id,
+      command,
+      timeoutMs: clampGateTimeoutMs(gate.timeoutMs),
+    };
+    if (typeof gate.description === "string" && gate.description.trim()) {
+      parsed.description = gate.description.trim();
+    }
+    return parsed;
+  });
+}
+
+function parseOrigin(value: unknown): RunOrigin {
+  if (value === "operator_console" || value === "human_turn") return value;
+  throw new Error("origin must be operator_console or human_turn.");
+}
+
+function parseProfile(value: unknown): BudgetProfile {
+  if (value === "local" || value === "frontier") return value;
+  throw new Error("profile must be local or frontier.");
+}
+
+export class PersistentDriver {
+  readonly queue = new SessionTurnQueue();
+  private readonly store: PersistentRunStore;
+  private readonly finishRequested = new Map<string, string>();
+  private readonly pauseRequested = new Set<string>();
+  private closed = false;
+
+  constructor(private readonly services: PersistentDriverServices) {
+    this.store = new PersistentRunStore(services.workspaceRoot);
+  }
+
+  hasActiveRun(sessionId: string): boolean {
+    const run = this.store.load(sessionId);
+    return Boolean(run && run.state === "active");
+  }
+
+  status(sessionId?: string): PersistentRun | { runs: PersistentRun[] } {
+    if (sessionId) {
+      const run = this.store.load(sessionId);
+      if (!run) throw new Error("No persistent run for this session.");
+      return run;
+    }
+    return { runs: this.store.listAll() };
+  }
+
+  list(): PersistentRun[] {
+    return this.store.listAll();
+  }
+
+  recordFinish(sessionId: string, summary: string): string {
+    const run = this.requireRun(sessionId);
+    if (run.state !== "active") {
+      throw new Error("persistent_finish is only valid for an active run.");
+    }
+    this.finishRequested.set(sessionId, summary);
+    return JSON.stringify({ recorded: true, summary });
+  }
+
+  modelPause(sessionId: string): string {
+    this.pauseRequested.add(sessionId);
+    return JSON.stringify({ paused: true, reason: "model_paused" });
+  }
+
+  recoverOnBoot(): void {
+    for (const run of this.store.listAll()) {
+      if (run.state !== "active") continue;
+      const pausedAt = run.updatedAt;
+      const recovered = this.applyPause(run, "gateway_restarted", pausedAt);
+      this.persistAndEmit(recovered, "PERSISTENT_PAUSED_RESTART", "allow");
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.queue.abortAll();
+    for (const run of this.store.listAll()) {
+      if (run.state !== "active") continue;
+      const paused = this.applyPause(run, "gateway_restarted", nowIso());
+      this.persistAndEmit(paused, "PERSISTENT_PAUSED_RESTART", "allow");
+    }
+  }
+
+  async pauseAll(reason: PersistentPauseReason): Promise<void> {
+    for (const run of this.store.listNonTerminal()) {
+      if (run.state !== "active") continue;
+      this.queue.abortSession(run.sessionId);
+      const paused = this.applyPause(run, reason, nowIso());
+      this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
+    }
+  }
+
+  async start(params: Record<string, unknown>, agentId: string): Promise<PersistentRun> {
+    this.assertOperational();
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+    if (!sessionId) throw new Error("sessionId is required.");
+    if (sessionId.startsWith("cron_")) {
+      throw new Error("Persistent runs cannot start on cron sessions.");
+    }
+    const origin = parseOrigin(params.origin ?? "operator_console");
+    if (!HUMAN_ORIGINS.has(origin)) {
+      throw new Error("Persistent runs can only start from a human origin.");
+    }
+    const existing = this.store.load(sessionId);
+    if (existing && !isTerminalState(existing.state)) {
+      throw new Error("A persistent run is already open for this session.");
+    }
+    const profile = parseProfile(params.profile ?? "local");
+    const budget = resolveBudget(
+      profile,
+      params.budget && typeof params.budget === "object"
+        ? (params.budget as Partial<BudgetConfig>)
+        : undefined
+    );
+    const createdAt = nowIso();
+    const run: PersistentRun = {
+      version: 1,
+      runId: newRunId(),
+      sessionId,
+      agentId,
+      origin,
+      state: "active",
+      profile,
+      budget,
+      usage: emptyUsage(createdAt),
+      contract: requireContract(params.contract),
+      gates: parseGates(params.gates),
+      allowUnverifiedCompletion: params.allowUnverifiedCompletion === true,
+      gateResults: [],
+      fingerprints: [],
+      ledger: emptyLedger(),
+      createdAt,
+      updatedAt: createdAt,
+    };
+    this.store.save(run);
+    this.audit(run, "PERSISTENT_STARTED", "allow", "Persistent run started");
+    this.emit(run);
+    const prompt =
+      typeof params.prompt === "string" && params.prompt.trim()
+        ? params.prompt.trim()
+        : run.contract.outcome;
+    this.scheduleContinuation(run.sessionId, prompt);
+    return run;
+  }
+
+  async pause(sessionId: string): Promise<PersistentRun> {
+    const run = this.requireRun(sessionId);
+    this.queue.abortSession(sessionId);
+    const paused = this.applyPause(run, "operator_paused", nowIso());
+    this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
+    return paused;
+  }
+
+  async resume(sessionId: string, caller: string): Promise<PersistentRun> {
+    this.assertOperational();
+    if (caller !== "operator") {
+      throw new Error("persistent.resume is operator-only.");
+    }
+    const run = this.requireRun(sessionId);
+    const resumed = transition(run, { type: "resume", at: nowIso() });
+    this.store.save(resumed);
+    this.audit(resumed, "PERSISTENT_RESUMED", "allow", "Persistent run resumed");
+    this.emit(resumed);
+    this.scheduleContinuation(sessionId);
+    return resumed;
+  }
+
+  async stop(sessionId: string): Promise<PersistentRun> {
+    const run = this.requireRun(sessionId);
+    this.queue.abortSession(sessionId);
+    const stopped = transition(run, {
+      type: "stop",
+      reason: "operator_stopped",
+      at: nowIso(),
+    });
+    this.store.save(stopped);
+    this.audit(stopped, "PERSISTENT_STOPPED", "allow", "Persistent run stopped");
+    this.emit(stopped);
+    return stopped;
+  }
+
+  enqueueHuman<T>(
+    sessionId: string,
+    run: (controller: AbortController) => Promise<T>
+  ): Promise<T> {
+    return this.queue.enqueue(sessionId, "human", run);
+  }
+
+  extraToolsFor(sessionId: string, origin: string | undefined): RegisteredTool[] {
+    return buildPersistentTools({ origin, sessionId, driver: this });
+  }
+
+  private scheduleContinuation(sessionId: string, prompt?: string): void {
+    void this.queue.enqueue(sessionId, "continuation", async (controller) => {
+      await this.runContinuationRound(sessionId, controller, prompt);
+    });
+  }
+
+  private async runContinuationRound(
+    sessionId: string,
+    controller: AbortController,
+    prompt?: string
+  ): Promise<void> {
+    if (this.closed) return;
+    let run = this.store.load(sessionId);
+    if (!run || run.state !== "active") return;
+    if (this.services.isLockdownActive()) {
+      await this.pauseAll("operator_paused");
+      return;
+    }
+    if (this.services.getSettings().regulatory.enabled) {
+      const paused = this.applyPause(run, "regulatory_mode_enabled", nowIso());
+      this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
+      return;
+    }
+
+    const budgetHit = checkBudgets(run, Date.now());
+    if (budgetHit) {
+      this.finishBudget(run, budgetHit);
+      return;
+    }
+
+    const remaining = remainingWallClockMs(run, Date.now());
+    const deadlineAt = Date.now() + remaining;
+    const deadlineTimer = setTimeout(() => {
+      if (!controller.signal.aborted) controller.abort();
+    }, Math.max(1, remaining));
+    const userPrompt = prompt ?? this.buildContinuationPrompt(run);
+    const toolCalls: ToolCall[] = [];
+    let blockedForLedger = false;
+
+    let result: RunTurnResult;
+    try {
+      result = await this.services.runtime.runTurn({
+        sessionId,
+        agentId: run.agentId,
+        userPrompt,
+        settings: this.services.getSettings(),
+        origin: run.origin,
+        approvalSource: "persistent.round",
+        signal: controller.signal,
+        deadlineAt,
+        extraTools: this.extraToolsFor(sessionId, run.origin),
+        requestApproval: (req) =>
+          this.services.approvals.request({
+            ...req,
+            agentId: run!.agentId,
+            sessionId,
+            source: "persistent.round",
+            signal: controller.signal,
+          }),
+        turnHooks: {
+          onToolCall: (call) => {
+            toolCalls.push(call);
+          },
+          beforeToolExecute: async ({ call, args }) => {
+            const tool = this.services.runtime.getRegisteredTool(call.name);
+            if (
+              !isSideEffectTool(
+                call.name,
+                tool?.requiredCapabilities ??
+                  (tool?.requiredCapability ? [tool.requiredCapability] : undefined)
+              )
+            ) {
+              return;
+            }
+            const current = this.store.load(sessionId);
+            if (!current) return;
+            const key = sideEffectKey(call.name, args);
+            const duplicate = checkDuplicate(current.ledger, key);
+            if (!duplicate.suppress) {
+              const summary = await this.redactSummary(current, call.name, args);
+              current.ledger = recordSideEffect(current.ledger, {
+                key,
+                toolName: call.name,
+                argsSummary: summary,
+                round: current.usage.roundsCompleted + 1,
+                at: nowIso(),
+                status: "started",
+              });
+              current.updatedAt = nowIso();
+              this.store.save(current);
+              return;
+            }
+            current.ledger = recordSuppression(current.ledger, key);
+            current.updatedAt = nowIso();
+            this.store.save(current);
+            if (duplicate.block) {
+              blockedForLedger = true;
+            }
+            return {
+              skip: true as const,
+              result: JSON.stringify({
+                suppressed: true,
+                reason: "duplicate_side_effect",
+                key,
+              }),
+            };
+          },
+          afterToolExecute: async ({ call, args, error }) => {
+            const current = this.store.load(sessionId);
+            if (!current) return;
+            if (
+              !isSideEffectTool(
+                call.name,
+                this.services.runtime.getRegisteredTool(call.name)?.requiredCapabilities
+              )
+            ) {
+              return;
+            }
+            const key = sideEffectKey(call.name, args);
+            const existing = current.ledger.entries.find((entry) => entry.key === key);
+            if (!existing || existing.status !== "started") return;
+            current.ledger = recordSideEffect(current.ledger, {
+              key,
+              toolName: call.name,
+              argsSummary: existing.argsSummary,
+              round: existing.round,
+              at: nowIso(),
+              status: error ? "failed" : "succeeded",
+            });
+            current.updatedAt = nowIso();
+            this.store.save(current);
+          },
+        },
+        onTextDelta: (delta) => {
+          this.services.broadcast("agent.delta", { sessionId, delta });
+        },
+      });
+    } catch (err: unknown) {
+      clearTimeout(deadlineTimer);
+      run = this.store.load(sessionId) ?? run;
+      if (run.state !== "active") return;
+      if (controller.signal.aborted) {
+        if (remainingWallClockMs(run, Date.now()) <= 0) {
+          this.finishBudget(run, "max_wall_clock");
+        }
+        return;
+      }
+      run.usage.consecutiveErrors += 1;
+      run.updatedAt = nowIso();
+      this.store.save(run);
+      const afterError = checkBudgets(run, Date.now());
+      if (afterError) this.finishBudget(run, afterError);
+      else this.scheduleContinuation(sessionId);
+      return;
+    }
+
+    clearTimeout(deadlineTimer);
+    run = this.store.load(sessionId) ?? run;
+    if (run.state !== "active") return;
+    if (
+      result.cancelled ||
+      result.stopReason === "cancelled" ||
+      result.stopReason === "deadline" ||
+      remainingWallClockMs(run, Date.now()) <= 0
+    ) {
+      if (remainingWallClockMs(run, Date.now()) <= 0 || result.stopReason === "deadline") {
+        this.finishBudget(run, "max_wall_clock");
+      }
+      return;
+    }
+
+    run.usage.roundsCompleted += 1;
+    if (result.usage) {
+      run.usage.totalTokens += result.usage.totalTokens;
+      if (result.usage.estimated) run.usage.tokensEstimated = true;
+    } else {
+      run.usage.totalTokens += Math.max(1, Math.ceil((result.output || "").length / 2));
+      run.usage.tokensEstimated = true;
+    }
+    if (result.stopReason === "provider_error") {
+      run.usage.consecutiveErrors += 1;
+    } else {
+      run.usage.consecutiveErrors = 0;
+    }
+
+    const fingerprint = fingerprintRound({
+      round: run.usage.roundsCompleted,
+      toolCalls: toolCalls.map((call) => ({
+        name: call.name,
+        arguments: call.arguments,
+      })),
+      assistantText: result.output,
+      ledgerSize: run.ledger.entries.length,
+      gatePassCount: run.gateResults.filter((gate) => gate.status === "passed").length,
+    });
+    run.fingerprints = [...run.fingerprints, fingerprint];
+    run.updatedAt = nowIso();
+    this.store.save(run);
+
+    if (remainingWallClockMs(run, Date.now()) <= 0) {
+      this.finishBudget(run, "max_wall_clock");
+      return;
+    }
+
+    if (blockedForLedger) {
+      const blocked = transition(run, {
+        type: "block",
+        reason: "repeated_side_effect",
+        at: nowIso(),
+      });
+      this.persistAndEmit(blocked, "PERSISTENT_BLOCKED_STUCK", "block");
+      return;
+    }
+
+    const stuck = detectStuck(run.fingerprints, run.budget.stuckRounds);
+    if (stuck) {
+      const blocked = transition(run, {
+        type: "block",
+        reason: stuck,
+        at: nowIso(),
+      });
+      this.persistAndEmit(blocked, "PERSISTENT_BLOCKED_STUCK", "block");
+      return;
+    }
+
+    if (this.pauseRequested.has(sessionId)) {
+      this.pauseRequested.delete(sessionId);
+      const paused = this.applyPause(run, "model_paused", nowIso());
+      this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
+      return;
+    }
+
+    const finishSummary = this.finishRequested.get(sessionId);
+    if (finishSummary) {
+      this.finishRequested.delete(sessionId);
+      run.pendingFinish = {
+        summary: finishSummary,
+        round: run.usage.roundsCompleted,
+      };
+      this.store.save(run);
+      await this.evaluateFinish(run);
+      return;
+    }
+
+    const afterRound = checkBudgets(run, Date.now());
+    if (afterRound) {
+      this.finishBudget(run, afterRound);
+      return;
+    }
+
+    if (!this.closed && this.store.load(sessionId)?.state === "active") {
+      this.scheduleContinuation(sessionId);
+    }
+  }
+
+  private async evaluateFinish(run: PersistentRun): Promise<void> {
+    if (run.gates.length === 0) {
+      if (run.allowUnverifiedCompletion) {
+        const completed = transition(run, { type: "complete", at: nowIso() });
+        this.persistAndEmit(completed, "PERSISTENT_COMPLETED", "allow");
+        return;
+      }
+      const paused = this.applyPause(run, "model_paused", nowIso());
+      paused.failureMessage = "model reports done; no gates configured";
+      this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
+      return;
+    }
+
+    let allPassed = true;
+    for (const gate of run.gates) {
+      const outcome = await this.evaluateGate(run, gate);
+      run = this.store.load(run.sessionId) ?? run;
+      run.gateResults = [...run.gateResults, outcome.result];
+      if (outcome.result.status !== "passed") {
+        allPassed = false;
+        run.usage.gateFailures += 1;
+      }
+      run.updatedAt = nowIso();
+      this.store.save(run);
+      if (outcome.needsOperator) {
+        const blocked = transition(run, {
+          type: "block",
+          reason: "gate_needs_operator",
+          at: nowIso(),
+        });
+        this.persistAndEmit(blocked, "PERSISTENT_GATE_FAILED", "block");
+        return;
+      }
+    }
+
+    run = this.store.load(run.sessionId) ?? run;
+    if (allPassed) {
+      const completed = transition(run, { type: "complete", at: nowIso() });
+      this.persistAndEmit(completed, "PERSISTENT_COMPLETED", "allow");
+      return;
+    }
+
+    const budgetHit = checkBudgets(run, Date.now());
+    if (budgetHit) {
+      this.finishBudget(run, budgetHit);
+      return;
+    }
+    this.audit(run, "PERSISTENT_GATE_FAILED", "block", "Verification gate failed");
+    this.emit(run);
+    this.scheduleContinuation(run.sessionId);
+  }
+
+  private async evaluateGate(
+    run: PersistentRun,
+    gate: VerificationGate
+  ): Promise<{
+    result: PersistentRun["gateResults"][number];
+    needsOperator: boolean;
+  }> {
+    const at = nowIso();
+    const args = { command: gate.command, timeoutMs: gate.timeoutMs };
+    const verdict = await this.services.policy.evaluate({
+      agentId: GATE_AGENT_ID,
+      sessionId: run.sessionId,
+      toolName: "shell_exec",
+      requiredCapability: "shell.localExec",
+      args,
+      backend: "local",
+      regulatoryMode: this.services.getSettings().regulatory.enabled,
+    });
+
+    if (verdict.action === "block") {
+      return {
+        needsOperator: true,
+        result: {
+          gateId: gate.id,
+          round: run.usage.roundsCompleted,
+          at,
+          status: "blocked",
+          outputExcerpt: verdict.blockedBy?.reason ?? "Gate blocked by policy",
+          policyCode: verdict.blockedBy?.code,
+        },
+      };
+    }
+
+    if (verdict.action === "require_approval") {
+      const approved = await this.services.approvals.request({
+        toolName: "shell_exec",
+        args: verdict.args,
+        summary: verdict.approval?.summary ?? `Approve persistent gate ${gate.id}`,
+        riskLevel: verdict.approval?.riskLevel ?? "high",
+        agentId: GATE_AGENT_ID,
+        sessionId: run.sessionId,
+        backend: "local",
+        source: "persistent.gate",
+      });
+      if (!approved) {
+        return {
+          needsOperator: true,
+          result: {
+            gateId: gate.id,
+            round: run.usage.roundsCompleted,
+            at,
+            status: "blocked",
+            outputExcerpt: "Operator denied persistent gate approval",
+            policyCode: "APPROVAL_REQUIRED",
+          },
+        };
+      }
+    }
+
+    const proposal = createProposal({
+      sessionId: run.sessionId,
+      origin: GATE_AGENT_ID,
+      toolName: "shell_exec",
+      args: verdict.args,
+    });
+    this.services.verifier?.persistProposal(proposal);
+
+    const exec = await this.services.localBackend.exec(gate.command, {
+      timeoutMs: gate.timeoutMs,
+    });
+    const raw = `${exec.stdout}${exec.stderr ? `\n${exec.stderr}` : ""}`.trim();
+    const redacted = await this.services.policy.redactOutput(
+      {
+        agentId: GATE_AGENT_ID,
+        sessionId: run.sessionId,
+        toolName: "shell_exec",
+        requiredCapability: "shell.localExec",
+        args,
+        backend: "local",
+        regulatoryMode: this.services.getSettings().regulatory.enabled,
+      },
+      raw
+    );
+    const excerpt = redacted.output.slice(0, 4000);
+    const passed = exec.exitCode === 0;
+    this.services.audit.append({
+      sessionId: run.sessionId,
+      agentId: GATE_AGENT_ID,
+      toolName: "persistent.gate",
+      hookId: "persistent",
+      outcome: passed ? "allow" : "block",
+      code: passed ? "PERSISTENT_GATE_PASSED" : "PERSISTENT_GATE_FAILED",
+      reason: `${gate.id} exit ${exec.exitCode}`,
+      evidenceSha256: proposal.argsSha256,
+    });
+    return {
+      needsOperator: false,
+      result: {
+        gateId: gate.id,
+        round: run.usage.roundsCompleted,
+        at,
+        status: passed ? "passed" : "failed",
+        exitCode: exec.exitCode,
+        outputExcerpt: excerpt,
+      },
+    };
+  }
+
+  private buildContinuationPrompt(run: PersistentRun): string {
+    const failed = [...run.gateResults].reverse().find((gate) => gate.status !== "passed");
+    const lines = [
+      "Continue the persistent run until the completion contract is satisfied.",
+      `Outcome: ${run.contract.outcome}`,
+      `Verification: ${run.contract.verification}`,
+      `Constraints: ${run.contract.constraints}`,
+      `Boundaries: ${run.contract.boundaries}`,
+      `Stop when: ${run.contract.stopWhen}`,
+      "Call persistent_finish with a summary when the contract is met. Plain text does not complete the run.",
+    ];
+    if (run.pendingFinish) {
+      lines.push(`Previous finish summary: ${run.pendingFinish.summary}`);
+    }
+    if (failed) {
+      lines.push(
+        `Last gate ${failed.gateId} ${failed.status}: ${failed.outputExcerpt}`
+      );
+    }
+    return lines.join("\n");
+  }
+
+  private applyPause(
+    run: PersistentRun,
+    reason: PersistentPauseReason,
+    at: string
+  ): PersistentRun {
+    if (run.state !== "active") return run;
+    const paused = transition(run, { type: "pause", reason, at });
+    if (reason === "gateway_restarted") {
+      const started = run.usage.activeSince ? Date.parse(run.usage.activeSince) : NaN;
+      const ended = Date.parse(run.updatedAt);
+      if (Number.isFinite(started) && Number.isFinite(ended)) {
+        paused.usage.activeMs = run.usage.activeMs + Math.max(0, ended - started);
+        paused.usage.activeSince = null;
+      }
+    }
+    return paused;
+  }
+
+  private finishBudget(
+    run: PersistentRun,
+    reason: NonNullable<PersistentRun["budgetReason"]>
+  ): void {
+    const exceeded = transition(run, {
+      type: "budget_exceeded",
+      reason,
+      at: nowIso(),
+    });
+    this.persistAndEmit(exceeded, "PERSISTENT_BUDGET_EXCEEDED", "block");
+  }
+
+  private persistAndEmit(
+    run: PersistentRun,
+    code: string,
+    outcome: "allow" | "block"
+  ): void {
+    this.store.save(run);
+    this.audit(run, code, outcome, code);
+    this.emit(run);
+  }
+
+  private emit(run: PersistentRun): void {
+    this.services.broadcast("persistent.updated", { run });
+  }
+
+  private audit(
+    run: PersistentRun,
+    code: string,
+    outcome: "allow" | "block",
+    reason: string
+  ): void {
+    this.services.audit.append({
+      sessionId: run.sessionId,
+      agentId: run.agentId,
+      toolName: "persistent",
+      hookId: "persistent",
+      outcome,
+      code,
+      reason,
+    });
+  }
+
+  private requireRun(sessionId: string): PersistentRun {
+    const run = this.store.load(sessionId);
+    if (!run) throw new Error("No persistent run for this session.");
+    return run;
+  }
+
+  private assertOperational(): void {
+    if (this.services.isLockdownActive()) {
+      throw new Error("INTEGRITY_LOCKDOWN: persistent start/resume is blocked.");
+    }
+    if (this.services.getSettings().regulatory.enabled) {
+      throw new Error("Persistent runs are paused while Regulatory Mode is enabled.");
+    }
+  }
+
+  private async redactSummary(
+    run: PersistentRun,
+    toolName: string,
+    args: Record<string, unknown>
+  ): Promise<string> {
+    const redacted = await this.services.policy.redactOutput(
+      {
+        agentId: run.agentId,
+        sessionId: run.sessionId,
+        toolName,
+        args,
+        backend: "local",
+        regulatoryMode: this.services.getSettings().regulatory.enabled,
+      },
+      JSON.stringify(args)
+    );
+    return summarizeArgs(args, () => redacted.output);
+  }
+}

@@ -111,6 +111,9 @@ importers:
       '@vanta-prime/memory':
         specifier: workspace:*
         version: link:../memory
+      '@vanta-prime/persistent':
+        specifier: workspace:*
+        version: link:../persistent
       '@vanta-prime/plugins':
         specifier: workspace:*
         version: link:../plugins
@@ -164,6 +167,12 @@ importers:
       '@types/better-sqlite3':
         specifier: ^7.6.12
         version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
+  packages/persistent:
+    devDependencies:
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.8

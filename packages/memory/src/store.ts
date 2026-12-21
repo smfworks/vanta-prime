@@ -311,6 +311,40 @@ export class MemoryStore {
     return selectHistoryTurns(turns, budget, currentUserMessage);
   }
 
+  /**
+   * Read persisted session turns for runtime history. Read failures are
+   * non-fatal and return an empty list so a turn can still proceed.
+   */
+  async readSessionTurns(
+    sessionId: string,
+    opts: { limit?: number; maxChars?: number } = {}
+  ): Promise<SessionTurnRecord[]> {
+    try {
+      const turns = await this.readTranscript(sessionId);
+      const limit =
+        typeof opts.limit === "number" && Number.isFinite(opts.limit)
+          ? Math.max(0, Math.floor(opts.limit))
+          : turns.length;
+      const maxChars =
+        typeof opts.maxChars === "number" && Number.isFinite(opts.maxChars)
+          ? Math.max(0, Math.floor(opts.maxChars))
+          : Number.POSITIVE_INFINITY;
+      const selected: SessionTurnRecord[] = [];
+      let chars = 0;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const turn = turns[i]!;
+        if (selected.length >= limit) break;
+        const nextChars = chars + turn.content.length;
+        if (selected.length > 0 && nextChars > maxChars) break;
+        selected.push(turn);
+        chars = nextChars;
+      }
+      return selected.reverse();
+    } catch {
+      return [];
+    }
+  }
+
   listSessions(limit = 50): SessionSummary[] {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
     const rows = this.db

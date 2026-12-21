@@ -203,8 +203,8 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 10000,
     });
-    await page.locator("select").selectOption("ask");
-    await expect.poll(() => page.locator("select").inputValue()).toBe("ask");
+    await page.getByLabel("approvalaskallow").selectOption("ask");
+    await expect.poll(() => page.getByLabel("approvalaskallow").inputValue()).toBe("ask");
     await expect
       .poll(() => page.getByText("SETTINGS_CHANGED", { exact: false }).count())
       .toBeGreaterThanOrEqual(2);
@@ -328,7 +328,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 10000,
     });
-    await expect.poll(() => page.locator("select").inputValue()).toBe("ask");
+    await expect.poll(() => page.getByLabel("approvalaskallow").inputValue()).toBe("ask");
     await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -483,7 +483,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 10000,
     });
-    await page.getByRole("button", { name: /Stop/i }).waitFor({
+    await page.locator("#stream").getByRole("button", { name: /Stop/i }).waitFor({
       state: "visible",
       timeout: 5000,
     });
@@ -502,7 +502,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 10000,
     });
-    await page.getByRole("button", { name: /Stop/i }).click();
+    await page.locator("#stream").getByRole("button", { name: /Stop/i }).click();
     await page.getByText("Turn cancelled.", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -837,5 +837,87 @@ Collect merged changes and summarize them.
 
     expect(pageErrors).toEqual([]);
   }, 90_000);
+
+  it("renders the Persistent Run card and wires Start, Pause, and Stop", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-persistent-"));
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "ui-persistent-provider",
+      async complete() {
+        await held;
+        return { content: "working", toolCalls: [] };
+      },
+    };
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider,
+      model: "ui-persistent-model",
+      approvalTimeoutMs: 5000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    const card = page.locator("#persistent");
+    await card.getByText("Persistent Run", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await card.getByPlaceholder("Outcome").fill("Write a status note");
+    await card.getByPlaceholder("Verification").fill("note exists");
+    await card.getByPlaceholder("Constraints").fill("workspace only");
+    await card.getByPlaceholder("Boundaries").fill("no network");
+    await card.getByPlaceholder("Stop when").fill("note written");
+    await card.getByRole("button", { name: "Start persistent run" }).click();
+    await card.getByText("active", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await card.getByRole("button", { name: "Pause persistent run" }).click();
+    await card.getByText("paused", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await card.getByRole("button", { name: "Stop persistent run" }).click();
+    await card.getByText("stopped", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    release?.();
+    expect(pageErrors).toEqual([]);
+  }, 60_000);
 });
 

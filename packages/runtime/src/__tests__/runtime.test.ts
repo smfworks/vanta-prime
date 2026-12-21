@@ -572,6 +572,160 @@ describe("AgentRuntime tool loop", () => {
   });
 });
 
+describe("AgentRuntime persistent plumbing", () => {
+  it("loads session history and continues when history reads fail", async () => {
+    const settings = loadDefaultSettings(dir);
+    const { provider, seen } = providerWith([{ content: "ack", toolCalls: [] }]);
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      provider,
+      policy: new PolicyEngine(settings),
+      memory: {
+        appendTurn: async () => undefined,
+        readSessionTurns: async () => {
+          throw new Error("history unavailable");
+        },
+      },
+    });
+    const result = await runtime.runTurn({
+      sessionId: "hist-fail",
+      userPrompt: "hello",
+      settings,
+    });
+    expect(result.output).toBe("ack");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("stops on deadline and reports provider_error when turn hooks are present", async () => {
+    const settings = loadDefaultSettings(dir);
+    const hanging: LlmProvider = {
+      id: "mock",
+      async complete() {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { content: "late", toolCalls: [] };
+      },
+    };
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      provider: hanging,
+      policy: new PolicyEngine(settings),
+    });
+    const deadline = await runtime.runTurn({
+      sessionId: "deadline-1",
+      userPrompt: "wait",
+      settings,
+      deadlineAt: Date.now() - 1,
+      turnHooks: {},
+    });
+    expect(deadline.stopReason).toBe("deadline");
+
+    const failing: LlmProvider = {
+      id: "mock",
+      async complete() {
+        throw new Error("provider down");
+      },
+    };
+    const failingRuntime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      provider: failing,
+      policy: new PolicyEngine(settings),
+    });
+    const failed = await failingRuntime.runTurn({
+      sessionId: "provider-err",
+      userPrompt: "go",
+      settings,
+      turnHooks: {},
+    });
+    expect(failed.stopReason).toBe("provider_error");
+    expect(failed.output).toContain("provider down");
+  });
+
+  it("honors abort during a provider call and records estimated usage when omitted", async () => {
+    const settings = loadDefaultSettings(dir);
+    const { provider } = providerWith([{ content: "abcd", toolCalls: [] }]);
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      provider,
+      policy: new PolicyEngine(settings),
+    });
+    const estimated = await runtime.runTurn({
+      sessionId: "usage-est",
+      userPrompt: "estimate",
+      settings,
+      turnHooks: {},
+    });
+    expect(estimated.usage?.estimated).toBe(true);
+    expect(estimated.usage?.totalTokens).toBeGreaterThan(0);
+
+    let started: (() => void) | undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const aborting: LlmProvider = {
+      id: "mock",
+      complete(req) {
+        started?.();
+        return new Promise((_resolve, reject) => {
+          const abort = (): void => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (req.signal?.aborted) {
+            abort();
+            return;
+          }
+          req.signal?.addEventListener("abort", abort, { once: true });
+        });
+      },
+    };
+    const abortRuntime = buildRuntime({ provider: aborting, settings });
+    const controller = new AbortController();
+    const turn = abortRuntime.runTurn({
+      sessionId: "abort-persist",
+      userPrompt: "hang",
+      settings,
+      signal: controller.signal,
+    });
+    await startedPromise;
+    controller.abort();
+    const cancelled = await turn;
+    expect(cancelled.cancelled).toBe(true);
+  });
+
+  it("exposes extra tools only for the current turn", async () => {
+    const settings = loadDefaultSettings(dir);
+    const { provider, seen } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "persistent_status", arguments: {} }],
+      },
+      { content: "status ok", toolCalls: [] },
+    ]);
+    const runtime = buildRuntime({ provider, settings });
+    const result = await runtime.runTurn({
+      sessionId: "extra-tools",
+      userPrompt: "status",
+      settings,
+      extraTools: [
+        {
+          name: "persistent_status",
+          description: "status",
+          parameters: { type: "object", properties: {} },
+          execute: async () => "active",
+        },
+      ],
+    });
+    expect(result.output).toBe("status ok");
+    const first = seen[0] as LlmCompletionRequest;
+    expect(first.tools?.some((tool) => tool.name === "persistent_status")).toBe(true);
+  });
+});
+
 describe("AgentRuntime Regulatory Mode", () => {
   const ANSWER =
     "Records must be kept for seven years after the close of the fiscal year [SRC-001].";

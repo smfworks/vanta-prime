@@ -168,6 +168,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "providers" && positional[1]) command.push(positional[1]);
   if (positional[0] === "skills" && positional[1]) command.push(positional[1]);
   if (positional[0] === "plugins" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "persistent" && positional[1]) command.push(positional[1]);
 
   const consumed = command.length;
   return {
@@ -216,6 +217,15 @@ Commands:
   plugins disable <id> Disable an active plugin
   plugins remove <id>  Uninstall a plugin
   plugins health [id]  Check plugin host health
+  persistent list      List persistent runs
+  persistent status <sessionId>
+                       Show one persistent run
+  persistent pause <sessionId>
+                       Pause a persistent run
+  persistent resume <sessionId>
+                       Resume a paused or blocked persistent run
+  persistent stop <sessionId>
+                       Stop a persistent run
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

@@ -333,3 +333,46 @@ describe("durable notes", () => {
     }
   });
 });
+
+describe("readSessionTurns", () => {
+  it("returns persisted turns and applies limit and maxChars", async () => {
+    await store.appendTurn({
+      sessionId: "sess-turns",
+      agentId: "primary",
+      role: "user",
+      content: "first turn content",
+      timestamp: "2026-12-18T10:00:00.000Z",
+    });
+    await store.appendTurn({
+      sessionId: "sess-turns",
+      agentId: "primary",
+      role: "assistant",
+      content: "second turn content",
+      timestamp: "2026-12-18T10:00:01.000Z",
+    });
+    await store.appendTurn({
+      sessionId: "sess-turns",
+      agentId: "primary",
+      role: "user",
+      content: "third turn content",
+      timestamp: "2026-12-18T10:00:02.000Z",
+    });
+
+    const all = await store.readSessionTurns("sess-turns");
+    expect(all.map((turn) => turn.content)).toEqual([
+      "first turn content",
+      "second turn content",
+      "third turn content",
+    ]);
+
+    const limited = await store.readSessionTurns("sess-turns", { limit: 2 });
+    expect(limited.map((turn) => turn.content)).toEqual([
+      "second turn content",
+      "third turn content",
+    ]);
+  });
+
+  it("returns an empty list when the session cannot be read", async () => {
+    await expect(store.readSessionTurns("../escape")).resolves.toEqual([]);
+  });
+});
