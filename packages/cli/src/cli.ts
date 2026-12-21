@@ -49,6 +49,8 @@ import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
 import {
   cmdImproveCandidates,
+  cmdImproveDemo,
+  cmdImproveEvidence,
   cmdImproveLessons,
   cmdImproveProbes,
   cmdImprovePromotions,
@@ -906,6 +908,7 @@ export async function runCli(argv: string[]): Promise<number> {
       case "improve lessons list":
       case "improve lessons search":
       case "improve lessons get":
+      case "improve lessons show":
       case "improve lessons archive":
         return await cmdImproveLessons(layout, flags, command[2] ?? "", rest);
       case "improve probes list":
@@ -915,13 +918,32 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdImproveProbes(layout, flags, command[2] ?? "", rest);
       case "improve candidates list":
       case "improve candidates get":
+      case "improve candidates show":
+      case "improve candidates approve":
       case "improve candidates reject":
+      case "improve proposals list":
+      case "improve proposals get":
+      case "improve proposals show":
+      case "improve proposals approve":
+      case "improve proposals reject":
         return await cmdImproveCandidates(layout, flags, command[2] ?? "", rest);
       case "improve promotions list":
       case "improve promotions get":
+      case "improve promotions show":
       case "improve promotions promote":
+      case "improve promotions approve":
       case "improve promotions rollback":
-        return await cmdImprovePromotions(layout, flags, command[2] ?? "", rest);
+      case "improve promotions reject":
+        return command[2] === "reject"
+          ? await cmdImproveCandidates(layout, flags, "reject", rest)
+          : await cmdImprovePromotions(layout, flags, command[2] ?? "", rest);
+      case "improve evidence list":
+      case "improve evidence get":
+      case "improve evidence show":
+        return await cmdImproveEvidence(layout, flags, command[2] ?? "", rest);
+      case "improve demo":
+      case "demo d5":
+        return await cmdImproveDemo(flags);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -948,9 +970,13 @@ export async function runCli(argv: string[]): Promise<number> {
       case "evidence":
         return fail("Usage: vanta evidence list | get <id> | verify [id]", flags.json);
       case "improve":
+        return fail(
+          "Usage: vanta improve lessons|evidence|candidates|promotions|probes|demo",
+          flags.json
+        );
       case "improve lessons":
         return fail(
-          "Usage: vanta improve lessons list | search <query> | get <id> | archive <id>",
+          "Usage: vanta improve lessons list | search <query> | show <id> | archive <id>",
           flags.json
         );
       case "improve probes":
@@ -959,15 +985,20 @@ export async function runCli(argv: string[]): Promise<number> {
           flags.json
         );
       case "improve candidates":
+      case "improve proposals":
         return fail(
-          "Usage: vanta improve candidates list | get <id> | reject <id>",
+          "Usage: vanta improve candidates list | show <id> | approve <id> | reject <id>",
           flags.json
         );
       case "improve promotions":
         return fail(
-          "Usage: vanta improve promotions list | get <id> | promote <candidateId> | rollback <promotionId>",
+          "Usage: vanta improve promotions list | show <id> | approve <candidateId> | rollback <promotionId>",
           flags.json
         );
+      case "improve evidence":
+        return fail("Usage: vanta improve evidence list | show <id>", flags.json);
+      case "demo":
+        return fail("Usage: vanta demo d5", flags.json);
       default: {
         return fail(`Unknown command: ${key}\n\n${HELP_TEXT}`, flags.json);
       }

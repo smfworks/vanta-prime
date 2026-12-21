@@ -336,6 +336,18 @@ describe("vanta CLI", () => {
     expect(stopped.status).toBe(0);
   }, 30_000);
 
+  it("documents the Phase 4.5 improve command surface", () => {
+    const home = makeHome();
+    const help = runCli(["--help"], home);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("improve candidates show <id>");
+    expect(help.stdout).toContain("improve promotions approve <candidateId>");
+    expect(help.stdout).toContain("improve evidence show <id>");
+    expect(help.stdout).toContain("improve lessons show <id>");
+    expect(help.stdout).toContain("improve demo");
+    expect(help.stdout).toContain("demo d5");
+  });
+
   it("accepts install.sh as valid bash", () => {
     const result = spawnSync("bash", ["-n", path.join(repoRoot, "install.sh")], {
       encoding: "utf8",

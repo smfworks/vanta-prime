@@ -596,6 +596,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       "Plugins",
       "Snapshots",
       "Schedules",
+      "Improve",
       "Audit",
     ]) {
       await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
@@ -919,5 +920,220 @@ Collect merged changes and summarize them.
     release?.();
     expect(pageErrors).toEqual([]);
   }, 60_000);
+
+  it("opens the Improve panel, inspects untrusted evidence, and approves then rolls back a candidate", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-improve-"));
+    const baseline = `---
+name: foo
+description: Draft a short summary from workspace notes.
+---
+
+Read the notes and write a concise summary.
+`;
+    const candidateSkill = `---
+name: foo
+description: Draft a short summary from workspace notes.
+---
+
+Read the notes and write a concise summary with dated headings.
+`;
+    fs.mkdirSync(path.join(workspace, "skills", "foo"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "skills", "foo", "SKILL.md"), baseline);
+
+    const provider: LlmProvider = {
+      id: "ui-improve-provider",
+      async complete(req) {
+        const last = req.messages[req.messages.length - 1];
+        if (last?.role === "tool") {
+          return { content: "wrote invalid json", toolCalls: [] };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "bad-json",
+              name: "fs_write",
+              arguments: { path: "broken.json", content: "{not json" },
+            },
+          ],
+        };
+      },
+    };
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider,
+      model: "ui-improve-model",
+      approvalTimeoutMs: 5000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
+    await rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await rpc("settings.setCapability", {
+      key: "skills.selfModify",
+      enabled: true,
+      approval: "allow",
+    });
+    await rpc("agent.prompt", { sessionId: "ui-improve", prompt: "write invalid json" });
+    const listed = (await rpc("evidence.list", {
+      sessionId: "ui-improve",
+      source: "post_check_fail",
+    })) as { evidence: Array<{ record: { evidenceId: string; evidenceSha256: string } }> };
+    const evidence = listed.evidence[0];
+    expect(evidence).toBeTruthy();
+    await rpc("improve.lessons.record", {
+      scope: "skill",
+      failureClass: "bad_input",
+      title: "Validate JSON artifacts after write",
+      pattern: "POST_CHECK_FAIL malformed json",
+      guidance: "Re-read the artifact and confirm it parses as JSON before continuing.",
+      evidenceRefs: [
+        {
+          evidenceId: evidence!.record.evidenceId,
+          evidenceSha256: evidence!.record.evidenceSha256,
+        },
+      ],
+    });
+    const proposed = (await rpc("improve.candidates.propose", {
+      targetKind: "skill",
+      targetPath: "skills/foo/SKILL.md",
+      candidateContent: candidateSkill,
+      evidenceRefs: [
+        {
+          evidenceId: evidence!.record.evidenceId,
+          evidenceSha256: evidence!.record.evidenceSha256,
+        },
+      ],
+    })) as { candidate: { candidateId: string } };
+    await rpc("improve.candidates.probe", {
+      candidateId: proposed.candidate.candidateId,
+      isolation: "sandbox-copy",
+      fixtures: [
+        {
+          id: "skill-present",
+          description: "skill file remains present",
+          command: "test -f skills/foo/SKILL.md",
+        },
+      ],
+    });
+    rpc.close();
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    const rail = page.getByRole("navigation", { name: "Console sections" });
+    await rail.getByRole("link", { name: "Improve" }).click();
+    const panel = page.locator("#improve");
+    await panel.waitFor({ state: "visible", timeout: 5000 });
+    await panel.getByRole("heading", { name: "Improve" }).waitFor({ state: "visible" });
+    await panel.locator(`[data-candidate-id="${proposed.candidate.candidateId}"]`).click();
+    await panel.locator("[data-improve-diff='candidate']").waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(await panel.locator("[data-improve-diff='candidate']").innerText()).toContain(
+      "dated headings"
+    );
+    await panel.getByRole("tab", { name: "Evidence" }).click();
+    await panel.getByText("Untrusted data", { exact: false }).waitFor({ state: "visible" });
+    await panel.locator(`[data-evidence-id="${evidence!.record.evidenceId}"]`).click();
+    await panel.getByText(evidence!.record.evidenceSha256, { exact: false }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await panel.getByRole("tab", { name: "Lessons" }).click();
+    await panel.getByText("Suggest-only lessons", { exact: false }).waitFor({
+      state: "visible",
+    });
+    await panel.getByText("Validate JSON artifacts after write").click();
+    await panel.getByText(evidence!.record.evidenceSha256, { exact: false }).waitFor({
+      state: "visible",
+    });
+
+    await panel.getByRole("tab", { name: "Proposals" }).click();
+    await panel.locator(`[data-candidate-id="${proposed.candidate.candidateId}"]`).click();
+    await panel.getByRole("button", { name: "Approve" }).click();
+    await page.locator("[data-improve-shadow]").waitFor({ state: "visible", timeout: 10000 });
+    expect(fs.readFileSync(path.join(workspace, "skills", "foo", "SKILL.md"), "utf8")).toBe(
+      candidateSkill
+    );
+    await page.locator("[data-improve-shadow]").getByRole("button", { name: "Rollback" }).click();
+    await expect
+      .poll(() => fs.readFileSync(path.join(workspace!, "skills", "foo", "SKILL.md"), "utf8"))
+      .toBe(baseline);
+    expect(pageErrors).toEqual([]);
+  }, 90_000);
 });
+
+async function connectSmokeRpc(
+  port: number,
+  token: string
+): Promise<
+  ((method: string, params?: Record<string, unknown>) => Promise<unknown>) & {
+    close: () => void;
+  }
+> {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`);
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve());
+    ws.addEventListener("error", () => reject(new Error("UI smoke RPC connection failed.")));
+  });
+  let nextId = 1;
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  ws.addEventListener("message", (event) => {
+    const msg = JSON.parse(String(event.data)) as {
+      id?: number;
+      result?: unknown;
+      error?: { message?: string };
+    };
+    if (typeof msg.id !== "number" || !pending.has(msg.id)) return;
+    const call = pending.get(msg.id)!;
+    pending.delete(msg.id);
+    if (msg.error) call.reject(new Error(msg.error.message ?? "RPC failed"));
+    else call.resolve(msg.result);
+  });
+  const rpc = (method: string, params: Record<string, unknown> = {}) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    });
+  return Object.assign(rpc, {
+    close: () => ws.close(),
+  });
+}
 

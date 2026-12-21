@@ -13,6 +13,7 @@ describe("console navigation", () => {
       "snapshots",
       "scheduler",
       "subagents",
+      "improve",
       "audit",
     ]);
     expect(CONSOLE_SECTIONS.map((section) => section.label)).toEqual([
@@ -25,6 +26,7 @@ describe("console navigation", () => {
       "Snapshots",
       "Schedules",
       "Subagents",
+      "Improve",
       "Audit",
     ]);
   });

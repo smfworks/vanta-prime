@@ -182,16 +182,24 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "demo" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1] === "lessons" && positional[2]) {
     command.push(positional[2]);
   }
   if (positional[0] === "improve" && positional[1] === "probes" && positional[2]) {
     command.push(positional[2]);
   }
-  if (positional[0] === "improve" && positional[1] === "candidates" && positional[2]) {
+  if (
+    positional[0] === "improve" &&
+    (positional[1] === "candidates" || positional[1] === "proposals") &&
+    positional[2]
+  ) {
     command.push(positional[2]);
   }
   if (positional[0] === "improve" && positional[1] === "promotions" && positional[2]) {
+    command.push(positional[2]);
+  }
+  if (positional[0] === "improve" && positional[1] === "evidence" && positional[2]) {
     command.push(positional[2]);
   }
 
@@ -279,6 +287,8 @@ Commands:
                        Search active lessons
   improve lessons get <id>
                        Show one lesson as untrusted advisory data
+  improve lessons show <id>
+                       Show one lesson as untrusted advisory data
   improve lessons archive <id>
                        Archive one lesson
   improve probes list  List sandboxed probe runs
@@ -288,20 +298,28 @@ Commands:
                        Kill one running probe
   improve probes kill-all
                        Kill every active probe
+  improve evidence list
+                       List hash-bound evidence bundles as untrusted data
+  improve evidence show <id>
+                       Show one evidence bundle and its evidenceSha256
   improve candidates list
                        List scoped improve candidates
-  improve candidates get <id>
-                       Show one scoped improve candidate
+  improve candidates show <id>
+                       Show one candidate with unified diff and gate results
+  improve candidates approve <id>
+                       Approve a probed candidate into shadow mode
   improve candidates reject <id>
                        Reject one scoped improve candidate
   improve promotions list
                        List promotion records
-  improve promotions get <id>
-                       Show one promotion record
-  improve promotions promote <candidateId>
+  improve promotions show <id>
+                       Show one promotion with unified diff and gate results
+  improve promotions approve <candidateId>
                        Promote a probed candidate into shadow mode
   improve promotions rollback <promotionId>
                        Roll back a shadow or promoted change
+  improve demo         Run Demo D5 (Phase 4.5 recursive improvement)
+  demo d5              Run Demo D5 (Phase 4.5 recursive improvement)
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

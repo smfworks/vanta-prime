@@ -1,0 +1,20 @@
+{
+  "demo": "d5-recursive-improvement",
+  "evidenceHashBound": true,
+  "lessonSuggestOnly": true,
+  "thinEvidenceRejected": true,
+  "probePassed": true,
+  "liveUntouchedAfterProbe": true,
+  "protectedRejected": true,
+  "modelApprovalRejected": true,
+  "enteredShadow": true,
+  "autoRolledBack": true,
+  "auditCodes": {
+    "evidence": true,
+    "lesson": true,
+    "probed": true,
+    "shadow": true,
+    "rollback": true
+  },
+  "chainOk": true
+}
