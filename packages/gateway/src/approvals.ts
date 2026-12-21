@@ -3,6 +3,11 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { confineToWorkspace, scrubSecrets } from "@vanta-prime/policy";
+import {
+  ApprovalStore,
+  type PersistedApproval,
+  type PersistedApprovalStatus,
+} from "./approvalStore.js";
 
 export type ApprovalRisk = "medium" | "high";
 export type ApprovalStatus =
@@ -12,6 +17,55 @@ export type ApprovalStatus =
   | "expired"
   | "cancelled";
 export type ApprovalBackend = "local" | "docker" | "ssh";
+
+const TOOL_CAPABILITIES: Record<string, string> = {
+  fs_read: "filesystem.readWorkspace",
+  fs_write: "filesystem.writeWorkspace",
+  fs_delete: "filesystem.deleteWorkspace",
+  shell_exec: "shell.localExec",
+  web_fetch: "network.outboundHttp",
+  browser_navigate: "browser.automation",
+  browser_click: "browser.automation",
+  browser_type: "browser.automation",
+  browser_page_text: "browser.automation",
+  browser_screenshot: "browser.automation",
+  subagent_spawn: "subagents.spawn",
+  memory_write: "memory.autoPersist",
+  skill_write: "skills.selfModify",
+  skill_create: "skills.selfModify",
+  skill_refine: "skills.selfModify",
+  cron_create: "scheduler.cronWrite",
+  cron_delete: "scheduler.cronWrite",
+  cron_setEnabled: "scheduler.cronWrite",
+  "cron.create": "scheduler.cronWrite",
+  "cron.delete": "scheduler.cronWrite",
+  "cron.setEnabled": "scheduler.cronWrite",
+  "sources.ingest": "filesystem.writeWorkspace",
+  "sources.remove": "filesystem.writeWorkspace",
+  backend_docker: "backends.docker",
+  backend_ssh: "backends.ssh",
+};
+
+export function capabilityForApprovalTool(toolName: string): string | undefined {
+  return TOOL_CAPABILITIES[toolName];
+}
+
+export function persistedStatusFor(
+  status: Exclude<ApprovalStatus, "pending">
+): Exclude<PersistedApprovalStatus, "pending"> {
+  switch (status) {
+    case "approved":
+    case "denied":
+    case "expired":
+      return status;
+    case "cancelled":
+      return "aborted";
+    default: {
+      const exhaustive: never = status;
+      return exhaustive;
+    }
+  }
+}
 
 export function approvalBackendForRequest(
   toolName: string,
@@ -35,6 +89,7 @@ export interface ApprovalRequestInput {
   sessionId?: string;
   backend?: ApprovalBackend;
   source?: string;
+  capability?: string;
   /** When aborted, the pending approval is cancelled and the waiter unblocks. */
   signal?: AbortSignal;
 }
@@ -61,8 +116,10 @@ export interface ApprovalBrokerOptions {
   timeoutMs?: number;
   blockedPathPatterns?: () => readonly string[];
   redactionSecrets?: () => readonly string[];
+  store?: ApprovalStore;
   onRequest?: (record: ApprovalRecord) => void;
   onResolved?: (record: ApprovalRecord) => void;
+  onRestartExpired?: (record: PersistedApproval) => void;
 }
 
 function makeUnifiedDiff(
@@ -226,6 +283,12 @@ export class ApprovalBroker {
 
   constructor(private readonly options: ApprovalBrokerOptions) {
     this.timeoutMs = options.timeoutMs ?? 300_000;
+    if (options.store) {
+      const expired = options.store.expirePendingFromRestart();
+      for (const record of expired) {
+        options.onRestartExpired?.(record);
+      }
+    }
   }
 
   get pendingCount(): number {
@@ -267,8 +330,28 @@ export class ApprovalBroker {
     if (preview !== undefined) {
       record.diffPreview = preview;
     }
+    if (!record.capability) {
+      record.capability = capabilityForApprovalTool(record.toolName);
+    }
     if (this.closed) return false;
     if (input.signal?.aborted) return false;
+
+    try {
+      this.options.store?.insertPending({
+        id: record.id,
+        sessionId: record.sessionId ?? "gateway",
+        toolName: record.toolName,
+        capability: record.capability ?? null,
+        risk: record.riskLevel,
+        backend: record.backend ?? null,
+        origin: record.agentId ?? "operator",
+        argsJson: JSON.stringify(record.args ?? {}),
+        createdAt: record.createdAt,
+        expiresAt: record.expiresAt,
+      });
+    } catch {
+      return false;
+    }
 
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
@@ -314,6 +397,16 @@ export class ApprovalBroker {
     }
     this.pending.delete(id);
     pending.record.status = status;
+    try {
+      this.options.store?.updateDecision(
+        id,
+        persistedStatusFor(status),
+        status === "approved" || status === "denied" ? "operator" : "gateway",
+        status === "cancelled" ? "aborted" : status
+      );
+    } catch {
+      // Persistence failures must not keep the waiter blocked.
+    }
     this.options.onResolved?.({ ...pending.record });
     pending.resolve(approved);
     return { ...pending.record };

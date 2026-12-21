@@ -107,10 +107,16 @@ importers:
       '@vanta-prime/verify':
         specifier: workspace:*
         version: link:../verify
+      better-sqlite3:
+        specifier: ^13.2.0
+        version: 13.2.0
       ws:
         specifier: ^8.18.0
         version: 8.23.3
     devDependencies:
+      '@types/better-sqlite3':
+        specifier: ^7.6.12
+        version: 7.6.13
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.8

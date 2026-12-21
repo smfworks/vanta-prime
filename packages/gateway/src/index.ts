@@ -65,6 +65,10 @@ async function main(): Promise<void> {
     memoryDbPath:
       optionalPath(process.env.VANTA_MEMORY_DB) ??
       (home ? path.join(home, "data", "vanta.db") : undefined),
+    allowedOrigins: (process.env.VANTA_ALLOWED_ORIGINS ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0),
   });
 
   console.log(`[Vanta Prime] Gateway listening on ws://${host}:${handle.port}`);

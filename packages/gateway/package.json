@@ -22,9 +22,11 @@
     "@vanta-prime/skills": "workspace:*",
     "@vanta-prime/sources": "workspace:*",
     "@vanta-prime/verify": "workspace:*",
+    "better-sqlite3": "^13.2.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.10.0",
     "@types/ws": "^8.5.13"
   }

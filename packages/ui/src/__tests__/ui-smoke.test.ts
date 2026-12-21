@@ -178,11 +178,20 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
     expect(await page.locator("#gateway-token").inputValue()).toBe("");
     expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
+    expect(await page.evaluate(() => window.sessionStorage.getItem("vp_gateway_token"))).toBeNull();
+
+    await page.evaluate(() => {
+      window.localStorage.setItem("vp_gateway_token", "legacy-local-token");
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
+    expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
 
     await page.locator("#gateway-token").fill(TOKEN);
     await page.getByRole("button", { name: /Open console/i }).click();
     await page.getByText("gateway online", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
-    expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBe(TOKEN);
+    expect(await page.evaluate(() => window.sessionStorage.getItem("vp_gateway_token"))).toBe(TOKEN);
+    expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
     await dismissWizardIfOpen(page);
 
     await page.getByRole("switch", { name: "Enable Read workspace files" }).click();
@@ -242,6 +251,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
     expect(await page.locator("#gateway-token").inputValue()).toBe("");
+    expect(await page.evaluate(() => window.sessionStorage.getItem("vp_gateway_token"))).toBeNull();
     expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
     await page.getByText("Connect to gateway", { exact: true }).waitFor({ state: "visible" });
     await expect.poll(() => page.getByRole("button", { name: "Sign out" }).count()).toBe(0);
