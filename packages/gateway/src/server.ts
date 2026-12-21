@@ -16,6 +16,7 @@ import {
   effectiveMode,
   enabledCapabilityCount,
   listProviders,
+  listPosturePresets,
   stampConnectionOrigin,
   verifyRegulatoryOutput,
   SETTINGS_UPDATED_CODE,
@@ -913,6 +914,10 @@ export async function createGateway(
           ...CAPABILITY_META[key],
         }))
       );
+    },
+
+    "policy.posturePresets"(ws, id) {
+      sendResult(ws, id, { presets: listPosturePresets() });
     },
 
     "settings.setCapability"(ws, id, params) {

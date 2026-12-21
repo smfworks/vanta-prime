@@ -361,4 +361,38 @@ describe("gateway providers", () => {
     expect(tested.result).toMatchObject({ ok: true, model: "local-model" });
     expect((tested.result as { latencyMs: number }).latencyMs).toBeGreaterThanOrEqual(0);
   });
+
+  it("lists named posture presets for the operator console", async () => {
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-gw-providers-"));
+    handle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      integrityCheckIntervalMs: 0,
+    });
+    client = await TestClient.connect(handle.port, TOKEN);
+    const listed = await client.rpc("policy.posturePresets");
+    expect(listed.error).toBeUndefined();
+    const presets = (
+      listed.result as {
+        presets: Array<{
+          id: string;
+          capabilities: Record<string, { enabled: boolean; approval: string }>;
+        }>;
+      }
+    ).presets;
+    expect(presets.map((preset) => preset.id)).toEqual([
+      "locked-down",
+      "observer",
+      "workspace-assistant",
+      "regulatory-analyst",
+    ]);
+    for (const preset of presets) {
+      for (const state of Object.values(preset.capabilities)) {
+        if (state.enabled) expect(state.approval).toBe("ask");
+      }
+      expect(preset.capabilities["shell.localExec"]?.enabled).toBe(false);
+    }
+  });
 });

@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { GatewayClient } from "./gateway.js";
+import {
+  OnboardingWizard,
+  type WizardPreset,
+  type WizardProviderEntry,
+} from "./OnboardingWizard.js";
+import {
+  isWizardDismissed,
+  markWizardDismissed,
+  needsProviderOnboarding,
+} from "./wizardStorage.js";
 
 interface CapMeta {
   key: string;
@@ -18,6 +28,10 @@ interface CapState {
 interface SettingsShape {
   capabilities: Record<string, CapState>;
   regulatory: { enabled: boolean; validatedSources: unknown[] };
+  providers?: {
+    activeId?: string;
+    entries?: WizardProviderEntry[];
+  };
 }
 
 interface SourceShape {
@@ -209,6 +223,13 @@ export function App() {
   const [cronRegulatory, setCronRegulatory] = useState(false);
   const [cronChannel, setCronChannel] = useState("web");
   const [rail, setRail] = useState("capabilities");
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
+  const [providers, setProviders] = useState<{
+    activeId: string;
+    entries: WizardProviderEntry[];
+  } | null>(null);
+  const [presets, setPresets] = useState<WizardPreset[]>([]);
 
   const clientRef = useRef<GatewayClient | null>(null);
   const railClass = (id: string) =>
@@ -252,6 +273,7 @@ export function App() {
     client.onEvent((event, params) => {
       if (event === "settingsChanged" && params.settings) {
         setSettings(params.settings as SettingsShape);
+        void refreshProviders();
       }
       if (event === "sourcesChanged" && Array.isArray(params.sources)) {
         setSources(params.sources as SourceShape[]);
@@ -346,17 +368,22 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids, integrity] = await Promise.all([
-          client.request<CapMeta[]>("policy.capabilities"),
-          client.request<SettingsShape>("settings.get"),
-          client.request<{ sources: SourceShape[] }>("sources.list"),
-          client.request<{ events: AuditShape[] }>("audit.tail", { limit: 50 }),
-          client.request<{ jobs: CronShape[] }>("cron.list"),
-          client.request<{ approvals: ApprovalRecord[] }>("approval.list"),
-          client.request<{ snapshots: SnapshotShape[] }>("snapshot.list"),
-          client.request<{ subagents: SubagentShape[] }>("subagent.list"),
-          client.request<IntegrityStatusShape>("integrity.status"),
-        ]);
+        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture] =
+          await Promise.all([
+            client.request<CapMeta[]>("policy.capabilities"),
+            client.request<SettingsShape>("settings.get"),
+            client.request<{ sources: SourceShape[] }>("sources.list"),
+            client.request<{ events: AuditShape[] }>("audit.tail", { limit: 50 }),
+            client.request<{ jobs: CronShape[] }>("cron.list"),
+            client.request<{ approvals: ApprovalRecord[] }>("approval.list"),
+            client.request<{ snapshots: SnapshotShape[] }>("snapshot.list"),
+            client.request<{ subagents: SubagentShape[] }>("subagent.list"),
+            client.request<IntegrityStatusShape>("integrity.status"),
+            client.request<{ activeId: string; entries: WizardProviderEntry[] }>(
+              "providers.list"
+            ),
+            client.request<{ presets: WizardPreset[] }>("policy.posturePresets"),
+          ]);
         setMeta(caps);
         setSettings(st);
         setSources(src.sources);
@@ -365,6 +392,8 @@ export function App() {
         setApprovals(pending.approvals);
         setSnapshots(snaps.snapshots);
         setSubagents(kids.subagents);
+        setProviders(listed);
+        setPresets(posture.presets);
         if (integrity?.lockdown) setIntegrityLockdown(integrity.lockdown);
       })
       .catch((err: unknown) => {
@@ -380,6 +409,36 @@ export function App() {
       clientRef.current = null;
     };
   }, [token]);
+
+  useEffect(() => {
+    if (status !== "online" || !settings || wizardAutoChecked) return;
+    setWizardAutoChecked(true);
+    if (!isWizardDismissed() && needsProviderOnboarding(settings)) {
+      setWizardOpen(true);
+    }
+  }, [status, settings, wizardAutoChecked]);
+
+  function closeWizard(completed: boolean): void {
+    markWizardDismissed();
+    setWizardOpen(false);
+    if (completed) {
+      pushStream("info", "Setup wizard completed.");
+    }
+    void refreshAudit();
+    void refreshProviders();
+  }
+
+  async function refreshProviders(): Promise<void> {
+    try {
+      const listed = await clientRef.current?.request<{
+        activeId: string;
+        entries: WizardProviderEntry[];
+      }>("providers.list");
+      if (listed) setProviders(listed);
+    } catch {
+      // ignore
+    }
+  }
 
   async function refreshSubagents(): Promise<void> {
     try {
@@ -993,6 +1052,14 @@ export function App() {
                   <span className="font-mono uppercase tracking-[0.12em]">
                     Regulatory {regulatoryOn ? "on" : "off"}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWizardOpen(true)}
+                  className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-medium"
+                >
+                  Setup Wizard
                 </button>
 
                 <button
@@ -1844,6 +1911,19 @@ export function App() {
           </footer>
         </div>
       </div>
+      {wizardOpen ? (
+        <OnboardingWizard
+          client={clientRef.current}
+          settings={settings}
+          providers={providers}
+          presets={presets}
+          approvals={approvals}
+          onSettings={(next) => setSettings(next)}
+          onSources={(next) => setSources(next)}
+          onApproval={respondApproval}
+          onClose={closeWizard}
+        />
+      ) : null}
     </div>
   );
 }

@@ -99,6 +99,26 @@ afterEach(async () => {
   }
 });
 
+async function dismissWizardIfOpen(
+  page: Awaited<ReturnType<NonNullable<typeof browser>["newPage"]>>
+): Promise<void> {
+  const wizard = page.getByRole("dialog", { name: "Setup Wizard" });
+  await expect
+    .poll(async () => {
+      const wizardVisible = await wizard.isVisible().catch(() => false);
+      const setupVisible = await page
+        .getByRole("button", { name: "Setup Wizard" })
+        .isVisible()
+        .catch(() => false);
+      return wizardVisible || setupVisible;
+    })
+    .toBe(true);
+  if (await wizard.isVisible().catch(() => false)) {
+    await page.getByRole("button", { name: "Dismiss setup wizard" }).click();
+    await wizard.waitFor({ state: "hidden", timeout: 10000 });
+  }
+}
+
 describe.skipIf(!ENABLED)("Operator Console smoke", () => {
   it("gates fs_read with an approval card, verifies the audit chain, and signs out cleanly", async () => {
     expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
@@ -163,6 +183,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: /Open console/i }).click();
     await page.getByText("gateway online", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
     expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBe(TOKEN);
+    await dismissWizardIfOpen(page);
 
     await page.getByRole("switch", { name: "Enable Read workspace files" }).click();
     await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
@@ -224,5 +245,93 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByText("Connect to gateway", { exact: true }).waitFor({ state: "visible" });
     await expect.poll(() => page.getByRole("button", { name: "Sign out" }).count()).toBe(0);
     expect(pageErrors).toEqual([]);
-  });
+  }, 60_000);
+
+  it("walks the onboarding wizard through provider setup, posture, and source skip", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-wizard-"));
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      approvalTimeoutMs: 5000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+
+    const wizard = page.getByRole("dialog", { name: "Setup Wizard" });
+    await wizard.waitFor({ state: "visible", timeout: 10000 });
+    await page.locator("#wizard-provider-kind").selectOption("mock");
+    await page.locator("#wizard-provider-id").fill("wizard-mock");
+    await page.locator("#wizard-provider-label").fill("Wizard mock");
+    await page.locator("#wizard-provider-model").fill("wizard-mock-model");
+    await page.locator("#wizard-provider-api-key-ref").fill("none");
+    await page.getByRole("button", { name: "Test connection" }).click();
+    await page.getByText(/PASS ·/).waitFor({ state: "visible", timeout: 10000 });
+    await page.getByRole("button", { name: "Save and continue" }).click();
+
+    const observer = page.getByRole("button", { name: /Observer/ });
+    await observer.click();
+    await observer.getByText("filesystem.readWorkspace: ON (ask)").waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await page.getByRole("button", { name: "Apply and continue" }).click();
+
+    await page.getByRole("button", { name: "Skip for now" }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByRole("button", { name: "Skip for now" }).click();
+    await wizard.waitFor({ state: "hidden", timeout: 10000 });
+
+    await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await expect.poll(() => page.locator("select").inputValue()).toBe("ask");
+    await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(await page.getByText("1/14", { exact: false }).count()).toBeGreaterThan(0);
+
+    await page.getByRole("button", { name: "Setup Wizard" }).click();
+    await wizard.waitFor({ state: "visible", timeout: 10000 });
+    await page.getByRole("button", { name: "Dismiss setup wizard" }).click();
+    await wizard.waitFor({ state: "hidden", timeout: 10000 });
+    await page.getByPlaceholder("Give Vanta Prime a task…").waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    expect(pageErrors).toEqual([]);
+  }, 60_000);
 });
