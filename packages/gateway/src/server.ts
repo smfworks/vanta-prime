@@ -87,6 +87,10 @@ import type { WebFetchSeams } from "./webFetch.js";
 import { ApprovalStore } from "./approvalStore.js";
 import { PersistentDriver } from "./persistent/driver.js";
 import {
+  GeneralSubagentManager,
+  isGeneralizedSpawnParams,
+} from "./subagents/manager.js";
+import {
   corsHeadersForOrigin,
   evaluateOrigin,
   parseAllowedOrigins,
@@ -361,6 +365,7 @@ export async function createGateway(
   };
   let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
   let persistentDriver: PersistentDriver | undefined;
+  let generalSubagents: GeneralSubagentManager | undefined;
   const snapshots = new SnapshotStore({
     workspaceRoot,
     auditLog: audit,
@@ -938,6 +943,8 @@ export async function createGateway(
     }
     broadcast("integrity.lockdown", { lockdown });
     void persistentDriver?.pauseAll("operator_paused");
+    void generalSubagents?.killAll("integrity_lockdown", "integrity");
+    void subagents.teardownAll();
   }
 
   function evaluateIntegrity(): IntegrityCheckResult {
@@ -1038,6 +1045,8 @@ export async function createGateway(
           userPrompt: job.prompt,
           settings: jobSettings,
           approvalSource: "cron.execute",
+          origin: "cron",
+          omitTools: ["subagent_spawn"],
           signal: controller.signal,
           requestApproval: (req) =>
             approvals.request({
@@ -1084,6 +1093,28 @@ export async function createGateway(
         }),
     }
   );
+  generalSubagents = new GeneralSubagentManager({
+    workspaceRoot,
+    policy,
+    audit,
+    parentRuntime: runtime,
+    memory,
+    skills,
+    localBackend,
+    approvals,
+    verifier,
+    docker: subagentBaseOptions.docker,
+    getProvider: () => provider,
+    getModel: () => activeModel,
+    isLockdownActive: () => lockdown.active,
+    broadcast,
+    getConcurrencySlots: () => persistentDriver?.activeConcurrencySlots() ?? 1,
+    chargeParent: ({ parentRunId, tokens, activeMs }) => {
+      persistentDriver?.chargeSubagentUsage(parentRunId, tokens, activeMs);
+    },
+  });
+  generalSubagents.recoverOnBoot();
+
   persistentDriver = new PersistentDriver({
     workspaceRoot,
     runtime,
@@ -1099,6 +1130,15 @@ export async function createGateway(
     getSettings: () => settings,
     isLockdownActive: () => lockdown.active,
     broadcast,
+    killSessionSubagents: (sessionId, reason) =>
+      generalSubagents!.killForSession(sessionId, reason),
+    killAllSubagents: async (reason) => {
+      await generalSubagents?.killAll(
+        reason,
+        "gateway",
+        reason === "gateway_restarted" ? "SUBAGENT_KILLED_RESTART" : "SUBAGENT_KILLED"
+      );
+    },
   });
   persistentDriver.recoverOnBoot();
 
@@ -1109,6 +1149,7 @@ export async function createGateway(
     memory,
     scheduler,
     subagents,
+    generalSubagents,
     requestApproval: (request) => approvals.request(request),
     isRegulatoryMode: () => settings.regulatory.enabled,
     onCronChanged: () => broadcast("cronChanged", { jobs: scheduler.listJobs() }),
@@ -2386,10 +2427,56 @@ export async function createGateway(
     },
 
     "subagent.list"(ws, id) {
-      sendResult(ws, id, { subagents: subagents.list() });
+      sendResult(ws, id, {
+        subagents: [...(generalSubagents?.list() ?? []), ...subagents.list()],
+      });
+    },
+
+    "subagent.status"(ws, id, params) {
+      const subagentId =
+        typeof params.subagentId === "string"
+          ? params.subagentId
+          : typeof params.id === "string"
+            ? params.id
+            : "";
+      if (!subagentId) {
+        sendError(ws, id, -32602, "subagentId is required.");
+        return;
+      }
+      const general = generalSubagents?.status(subagentId);
+      if (general) {
+        sendResult(ws, id, general);
+        return;
+      }
+      const legacy = subagents.get(subagentId);
+      if (!legacy) {
+        sendError(ws, id, -32000, `Unknown subagent: ${subagentId}`);
+        return;
+      }
+      sendResult(ws, id, subagents.toPublic(legacy));
     },
 
     async "subagent.spawn"(ws, id, params) {
+      if (isGeneralizedSpawnParams(params)) {
+        try {
+          const spawned = await generalSubagents!.spawn(params, originFor(ws), {
+            wait: params.wait === false ? false : true,
+          });
+          sendResult(ws, id, {
+            spawned: true,
+            subagent: generalSubagents!.toPublic(spawned.record),
+            output: spawned.output ?? null,
+          });
+        } catch (err: unknown) {
+          sendError(
+            ws,
+            id,
+            -32000,
+            err instanceof Error ? err.message : "Subagent spawn failed"
+          );
+        }
+        return;
+      }
       const task = typeof params.task === "string" ? params.task.trim() : "";
       if (!task) {
         sendError(ws, id, -32602, "task is required.");
@@ -2447,6 +2534,19 @@ export async function createGateway(
         sendError(ws, id, -32602, "subagentId is required.");
         return;
       }
+      if (generalSubagents?.status(subagentId)) {
+        const result = await generalSubagents.kill(
+          subagentId,
+          typeof params.reason === "string" ? params.reason : "operator kill switch",
+          originFor(ws)
+        );
+        if (!result.killed) {
+          sendError(ws, id, -32000, result.reason ?? "Subagent kill failed");
+          return;
+        }
+        sendResult(ws, id, result);
+        return;
+      }
       const result = await subagents.kill(subagentId, {
         sessionId: "gateway",
         agentId: originFor(ws),
@@ -2457,6 +2557,23 @@ export async function createGateway(
         return;
       }
       sendResult(ws, id, result);
+    },
+
+    async "subagent.killAll"(ws, id, params) {
+      const reason =
+        typeof params.reason === "string" ? params.reason : "operator kill switch";
+      const general = await generalSubagents!.killAll(reason, originFor(ws));
+      const legacyIds = subagents.listActive().map((run) => run.runId);
+      for (const legacyId of legacyIds) {
+        await subagents.kill(legacyId, {
+          sessionId: "gateway",
+          agentId: originFor(ws),
+          reason,
+        });
+      }
+      sendResult(ws, id, {
+        killed: [...general.killed, ...legacyIds],
+      });
     },
   };
 
@@ -2576,6 +2693,7 @@ export async function createGateway(
     }
     activeTurns.clear();
     await persistentDriver?.close();
+    await generalSubagents?.close();
     approvals.close();
     approvalStore.close();
     tickets.close();

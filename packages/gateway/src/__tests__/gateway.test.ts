@@ -2478,7 +2478,7 @@ describe("Phase 3 model tool surface", () => {
     expect(sshMessages.join("\n")).toContain('"spawned":true');
   });
 
-  it("labels nested approvals from cron execution with the cron source", async () => {
+  it("does not register subagent_spawn inside a cron turn", async () => {
     const toolMessages: string[] = [];
     await restart({
       provider: oneRoundProvider(
@@ -2520,21 +2520,12 @@ describe("Phase 3 model tool surface", () => {
     });
     const jobId = (created.result as { job: { id: string } }).job.id;
 
-    const triggerPromise = c.rpc("cron.trigger", { id: jobId });
-    const approval = await answerNextApproval(
-      c,
-      new Set<string>(),
-      "subagent_spawn",
-      true
-    );
-    expect(approval.backend).toBe("docker");
-    expect(approval.source).toBe("cron.execute");
-    expect(approval.agentId).toBe("cron");
-    expect(approval.sessionId).toBe(`cron_${jobId}`);
-
-    const trigger = await triggerPromise;
+    const trigger = await c.rpc("cron.trigger", { id: jobId });
     expect((trigger.result as { executed: boolean }).executed).toBe(true);
-    expect(toolMessages.join("\n")).toContain('"spawned":true');
+    expect(c.events.some((event) => event.params?.event === "approval.requested")).toBe(
+      false
+    );
+    expect(toolMessages.join("\n")).not.toContain('"spawned":true');
   });
 
   it("skips memory_write when its approval is denied", async () => {

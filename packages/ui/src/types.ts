@@ -126,14 +126,29 @@ export interface RestoreResult {
 
 export interface SubagentShape {
   id: string;
-  role: "worker" | "defender";
-  status: "running" | "completed" | "killed" | "failed";
+  role: string;
+  status: string;
   backend: "local" | "docker" | "ssh";
   capabilities: string[];
   createdAt: string;
   killedAt?: string;
   terminationVerified?: boolean;
   task: string;
+  name?: string;
+  isolation?: string;
+  allowedTools?: string[];
+  usage?: {
+    rounds: number;
+    activeMs: number;
+    tokens: number;
+    toolCalls: number;
+  };
+  budget?: {
+    maxRounds: number;
+    maxWallClockMs: number;
+    maxTotalTokens: number;
+    maxToolCalls: number;
+  };
 }
 
 export interface ApprovalRecord {

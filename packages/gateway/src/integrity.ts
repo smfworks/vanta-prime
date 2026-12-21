@@ -119,6 +119,7 @@ export const FORENSIC_RPC_METHODS = new Set([
   "integrity.check",
   "snapshot.list",
   "subagent.list",
+  "subagent.status",
   "skills.list",
   "skills.get",
   "skills.validate",
@@ -131,6 +132,7 @@ export const FORENSIC_RPC_METHODS = new Set([
   "approval.list",
   "agent.cancel",
   "subagent.kill",
+  "subagent.killAll",
   "snapshot.restore",
 ]);
 

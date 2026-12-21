@@ -75,6 +75,8 @@ export interface PersistentDriverServices {
   getSettings: () => VantaSecuritySettings;
   isLockdownActive: () => boolean;
   broadcast: (event: string, params: Record<string, unknown>) => void;
+  killSessionSubagents?: (sessionId: string, reason: string) => Promise<void>;
+  killAllSubagents?: (reason: string) => Promise<void>;
 }
 
 interface QueueJob<T> {
@@ -295,6 +297,7 @@ export class PersistentDriver {
     this.closed = true;
     this.interruptAllWaits("gateway_shutdown");
     this.queue.abortAll();
+    await this.services.killAllSubagents?.("gateway_restarted");
     for (const run of this.store.listAll()) {
       if (run.state !== "active") continue;
       const paused = this.applyPause(run, "gateway_restarted", nowIso());
@@ -307,9 +310,26 @@ export class PersistentDriver {
       if (run.state !== "active") continue;
       this.interruptWait(run.sessionId, reason);
       this.queue.abortSession(run.sessionId);
+      await this.services.killSessionSubagents?.(run.sessionId, reason);
       const paused = this.applyPause(run, reason, nowIso());
       this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
     }
+  }
+
+  activeConcurrencySlots(): number {
+    const active = this.store.listNonTerminal();
+    if (active.length === 0) return 1;
+    return Math.max(...active.map((run) => run.concurrencySlots), 1);
+  }
+
+  chargeSubagentUsage(parentRunId: string, tokens: number, activeMs: number): void {
+    const run = this.store.listAll().find((item) => item.runId === parentRunId);
+    if (!run) return;
+    run.usage.totalTokens += Math.max(0, tokens);
+    run.usage.activeMs += Math.max(0, activeMs);
+    run.updatedAt = nowIso();
+    this.store.save(run);
+    this.emit(run);
   }
 
   async start(params: Record<string, unknown>, agentId: string): Promise<PersistentRun> {
@@ -379,6 +399,7 @@ export class PersistentDriver {
     const run = this.requireRun(sessionId);
     this.interruptWait(sessionId, "operator_paused");
     this.queue.abortSession(sessionId);
+    await this.services.killSessionSubagents?.(sessionId, "parent_paused");
     const paused = this.applyPause(run, "operator_paused", nowIso());
     this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
     return paused;
@@ -402,6 +423,7 @@ export class PersistentDriver {
     const run = this.requireRun(sessionId);
     this.interruptWait(sessionId, "operator_stopped");
     this.queue.abortSession(sessionId);
+    await this.services.killSessionSubagents?.(sessionId, "parent_stopped");
     const stopped = transition(run, {
       type: "stop",
       reason: "operator_stopped",

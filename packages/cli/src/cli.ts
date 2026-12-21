@@ -45,6 +45,7 @@ import {
 } from "./home.js";
 import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { cmdPersistent } from "./persistent.js";
+import { cmdSubagents } from "./subagents.js";
 import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
@@ -883,6 +884,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "persistent resume":
       case "persistent stop":
         return await cmdPersistent(layout, flags, command[1] ?? "", rest);
+      case "subagents list":
+      case "subagents status":
+      case "subagents kill":
+      case "subagents kill-all":
+        return await cmdSubagents(layout, flags, command[1] ?? "", rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -899,6 +905,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "persistent":
         return fail(
           "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId>",
+          flags.json
+        );
+      case "subagents":
+        return fail(
+          "Usage: vanta subagents list | status <id> | kill <id> | kill-all",
           flags.json
         );
       default: {
