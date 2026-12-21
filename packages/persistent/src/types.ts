@@ -104,6 +104,15 @@ export interface BudgetUsage {
 
 export type RunOrigin = "operator_console" | "human_turn";
 
+export interface SpecialistInvocation {
+  id: string;
+  role: string;
+  at: string;
+  status: "started" | "completed" | "aborted";
+  summary: string;
+  tokens: number;
+}
+
 export interface PersistentRun {
   version: 1;
   runId: string;
@@ -126,6 +135,14 @@ export interface PersistentRun {
   fingerprints: ProgressFingerprint[];
   ledger: SideEffectLedger;
   pendingFinish?: { summary: string; round: number };
+  /** ISO timestamp when an in-flight `persistent_wait` is due to complete. */
+  waitingUntil?: string | null;
+  waitReason?: string | null;
+  concurrencySlots: number;
+  specialistCount: number;
+  recentSpecialists: SpecialistInvocation[];
+  compactionCount: number;
+  compactionThresholdChars: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -135,6 +152,13 @@ export const GATE_TIMEOUT_MAX_MS = 60_000;
 export const GATE_OUTPUT_EXCERPT_MAX = 4000;
 export const SIDE_EFFECT_SUMMARY_MAX = 300;
 export const RUN_ID_PATTERN = /^pr_[0-9a-f]{12}$/;
+export const WAIT_MIN_MS = 1_000;
+export const WAIT_MAX_MS = 300_000;
+export const CONCURRENCY_SLOTS_MIN = 1;
+export const CONCURRENCY_SLOTS_MAX = 3;
+export const COMPACTION_RECENT_TURNS = 6;
+export const SPECIALIST_SUMMARY_MAX = 400;
+export const SPECIALIST_HISTORY_MAX = 8;
 
 export function clampGateTimeoutMs(value: unknown): number {
   const raw =

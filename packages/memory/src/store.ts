@@ -21,6 +21,7 @@ import { assertValidSessionId } from "./sessionId.js";
 import {
   DEFAULT_HISTORY_BUDGET,
   selectHistoryTurns,
+  type CompactionCheckpointRecord,
   type HistoryBudget,
   type HistoryMessage,
 } from "./history.js";
@@ -302,12 +303,96 @@ export class MemoryStore {
     };
   }
 
+  private compactionFilePath(sessionId: string): string {
+    const safeId = assertValidSessionId(sessionId);
+    const filePath = path.resolve(this.sessionsDir, `${safeId}.compaction.json`);
+    const relative = path.relative(this.sessionsDir, filePath);
+    if (
+      relative.startsWith("..") ||
+      path.isAbsolute(relative) ||
+      relative.includes(path.sep)
+    ) {
+      throw new Error("Invalid session id");
+    }
+    return filePath;
+  }
+
+  async readCompactionCheckpoint(
+    sessionId: string
+  ): Promise<CompactionCheckpointRecord | null> {
+    const filePath = this.compactionFilePath(sessionId);
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      const parsed = JSON.parse(raw) as Partial<CompactionCheckpointRecord>;
+      if (
+        parsed.version !== 1 ||
+        typeof parsed.summary !== "string" ||
+        typeof parsed.compactedThrough !== "number"
+      ) {
+        return null;
+      }
+      return {
+        version: 1,
+        sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : sessionId,
+        compactedThrough: Math.max(0, Math.floor(parsed.compactedThrough)),
+        recentTurnCount:
+          typeof parsed.recentTurnCount === "number"
+            ? Math.max(1, Math.floor(parsed.recentTurnCount))
+            : 6,
+        summary: parsed.summary,
+        createdAt:
+          typeof parsed.createdAt === "string"
+            ? parsed.createdAt
+            : new Date().toISOString(),
+      };
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return null;
+      return null;
+    }
+  }
+
+  /**
+   * Persist a compaction checkpoint beside the transcript. The JSONL file is
+   * never rewritten; checkpoints are additive provenance only.
+   */
+  async writeCompactionCheckpoint(
+    checkpoint: CompactionCheckpointRecord
+  ): Promise<void> {
+    const sessionId = assertValidSessionId(checkpoint.sessionId);
+    await fs.mkdir(this.sessionsDir, { recursive: true });
+    const filePath = this.compactionFilePath(sessionId);
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    await fs.writeFile(tmpPath, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
+    await fs.rename(tmpPath, filePath);
+  }
+
   async loadHistory(
     sessionId: string,
     budget: Partial<HistoryBudget> = DEFAULT_HISTORY_BUDGET,
     currentUserMessage?: string
   ): Promise<HistoryMessage[]> {
     const turns = await this.readTranscript(sessionId);
+    const checkpoint = await this.readCompactionCheckpoint(sessionId);
+    if (checkpoint && checkpoint.compactedThrough > 0) {
+      const recent = turns.slice(checkpoint.compactedThrough);
+      const history: HistoryMessage[] = [
+        { role: "user", content: checkpoint.summary },
+      ];
+      for (const turn of recent) {
+        if (turn.role !== "user" && turn.role !== "assistant") continue;
+        history.push({ role: turn.role, content: turn.content });
+      }
+      if (
+        currentUserMessage !== undefined &&
+        history.length > 0 &&
+        history[history.length - 1]?.role === "user" &&
+        history[history.length - 1]?.content === currentUserMessage
+      ) {
+        history.pop();
+      }
+      return history;
+    }
     return selectHistoryTurns(turns, budget, currentUserMessage);
   }
 

@@ -1,15 +1,23 @@
 import type { LocalBackend } from "@vanta-prime/backends";
+import type { MemoryStore } from "@vanta-prime/memory";
 import type { AuditLog, PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
 import type {
   AgentRuntime,
+  LlmProvider,
   RegisteredTool,
   RunTurnResult,
   ToolCall,
 } from "@vanta-prime/runtime";
+import type { SkillRegistry } from "@vanta-prime/skills";
 import {
+  COMPACTION_RECENT_TURNS,
+  SPECIALIST_HISTORY_MAX,
+  SPECIALIST_SUMMARY_MAX,
   checkBudgets,
   checkDuplicate,
   clampGateTimeoutMs,
+  clampWaitForRun,
+  compactHistory,
   detectStuck,
   emptyLedger,
   emptyUsage,
@@ -17,24 +25,36 @@ import {
   isSideEffectTool,
   isTerminalState,
   newRunId,
+  parseSpecialistTasks,
   recordSideEffect,
   recordSuppression,
   remainingWallClockMs,
   resolveBudget,
+  resolveCompactionThresholdChars,
+  resolveConcurrencySlots,
+  shouldCompactHistory,
   sideEffectKey,
+  startInterruptibleWait,
   summarizeArgs,
   transition,
   PersistentRunStore,
   type BudgetConfig,
   type BudgetProfile,
   type CompletionContract,
+  type InterruptibleWaitHandle,
   type PersistentPauseReason,
   type PersistentRun,
   type RunOrigin,
+  type SpecialistInvocation,
   type VerificationGate,
 } from "@vanta-prime/persistent";
 import { createProposal, type Verifier } from "@vanta-prime/verify";
 import type { ApprovalBroker } from "../approvals.js";
+import {
+  formatSpecialistToolResult,
+  runSpecialistTasks,
+  type SpecialistRunnerServices,
+} from "./specialists.js";
 import { buildPersistentTools } from "./tools.js";
 
 const GATE_AGENT_ID = "persistent-gate";
@@ -47,6 +67,10 @@ export interface PersistentDriverServices {
   audit: AuditLog;
   approvals: ApprovalBroker;
   localBackend: LocalBackend;
+  memory: MemoryStore;
+  skills: SkillRegistry;
+  getProvider: () => LlmProvider;
+  getModel: () => string;
   verifier?: Verifier;
   getSettings: () => VantaSecuritySettings;
   isLockdownActive: () => boolean;
@@ -216,6 +240,10 @@ export class PersistentDriver {
   private readonly store: PersistentRunStore;
   private readonly finishRequested = new Map<string, string>();
   private readonly pauseRequested = new Set<string>();
+  private readonly waits = new Map<
+    string,
+    { handle: InterruptibleWaitHandle; reason: string }
+  >();
   private closed = false;
 
   constructor(private readonly services: PersistentDriverServices) {
@@ -265,6 +293,7 @@ export class PersistentDriver {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.interruptAllWaits("gateway_shutdown");
     this.queue.abortAll();
     for (const run of this.store.listAll()) {
       if (run.state !== "active") continue;
@@ -276,6 +305,7 @@ export class PersistentDriver {
   async pauseAll(reason: PersistentPauseReason): Promise<void> {
     for (const run of this.store.listNonTerminal()) {
       if (run.state !== "active") continue;
+      this.interruptWait(run.sessionId, reason);
       this.queue.abortSession(run.sessionId);
       const paused = this.applyPause(run, reason, nowIso());
       this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
@@ -321,6 +351,16 @@ export class PersistentDriver {
       gateResults: [],
       fingerprints: [],
       ledger: emptyLedger(),
+      waitingUntil: null,
+      waitReason: null,
+      concurrencySlots: resolveConcurrencySlots(profile, params.concurrencySlots),
+      specialistCount: 0,
+      recentSpecialists: [],
+      compactionCount: 0,
+      compactionThresholdChars: resolveCompactionThresholdChars(
+        profile,
+        params.compactionThresholdChars
+      ),
       createdAt,
       updatedAt: createdAt,
     };
@@ -337,6 +377,7 @@ export class PersistentDriver {
 
   async pause(sessionId: string): Promise<PersistentRun> {
     const run = this.requireRun(sessionId);
+    this.interruptWait(sessionId, "operator_paused");
     this.queue.abortSession(sessionId);
     const paused = this.applyPause(run, "operator_paused", nowIso());
     this.persistAndEmit(paused, "PERSISTENT_PAUSED", "allow");
@@ -359,6 +400,7 @@ export class PersistentDriver {
 
   async stop(sessionId: string): Promise<PersistentRun> {
     const run = this.requireRun(sessionId);
+    this.interruptWait(sessionId, "operator_stopped");
     this.queue.abortSession(sessionId);
     const stopped = transition(run, {
       type: "stop",
@@ -375,7 +417,135 @@ export class PersistentDriver {
     sessionId: string,
     run: (controller: AbortController) => Promise<T>
   ): Promise<T> {
+    if (this.waits.has(sessionId)) {
+      this.interruptWait(sessionId, "human_preempted");
+      this.queue.abortSession(sessionId);
+    }
     return this.queue.enqueue(sessionId, "human", run);
+  }
+
+  async waitFor(
+    sessionId: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const run = this.requireRun(sessionId);
+    if (run.state !== "active") {
+      throw new Error("persistent_wait is only valid for an active run.");
+    }
+    const reason =
+      typeof args.reason === "string" && args.reason.trim()
+        ? args.reason.trim().slice(0, 200)
+        : "persistent_wait";
+    const clamped = clampWaitForRun(run, args.durationMs, Date.now());
+    if (clamped.durationMs <= 0) {
+      return JSON.stringify({
+        waited: false,
+        interrupted: false,
+        durationMs: 0,
+        reason: "wall_clock_exhausted",
+      });
+    }
+    const waitingUntil = new Date(Date.now() + clamped.durationMs).toISOString();
+    run.waitingUntil = waitingUntil;
+    run.waitReason = reason;
+    run.updatedAt = nowIso();
+    this.store.save(run);
+    this.audit(run, "PERSISTENT_WAIT_STARTED", "allow", reason);
+    this.emit(run);
+
+    const handle = startInterruptibleWait(clamped.durationMs, signal);
+    this.waits.set(sessionId, { handle, reason });
+    const outcome = await handle.promise;
+    this.waits.delete(sessionId);
+
+    const current = this.store.load(sessionId) ?? run;
+    current.waitingUntil = null;
+    current.waitReason = null;
+    current.updatedAt = nowIso();
+    this.store.save(current);
+    if (outcome === "interrupted" || signal?.aborted) {
+      this.audit(current, "PERSISTENT_WAIT_INTERRUPTED", "allow", reason);
+      this.emit(current);
+      return JSON.stringify({
+        waited: true,
+        interrupted: true,
+        durationMs: clamped.durationMs,
+        reason,
+      });
+    }
+    this.audit(current, "PERSISTENT_WAIT_COMPLETED", "allow", reason);
+    this.emit(current);
+    return JSON.stringify({
+      waited: true,
+      interrupted: false,
+      durationMs: clamped.durationMs,
+      clamped: clamped.clamped,
+      reason,
+    });
+  }
+
+  async consultSpecialists(
+    sessionId: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const run = this.requireRun(sessionId);
+    if (run.state !== "active") {
+      throw new Error("persistent_consult_specialists is only valid for an active run.");
+    }
+    const tasks = parseSpecialistTasks(args.tasks);
+    this.audit(run, "PERSISTENT_SPECIALIST_STARTED", "allow", `${tasks.length} specialist task(s)`);
+    const remaining = remainingWallClockMs(run, Date.now());
+    const outcome = await runSpecialistTasks({
+      services: this.specialistServices(),
+      sessionId,
+      parentAgentId: run.agentId,
+      tasks,
+      slots: run.concurrencySlots,
+      signal,
+      deadlineAt: Date.now() + remaining,
+    });
+
+    const current = this.store.load(sessionId) ?? run;
+    current.usage.totalTokens += outcome.tokens;
+    if (outcome.tokens > 0) current.usage.tokensEstimated = current.usage.tokensEstimated;
+    const invocations: SpecialistInvocation[] = outcome.results.map((result, index) => ({
+      id: `sp_${current.specialistCount + index + 1}`,
+      role: result.role,
+      at: nowIso(),
+      status: result.status === "completed" ? "completed" : "aborted",
+      summary: result.summary.slice(0, SPECIALIST_SUMMARY_MAX),
+      tokens: result.tokens,
+    }));
+    current.specialistCount += invocations.length;
+    current.recentSpecialists = [...current.recentSpecialists, ...invocations].slice(
+      -SPECIALIST_HISTORY_MAX
+    );
+    current.updatedAt = nowIso();
+    this.store.save(current);
+
+    const aborted = outcome.results.some((result) => result.status === "aborted") || signal?.aborted;
+    this.audit(
+      current,
+      aborted ? "PERSISTENT_SPECIALIST_ABORTED" : "PERSISTENT_SPECIALIST_COMPLETED",
+      aborted ? "block" : "allow",
+      outcome.results.map((result) => `${result.role}:${result.status}`).join(", ")
+    );
+    this.emit(current);
+
+    const redacted = await this.services.policy.redactOutput(
+      {
+        agentId: current.agentId,
+        sessionId,
+        toolName: "persistent_consult_specialists",
+        args,
+        backend: "local",
+        regulatoryMode: this.services.getSettings().regulatory.enabled,
+      },
+      formatSpecialistToolResult(outcome.results)
+    );
+    return redacted.output;
   }
 
   extraToolsFor(sessionId: string, origin: string | undefined): RegisteredTool[] {
@@ -411,6 +581,9 @@ export class PersistentDriver {
       this.finishBudget(run, budgetHit);
       return;
     }
+
+    run = await this.maybeCompact(run);
+    if (run.state !== "active") return;
 
     const remaining = remainingWallClockMs(run, Date.now());
     const deadlineAt = Date.now() + remaining;
@@ -819,12 +992,82 @@ export class PersistentDriver {
     return lines.join("\n");
   }
 
+  private specialistServices(): SpecialistRunnerServices {
+    return {
+      workspaceRoot: this.services.workspaceRoot,
+      parentPolicy: this.services.policy,
+      localBackend: this.services.localBackend,
+      memory: this.services.memory,
+      skills: this.services.skills,
+      getProvider: this.services.getProvider,
+      getModel: this.services.getModel,
+    };
+  }
+
+  private interruptWait(sessionId: string, reason: string): void {
+    const pending = this.waits.get(sessionId);
+    if (!pending) return;
+    pending.handle.interrupt(reason);
+  }
+
+  private interruptAllWaits(reason: string): void {
+    for (const sessionId of this.waits.keys()) {
+      this.interruptWait(sessionId, reason);
+    }
+  }
+
+  private async maybeCompact(run: PersistentRun): Promise<PersistentRun> {
+    try {
+      const turns = await this.services.memory.readTranscript(run.sessionId);
+      if (!shouldCompactHistory(turns, run.compactionThresholdChars)) {
+        return run;
+      }
+      const compacted = compactHistory({
+        turns,
+        contract: run.contract,
+        gateResults: run.gateResults,
+        ledger: run.ledger,
+        recentTurns: COMPACTION_RECENT_TURNS,
+      });
+      if (!compacted.needed) return run;
+      const redacted = await this.services.policy.redactOutput(
+        {
+          agentId: run.agentId,
+          sessionId: run.sessionId,
+          toolName: "persistent.compact",
+          args: {},
+          backend: "local",
+          regulatoryMode: this.services.getSettings().regulatory.enabled,
+        },
+        compacted.summary
+      );
+      await this.services.memory.writeCompactionCheckpoint({
+        version: 1,
+        sessionId: run.sessionId,
+        compactedThrough: compacted.compactedThrough,
+        recentTurnCount: COMPACTION_RECENT_TURNS,
+        summary: redacted.output,
+        createdAt: nowIso(),
+      });
+      const current = this.store.load(run.sessionId) ?? run;
+      current.compactionCount = (current.compactionCount ?? 0) + 1;
+      current.updatedAt = nowIso();
+      this.store.save(current);
+      this.audit(current, "PERSISTENT_COMPACTED", "allow", "History compacted");
+      this.emit(current);
+      return current;
+    } catch {
+      return run;
+    }
+  }
+
   private applyPause(
     run: PersistentRun,
     reason: PersistentPauseReason,
     at: string
   ): PersistentRun {
     if (run.state !== "active") return run;
+    this.interruptWait(run.sessionId, reason);
     const paused = transition(run, { type: "pause", reason, at });
     if (reason === "gateway_restarted") {
       const started = run.usage.activeSince ? Date.parse(run.usage.activeSince) : NaN;

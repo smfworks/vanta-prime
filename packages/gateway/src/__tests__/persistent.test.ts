@@ -536,4 +536,396 @@ describe("persistent gateway driver", () => {
     );
     expect(run.blockReason).toBe("stuck_repeated_tool_calls");
   });
+
+  it("sleeps for a bounded persistent_wait and then continues", async () => {
+    let step = 0;
+    const provider: LlmProvider = {
+      id: "persist-wait",
+      async complete() {
+        if (step++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "wait-1",
+                name: "persistent_wait",
+                arguments: { durationMs: 1000, reason: "backoff" },
+              },
+            ],
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            { id: "fin-1", name: "persistent_finish", arguments: { summary: "waited" } },
+          ],
+        };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    const startedAt = Date.now();
+    await client.rpc("persistent.start", {
+      sessionId: "sess-wait",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+      allowUnverifiedCompletion: true,
+    });
+    const waiting = await waitForRun(
+      client,
+      "sess-wait",
+      (item) => typeof item.waitingUntil === "string",
+      3000
+    );
+    expect(waiting.waitReason).toBe("backoff");
+    const run = await waitForRun(
+      client,
+      "sess-wait",
+      (item) => item.state === "completed",
+      5000
+    );
+    expect(run.state).toBe("completed");
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
+    const audit = await client.rpc("audit.tail", { limit: 50 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((event) => event.code === "PERSISTENT_WAIT_STARTED")).toBe(true);
+    expect(events.some((event) => event.code === "PERSISTENT_WAIT_COMPLETED")).toBe(true);
+  });
+
+  it("interrupts persistent_wait immediately on pause or human prompt", async () => {
+    const provider: LlmProvider = {
+      id: "persist-wait-interrupt",
+      async complete(req) {
+        const lastUser = [...req.messages].reverse().find((message) => message.role === "user");
+        if (lastUser?.content.includes("human-now")) {
+          return { content: "human handled", toolCalls: [] };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "wait-long",
+              name: "persistent_wait",
+              arguments: { durationMs: 20_000, reason: "hold" },
+            },
+          ],
+        };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    await client.rpc("persistent.start", {
+      sessionId: "sess-wait-pause",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+    });
+    await waitForRun(
+      client,
+      "sess-wait-pause",
+      (item) => typeof item.waitingUntil === "string",
+      3000
+    );
+    const pausedAt = Date.now();
+    const paused = await client.rpc("persistent.pause", { sessionId: "sess-wait-pause" });
+    expect((paused.result as { state: string }).state).toBe("paused");
+    expect(Date.now() - pausedAt).toBeLessThan(1500);
+    expect((paused.result as { waitingUntil?: string | null }).waitingUntil ?? null).toBeNull();
+
+    await client.rpc("persistent.start", {
+      sessionId: "sess-wait-human",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+    });
+    await waitForRun(
+      client,
+      "sess-wait-human",
+      (item) => typeof item.waitingUntil === "string",
+      3000
+    );
+    const humanAt = Date.now();
+    const human = await client.rpc("agent.prompt", {
+      sessionId: "sess-wait-human",
+      prompt: "human-now",
+    });
+    expect(human.error).toBeUndefined();
+    expect(Date.now() - humanAt).toBeLessThan(2000);
+    await client.rpc("persistent.stop", { sessionId: "sess-wait-human" });
+  });
+
+  it("does not auto-resume a waiting run across gateway restart", async () => {
+    const provider: LlmProvider = {
+      id: "persist-wait-restart",
+      async complete() {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "wait-restart",
+              name: "persistent_wait",
+              arguments: { durationMs: 30_000, reason: "hold" },
+            },
+          ],
+        };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    await client.rpc("persistent.start", {
+      sessionId: "sess-wait-restart",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+    });
+    await waitForRun(
+      client,
+      "sess-wait-restart",
+      (item) => typeof item.waitingUntil === "string",
+      3000
+    );
+    client.close();
+    await handle.close();
+    await start(provider);
+    const next = await connect();
+    const paused = await waitForRun(
+      next,
+      "sess-wait-restart",
+      (item) => item.state === "paused"
+    );
+    expect(paused.pauseReason).toBe("gateway_restarted");
+    expect(paused.waitingUntil ?? null).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const still = await next.rpc("persistent.status", { sessionId: "sess-wait-restart" });
+    expect((still.result as { state: string }).state).toBe("paused");
+  });
+
+  it("runs read-only specialists, blocks writes, honors local slots, and accounts tokens", async () => {
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let parentConsulted = false;
+    const provider: LlmProvider = {
+      id: "persist-specialists",
+      async complete(req) {
+        const lastUser = [...req.messages].reverse().find((message) => message.role === "user");
+        const text = lastUser?.content ?? "";
+        if (text.includes("You are a read-only specialist.")) {
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          inFlight -= 1;
+          const toolNames = (req.tools ?? []).map((tool) => tool.name);
+          expect(toolNames).toContain("fs_read");
+          expect(toolNames).not.toContain("persistent_consult_specialists");
+          expect(toolNames).not.toContain("persistent_wait");
+          if (text.includes("try-write")) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "bad-write",
+                  name: "fs_write",
+                  arguments: { path: "hacked.txt", content: "nope" },
+                },
+              ],
+              usage: { promptTokens: 11, completionTokens: 7, totalTokens: 18 },
+            };
+          }
+          return {
+            content: '{"summary":"read ok","notes":[]}',
+            toolCalls: [],
+            usage: { promptTokens: 9, completionTokens: 5, totalTokens: 14 },
+          };
+        }
+        if (!parentConsulted) {
+          parentConsulted = true;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "consult-1",
+                name: "persistent_consult_specialists",
+                arguments: {
+                  tasks: [
+                    {
+                      role: "reader",
+                      prompt: "inspect notes",
+                      allowedTools: ["fs_read", "fs_write", "shell_exec"],
+                    },
+                    { role: "writer", prompt: "try-write", allowedTools: ["fs_read"] },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            { id: "fin-sp", name: "persistent_finish", arguments: { summary: "consulted" } },
+          ],
+        };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    await client.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await client.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "hello\n");
+    await client.rpc("persistent.start", {
+      sessionId: "sess-specialists",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+      allowUnverifiedCompletion: true,
+    });
+    const run = await waitForRun(
+      client,
+      "sess-specialists",
+      (item) => item.state === "completed",
+      8000
+    );
+    expect(run.concurrencySlots).toBe(1);
+    expect(Number(run.specialistCount)).toBeGreaterThanOrEqual(2);
+    expect(maxConcurrent).toBe(1);
+    expect(fs.existsSync(path.join(workspace, "hacked.txt"))).toBe(false);
+    expect((run.usage as { totalTokens: number }).totalTokens).toBeGreaterThan(14);
+    const audit = await client.rpc("audit.tail", { limit: 80 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((event) => event.code === "PERSISTENT_SPECIALIST_STARTED")).toBe(true);
+    expect(events.some((event) => event.code === "PERSISTENT_SPECIALIST_COMPLETED")).toBe(true);
+  });
+
+  it("aborts specialist work when the persistent run is paused", async () => {
+    let specialistStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      specialistStarted = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "persist-specialist-pause",
+      complete(req) {
+        const lastUser = [...req.messages].reverse().find((message) => message.role === "user");
+        if (lastUser?.content.includes("You are a read-only specialist.")) {
+          specialistStarted?.();
+          return new Promise((_resolve, reject) => {
+            const abort = (): void => {
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              reject(err);
+            };
+            if (req.signal?.aborted) {
+              abort();
+              return;
+            }
+            req.signal?.addEventListener("abort", abort, { once: true });
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "consult-pause",
+              name: "persistent_consult_specialists",
+              arguments: {
+                tasks: [{ role: "reader", prompt: "hang", allowedTools: ["fs_read"] }],
+              },
+            },
+          ],
+        });
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    await client.rpc("persistent.start", {
+      sessionId: "sess-specialist-pause",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+    });
+    await started;
+    const paused = await client.rpc("persistent.pause", {
+      sessionId: "sess-specialist-pause",
+    });
+    expect((paused.result as { state: string }).state).toBe("paused");
+    const audit = await client.rpc("audit.tail", { limit: 50 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((event) => event.code === "PERSISTENT_SPECIALIST_ABORTED")).toBe(true);
+  });
+
+  it("compacts long history, keeps the raw transcript, and audits PERSISTENT_COMPACTED", async () => {
+    let rounds = 0;
+    const seenHistory: string[] = [];
+    const provider: LlmProvider = {
+      id: "persist-compact",
+      async complete(req) {
+        rounds += 1;
+        seenHistory.push(req.messages.map((message) => message.content).join("\n"));
+        if (rounds >= 10) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "fin-c", name: "persistent_finish", arguments: { summary: "compacted" } },
+            ],
+          };
+        }
+        return {
+          content: `round ${"alpha bravo charlie delta echo foxtrot golf ".repeat(8)} ${"xyz".repeat(rounds)}`,
+          toolCalls: [],
+        };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    await client.rpc("persistent.start", {
+      sessionId: "sess-compact",
+      origin: "operator_console",
+      profile: "local",
+      prompt: `start-${"z".repeat(800)}`,
+      contract: CONTRACT,
+      allowUnverifiedCompletion: true,
+      compactionThresholdChars: 1000,
+      budget: { stuckRounds: 20, maxRounds: 20 },
+    });
+    const compacted = await waitForRun(
+      client,
+      "sess-compact",
+      (item) => Number(item.compactionCount) > 0,
+      8000
+    );
+    expect(Number(compacted.compactionCount)).toBeGreaterThan(0);
+    const transcriptPath = path.join(workspace, "sessions", "sess-compact.jsonl");
+    const transcript = fs.readFileSync(transcriptPath, "utf8");
+    expect(transcript).toContain("start-");
+    expect(transcript.split("\n").filter(Boolean).length).toBeGreaterThan(4);
+    const checkpoint = JSON.parse(
+      fs.readFileSync(path.join(workspace, "sessions", "sess-compact.compaction.json"), "utf8")
+    ) as { summary: string };
+    expect(checkpoint.summary).toContain("Completion contract:");
+    expect(checkpoint.summary).toContain(CONTRACT.outcome);
+    expect(checkpoint.summary).toContain("Side-effect ledger");
+    const historyDeadline = Date.now() + 3000;
+    while (
+      Date.now() < historyDeadline &&
+      !seenHistory.some((text) => text.includes("COMPACTION CHECKPOINT"))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(seenHistory.some((text) => text.includes("COMPACTION CHECKPOINT"))).toBe(true);
+    const audit = await client.rpc("audit.tail", { limit: 80 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((event) => event.code === "PERSISTENT_COMPACTED")).toBe(true);
+    const verify = await client.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+    expect(compacted.sessionId).toBe("sess-compact");
+    await client.rpc("persistent.stop", { sessionId: "sess-compact" });
+  }, 15_000);
 });

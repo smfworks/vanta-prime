@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { IconBolt } from "./icons.js";
 import { SectionTitle } from "./primitives.js";
 
@@ -31,6 +31,12 @@ export interface PersistentRunShape {
   gates: Array<{ id: string; command: string }>;
   gateResults: Array<{ gateId: string; status: string; outputExcerpt: string }>;
   ledger: { entries: unknown[] };
+  waitingUntil?: string | null;
+  waitReason?: string | null;
+  concurrencySlots?: number;
+  specialistCount?: number;
+  recentSpecialists?: Array<{ role: string; status: string; summary: string }>;
+  compactionCount?: number;
 }
 
 export function PersistentRunCard({
@@ -93,6 +99,23 @@ export function PersistentRunCard({
     run && tokenCap > 0
       ? Math.min(100, Math.round((run.usage.totalTokens / tokenCap) * 100))
       : 0;
+  const waitingUntil = run?.waitingUntil ?? null;
+  const [waitRemainingMs, setWaitRemainingMs] = useState(0);
+
+  useEffect(() => {
+    if (!waitingUntil) {
+      setWaitRemainingMs(0);
+      return;
+    }
+    const tick = (): void => {
+      setWaitRemainingMs(Math.max(0, Date.parse(waitingUntil) - Date.now()));
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [waitingUntil]);
+
+  const recentSpecialist = run?.recentSpecialists?.at(-1);
 
   return (
     <section id="persistent" className="vp-panel overflow-hidden rounded-2xl">
@@ -116,7 +139,32 @@ export function PersistentRunCard({
               <span>profile {run.profile}</span>
               {reason ? <span>reason {reason}</span> : null}
               <span>ledger {run.ledger.entries.length}</span>
+              <span>slots {run.concurrencySlots ?? 1}</span>
+              {(run.compactionCount ?? 0) > 0 ? (
+                <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-0.5 text-vp-electric">
+                  compacted {run.compactionCount}
+                </span>
+              ) : null}
             </div>
+            {waitingUntil ? (
+              <div className="rounded-xl border border-vp-electric/30 bg-vp-electric/10 p-3 text-xs text-vp-electric">
+                Waiting {Math.ceil(waitRemainingMs / 1000)}s
+                {run.waitReason ? ` — ${run.waitReason}` : ""}
+              </div>
+            ) : null}
+            {(run.specialistCount ?? 0) > 0 ? (
+              <div className="rounded-xl border border-vp-border/70 bg-vp-void/30 p-3 text-xs text-vp-muted">
+                <div className="font-semibold text-vp-text">
+                  Specialists {run.specialistCount} · {run.concurrencySlots ?? 1} slot
+                  {(run.concurrencySlots ?? 1) === 1 ? "" : "s"}
+                </div>
+                {recentSpecialist ? (
+                  <p>
+                    {recentSpecialist.role} {recentSpecialist.status}: {recentSpecialist.summary}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <Meter label="Rounds" value={`${run.usage.roundsCompleted}/${run.budget.maxRounds}`} pct={roundsPct} />
             <Meter
               label="Active wall clock"

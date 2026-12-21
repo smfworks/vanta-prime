@@ -6,19 +6,26 @@ import { sha256Canonical as verifySha256Canonical } from "@vanta-prime/verify";
 import {
   BUDGET_PROFILES,
   PersistentRunStore,
+  SlotQueue,
   TERMINAL_STATES,
   checkBudgets,
   checkDuplicate,
+  clampWaitDuration,
+  compactHistory,
   detectStuck,
   emptyLedger,
   emptyUsage,
   fingerprintRound,
+  intersectReadOnlyTools,
   recordSideEffect,
   recordSuppression,
   remainingWallClockMs,
   resolveBudget,
+  resolveConcurrencySlots,
   sha256Canonical,
+  shouldCompactHistory,
   sideEffectKey,
+  startInterruptibleWait,
   transition,
   type PersistentRun,
 } from "../index.js";
@@ -47,6 +54,13 @@ function baseRun(overrides: Partial<PersistentRun> = {}): PersistentRun {
     gateResults: [],
     fingerprints: [],
     ledger: emptyLedger(),
+    waitingUntil: null,
+    waitReason: null,
+    concurrencySlots: 1,
+    specialistCount: 0,
+    recentSpecialists: [],
+    compactionCount: 0,
+    compactionThresholdChars: 12_000,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -345,5 +359,133 @@ describe("persistent run store", () => {
     expect(listed[0]?.state).toBe("failed");
     expect(listed[0]?.failureMessage).toMatch(/Corrupt/);
     expect(store.listNonTerminal()).toEqual([]);
+  });
+});
+
+describe("persistent wait", () => {
+  it("clamps duration to bounds and remaining wall clock", () => {
+    expect(clampWaitDuration(10, 60_000).durationMs).toBe(1_000);
+    expect(clampWaitDuration(900_000, 60_000).durationMs).toBe(60_000);
+    expect(clampWaitDuration(5_000, 2_500).durationMs).toBe(2_500);
+    expect(clampWaitDuration(5_000, 0).durationMs).toBe(0);
+  });
+
+  it("interrupts a pending wait without waiting for the timer", async () => {
+    const wait = startInterruptibleWait(5_000);
+    const started = Date.now();
+    wait.interrupt("operator_paused");
+    await expect(wait.promise).resolves.toBe("interrupted");
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it("clears wait metadata when pausing", () => {
+    const paused = transition(
+      baseRun({
+        waitingUntil: "2026-12-21T12:01:00.000Z",
+        waitReason: "backoff",
+      }),
+      {
+        type: "pause",
+        reason: "gateway_restarted",
+        at: "2026-12-21T12:00:10.000Z",
+      }
+    );
+    expect(paused.state).toBe("paused");
+    expect(paused.pauseReason).toBe("gateway_restarted");
+    expect(paused.waitingUntil).toBeNull();
+    expect(paused.waitReason).toBeNull();
+  });
+});
+
+describe("read-only specialists", () => {
+  it("intersects requested tools with the read-only allowlist", () => {
+    expect(intersectReadOnlyTools(["fs_read", "fs_write", "shell_exec", "skill_load"])).toEqual([
+      "fs_read",
+      "skill_load",
+    ]);
+    expect(intersectReadOnlyTools(undefined)).toContain("memory_search");
+    expect(intersectReadOnlyTools(["persistent_finish"])).toEqual([]);
+  });
+
+  it("defaults local to one slot and frontier up to three", () => {
+    expect(resolveConcurrencySlots("local")).toBe(1);
+    expect(resolveConcurrencySlots("frontier")).toBe(3);
+    expect(resolveConcurrencySlots("frontier", 9)).toBe(3);
+    expect(resolveConcurrencySlots("local", 2)).toBe(2);
+  });
+
+  it("runs local specialists sequentially and frontier specialists concurrently", async () => {
+    const local = new SlotQueue({ slots: resolveConcurrencySlots("local") });
+    const frontier = new SlotQueue({ slots: resolveConcurrencySlots("frontier") });
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    await Promise.all([
+      local.run(async () => {
+        await delay(40);
+        return 1;
+      }),
+      local.run(async () => {
+        await delay(40);
+        return 2;
+      }),
+    ]);
+    expect(local.maxConcurrent).toBe(1);
+
+    await Promise.all([
+      frontier.run(async () => {
+        await delay(40);
+        return 1;
+      }),
+      frontier.run(async () => {
+        await delay(40);
+        return 2;
+      }),
+      frontier.run(async () => {
+        await delay(40);
+        return 3;
+      }),
+    ]);
+    expect(frontier.maxConcurrent).toBeGreaterThan(1);
+  });
+});
+
+describe("history compaction", () => {
+  it("preserves the contract, recent turns, failing gates, and ledger", () => {
+    const turns = Array.from({ length: 12 }, (_, index) => ({
+      role: index % 2 === 0 ? "user" : "assistant",
+      content: `turn-${index}-${"x".repeat(80)}`,
+    }));
+    expect(shouldCompactHistory(turns, 200)).toBe(true);
+    const compacted = compactHistory({
+      turns,
+      contract: baseRun().contract,
+      gateResults: [
+        {
+          gateId: "lint",
+          round: 2,
+          at: "2026-12-21T12:00:00.000Z",
+          status: "failed",
+          outputExcerpt: "lint failed",
+        },
+      ],
+      ledger: recordSideEffect(emptyLedger(), {
+        key: "fs_write:abc",
+        toolName: "fs_write",
+        argsSummary: '{"path":"note.txt"}',
+        round: 1,
+        at: "2026-12-21T12:00:00.000Z",
+        status: "succeeded",
+      }),
+      recentTurns: 4,
+    });
+    expect(compacted.needed).toBe(true);
+    expect(compacted.recentTurns).toHaveLength(4);
+    expect(compacted.recentTurns[0]?.content).toContain("turn-8-");
+    expect(compacted.summary).toContain("Completion contract:");
+    expect(compacted.summary).toContain("Write a note");
+    expect(compacted.summary).toContain("lint failed");
+    expect(compacted.summary).toContain("fs_write");
+    expect(compacted.summary).toContain("PolicyEngine");
+    expect(compacted.summary).toContain("turn-0-");
   });
 });
