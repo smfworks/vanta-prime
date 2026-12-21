@@ -363,6 +363,19 @@ describe("vanta CLI", () => {
     expect(help.stdout).toContain("channels list");
     expect(help.stdout).toContain("channels send");
     expect(help.stdout).toContain("channels receipts");
+    expect(help.stdout).toContain("scheduler history");
+    expect(help.stdout).toContain("scheduler receipts");
+    expect(help.stdout).toContain("scheduler missed");
+  });
+
+  it("shows scheduler usage without importing the scheduler runtime", () => {
+    const home = makeHome();
+    const usage = runCli(["scheduler"], home);
+    expect(usage.status).not.toBe(0);
+    expect(usage.stderr + usage.stdout).toContain("vanta scheduler history");
+    const source = fs.readFileSync(path.join(repoRoot, "packages/cli/src/scheduler.ts"), "utf8");
+    expect(source.includes("@vanta-prime/scheduler")).toBe(false);
+    expect(source.includes("better-sqlite3")).toBe(false);
   });
 
   it("accepts install.sh as valid bash", () => {

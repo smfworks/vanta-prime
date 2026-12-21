@@ -19,6 +19,11 @@ export interface CliFlags {
   round?: number;
   inputs: string[];
   inputsJson?: string;
+  job?: string;
+  status?: string;
+  limit?: number;
+  reconcile: boolean;
+  receipt?: string;
 }
 
 export interface ParsedArgs {
@@ -52,6 +57,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     withHook: false,
     withUi: false,
     inputs: [],
+    reconcile: false,
   };
   const positional: string[] = [];
 
@@ -186,6 +192,46 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.inputsJson = arg.slice("--inputs-json=".length);
       continue;
     }
+    if (arg === "--job") {
+      flags.job = takeValue(argv, i, "--job");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--job=")) {
+      flags.job = arg.slice("--job=".length);
+      continue;
+    }
+    if (arg === "--status") {
+      flags.status = takeValue(argv, i, "--status");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--status=")) {
+      flags.status = arg.slice("--status=".length);
+      continue;
+    }
+    if (arg === "--limit") {
+      flags.limit = parseLimit(takeValue(argv, i, "--limit"));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--limit=")) {
+      flags.limit = parseLimit(arg.slice("--limit=".length));
+      continue;
+    }
+    if (arg === "--reconcile") {
+      flags.reconcile = true;
+      continue;
+    }
+    if (arg === "--receipt") {
+      flags.receipt = takeValue(argv, i, "--receipt");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--receipt=")) {
+      flags.receipt = arg.slice("--receipt=".length);
+      continue;
+    }
     if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -204,6 +250,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "artifacts" && positional[1]) command.push(positional[1]);
   if (positional[0] === "channels" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "scheduler" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
   if (positional[0] === "vcs" && positional[1]) command.push(positional[1]);
@@ -243,6 +290,14 @@ function parseRound(raw: string): number {
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1) {
     throw new Error(`Invalid round '${raw}'. Use an integer >= 1.`);
+  }
+  return value;
+}
+
+function parseLimit(raw: string): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 500) {
+    throw new Error(`Invalid limit '${raw}'. Use an integer between 1 and 500.`);
   }
   return value;
 }
@@ -319,6 +374,9 @@ Commands:
                        Send a policy-gated message to an allowlisted recipient
   channels receipts [channelId]
                        List tamper-evident channel delivery receipts
+  scheduler history    List durable scheduled runs (--job, --status, --limit)
+  scheduler receipts   List or show delivery receipts (--job, --receipt)
+  scheduler missed     Inspect missed slots (--job, --reconcile)
   improve lessons list
                        List suggest-only lessons
   improve lessons search <query>
