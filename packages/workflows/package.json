@@ -12,6 +12,7 @@
   "dependencies": {
     "@vanta-prime/persistent": "workspace:*",
     "@vanta-prime/policy": "workspace:*",
+    "@vanta-prime/vcs": "workspace:*",
     "@vanta-prime/verify": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "yaml": "^2.7.0",

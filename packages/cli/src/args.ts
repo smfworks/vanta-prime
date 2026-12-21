@@ -204,6 +204,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "vcs" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "vcs" && positional[1] === "worktrees" && positional[2]) {
+    command.push(positional[2]);
+  }
   if (positional[0] === "demo" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1] === "lessons" && positional[2]) {
     command.push(positional[2]);
@@ -349,6 +353,12 @@ Commands:
   workflow runs        List durable workflow runs
   workflow status <runId>
                        Show one workflow run and its receipt
+  vcs worktrees list   List isolated run worktrees
+  vcs worktrees diff <runId>
+                       Show a diff-first preview for one worktree
+  vcs worktrees remove <runId>
+                       Remove one isolated run worktree
+  vcs push <runId>     Preview and push a run branch after approval
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

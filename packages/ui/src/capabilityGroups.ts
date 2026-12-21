@@ -56,6 +56,12 @@ export const CAPABILITY_GROUPS: readonly CapabilityGroupDef[] = [
     kicker: "Delivery and automation",
     keys: ["scheduler.cronWrite", "channels.externalSend", "acp.remoteTransport"],
   },
+  {
+    id: "vcs",
+    title: "Version Control",
+    kicker: "Isolated git worktrees",
+    keys: ["vcs.local", "vcs.remotePush"],
+  },
 ];
 
 export function groupCapabilities<T extends CapabilityMetaLike>(

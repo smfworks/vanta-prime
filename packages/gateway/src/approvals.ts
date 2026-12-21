@@ -43,6 +43,13 @@ const TOOL_CAPABILITIES: Record<string, string> = {
   "cron.create": "scheduler.cronWrite",
   "cron.delete": "scheduler.cronWrite",
   "cron.setEnabled": "scheduler.cronWrite",
+  "vcs.worktree.create": "vcs.local",
+  "vcs.worktree.list": "vcs.local",
+  "vcs.worktree.diff": "vcs.local",
+  "vcs.worktree.commit": "vcs.local",
+  "vcs.worktree.remove": "vcs.local",
+  "vcs.worktree.apply": "vcs.local",
+  "vcs.remotePush": "vcs.remotePush",
   "sources.ingest": "filesystem.writeWorkspace",
   "sources.remove": "filesystem.writeWorkspace",
   backend_docker: "backends.docker",
@@ -93,6 +100,9 @@ export interface ApprovalRequestInput {
   backend?: ApprovalBackend;
   source?: string;
   capability?: string;
+  /** Optional precomputed diff-first preview for VCS and other mutating proposals. */
+  diffPreview?: string;
+  argsSha256?: string;
   /** When aborted, the pending approval is cancelled and the waiter unblocks. */
   signal?: AbortSignal;
 }
@@ -104,6 +114,7 @@ export interface ApprovalRecord
   createdAt: string;
   expiresAt: string;
   diffPreview?: string;
+  argsSha256?: string;
 }
 
 interface PendingApproval {
@@ -310,12 +321,15 @@ export class ApprovalBroker {
     const secrets = this.options.redactionSecrets?.() ?? [];
     const scrubText = (text: string) => scrubApprovalPreview(text, secrets);
     const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
-    const preview = await previewDiff(
-      this.options.workspaceRoot,
-      input,
-      blockedPatterns,
-      scrubText
-    );
+    const preview =
+      typeof input.diffPreview === "string" && input.diffPreview.length > 0
+        ? scrubText(input.diffPreview)
+        : await previewDiff(
+            this.options.workspaceRoot,
+            input,
+            blockedPatterns,
+            scrubText
+          );
     const { signal: _signal, ...persisted } = input;
     const scrubbedArgs = scrubApprovalArgs(input.args, scrubText);
     const record: ApprovalRecord = {
@@ -332,6 +346,9 @@ export class ApprovalBroker {
     };
     if (preview !== undefined) {
       record.diffPreview = preview;
+    }
+    if (typeof input.argsSha256 === "string" && input.argsSha256.length > 0) {
+      record.argsSha256 = input.argsSha256;
     }
     if (!record.capability) {
       record.capability = capabilityForApprovalTool(record.toolName);

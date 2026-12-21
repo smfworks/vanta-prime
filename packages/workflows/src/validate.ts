@@ -157,6 +157,15 @@ function validateCapabilities(workflow: WorkflowSpec): WorkflowValidationIssue[]
       );
     }
   }
+  if (workflow.worktree === true && !declared.has("vcs.local")) {
+    issues.push(
+      issue(
+        "UNDECLARED_CAPABILITY",
+        "Workflows with worktree: true must declare capability 'vcs.local'.",
+        "capabilities"
+      )
+    );
+  }
   for (const step of workflow.steps) {
     const required = new Set<CapabilityKey>([
       ...KIND_CAPABILITIES[step.kind],

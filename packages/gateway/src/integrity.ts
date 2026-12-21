@@ -156,6 +156,8 @@ export const FORENSIC_RPC_METHODS = new Set([
   "workflows.validate",
   "workflows.status",
   "workflows.listRuns",
+  "vcs.worktree.list",
+  "vcs.worktree.diff",
 ]);
 
 export function isForensicOrRecoveryRpc(method: string): boolean {

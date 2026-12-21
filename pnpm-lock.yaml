@@ -135,6 +135,9 @@ importers:
       '@vanta-prime/sources':
         specifier: workspace:*
         version: link:../sources
+      '@vanta-prime/vcs':
+        specifier: workspace:*
+        version: link:../vcs
       '@vanta-prime/verify':
         specifier: workspace:*
         version: link:../verify
@@ -360,6 +363,19 @@ importers:
         specifier: ^6.2.0
         version: 6.4.6(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1)
 
+  packages/vcs:
+    dependencies:
+      '@vanta-prime/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@vanta-prime/verify':
+        specifier: workspace:*
+        version: link:../verify
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
   packages/verify:
     dependencies:
       '@vanta-prime/policy':
@@ -384,6 +400,9 @@ importers:
       '@vanta-prime/policy':
         specifier: workspace:*
         version: link:../policy
+      '@vanta-prime/vcs':
+        specifier: workspace:*
+        version: link:../vcs
       '@vanta-prime/verify':
         specifier: workspace:*
         version: link:../verify

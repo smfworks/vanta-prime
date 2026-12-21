@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   applySettingsPatch,
   loadDefaultSettings,
 } from "@vanta-prime/policy";
+import { VcsService } from "@vanta-prime/vcs";
 import { Verifier } from "@vanta-prime/verify";
 import {
   WorkflowRunner,
@@ -339,5 +341,75 @@ outputs:
     expect(run.outputs).toEqual({ content: "from-disk" });
     allowed.runner.close();
     allowed.audit.close();
+  });
+
+  it("runs worktree:true workflows inside an isolated git worktree", async () => {
+    const workspace = makeWorkspace();
+    execFileSync("git", ["-C", workspace, "init", "-b", "main"], { encoding: "utf8" });
+    execFileSync("git", ["-C", workspace, "config", "user.email", "vcs@example.test"]);
+    execFileSync("git", ["-C", workspace, "config", "user.name", "Vanta Test"]);
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "primary");
+    execFileSync("git", ["-C", workspace, "add", "notes.txt"]);
+    execFileSync("git", ["-C", workspace, "commit", "-m", "init"]);
+
+    const worktreeWorkflow = `apiVersion: vanta.workflows/v1
+name: worktree-write
+version: "1.0.0"
+inputs: {}
+capabilities:
+  - filesystem.writeWorkspace
+  - vcs.local
+budget:
+  profile: local
+worktree: true
+steps:
+  - id: write
+    name: Write isolated file
+    kind: fs.write
+    inputs:
+      path: isolated.txt
+      content: from-worktree
+outputs:
+  values:
+    path: "{{ steps.write.outputs.path }}"
+`;
+    writeWorkflow(workspace, worktreeWorkflow, "worktree.vanta.yaml");
+
+    let settings = loadDefaultSettings(workspace);
+    settings = applySettingsPatch(
+      settings,
+      {
+        capabilities: {
+          "filesystem.writeWorkspace": { enabled: true, approval: "allow" },
+          "vcs.local": { enabled: true, approval: "allow" },
+        },
+      },
+      workspace
+    );
+    const audit = new AuditLog(path.join(workspace, "audit.sqlite"));
+    const policy = new PolicyEngine(settings, { audit });
+    const verifier = new Verifier({ policy, workspaceRoot: workspace });
+    const vcs = new VcsService({
+      workspaceRoot: workspace,
+      policy,
+      audit,
+      requestApproval: async () => true,
+    });
+    const runner = new WorkflowRunner({
+      workspaceRoot: workspace,
+      policy,
+      audit,
+      verifier,
+      vcs,
+    });
+    const run = await runner.run({ path: "worktree.vanta.yaml" });
+    expect(run.state).toBe("completed");
+    expect(fs.existsSync(path.join(workspace, "isolated.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, "notes.txt"), "utf8")).toBe("primary");
+    expect(vcs.list()).toHaveLength(0);
+    expect(audit.verifyChain().ok).toBe(true);
+    runner.close();
+    audit.close();
+    policy.close();
   });
 });

@@ -111,6 +111,7 @@ import {
   type TightenVerifyCheckProposal,
 } from "@vanta-prime/improve";
 import { WorkflowError, WorkflowRunner } from "@vanta-prime/workflows";
+import { VcsError, VcsService } from "@vanta-prime/vcs";
 import { buildCandidateView, buildPromotionView } from "./improveViews.js";
 import {
   ApprovalBroker,
@@ -402,6 +403,7 @@ export async function createGateway(
   let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
   let persistentDriver: PersistentDriver | undefined;
   let workflowRunner: WorkflowRunner | undefined;
+  let vcsService: VcsService | undefined;
   let generalSubagents: GeneralSubagentManager | undefined;
   let probeRunner: ProbeRunner | undefined;
   let promotionManager: PromotionManager | undefined;
@@ -1324,12 +1326,34 @@ export async function createGateway(
       policy,
       workspaceRoot,
     });
+  vcsService = new VcsService({
+    workspaceRoot,
+    policy,
+    audit,
+    snapshots,
+    isLockdownActive: () => lockdown.active,
+    requestApproval: (request) =>
+      approvals.request({
+        toolName: request.toolName,
+        args: request.args,
+        summary: request.summary,
+        riskLevel: request.riskLevel,
+        agentId: "operator",
+        sessionId: "gateway",
+        backend: "local",
+        source: "vcs",
+        capability: request.capability,
+        diffPreview: request.diffPreview,
+        argsSha256: request.argsSha256,
+      }),
+  });
   workflowRunner = new WorkflowRunner({
     workspaceRoot,
     policy,
     audit,
     verifier: workflowVerifier,
     snapshots,
+    vcs: vcsService,
     isLockdownActive: () => lockdown.active,
     requestApproval: (request) =>
       approvals.request({
@@ -1785,6 +1809,21 @@ export async function createGateway(
     return input;
   }
 
+  function sendVcsError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown,
+    fallback: string
+  ): void {
+    const message = err instanceof Error ? err.message : fallback;
+    const code =
+      (err instanceof VcsError && err.code === "INTEGRITY_LOCKDOWN") ||
+      message.includes("INTEGRITY_LOCKDOWN")
+        ? -32001
+        : -32602;
+    sendError(ws, id, code, message);
+  }
+
   function sendLessonError(
     ws: WebSocket,
     id: string | number | null | undefined,
@@ -2151,6 +2190,15 @@ export async function createGateway(
       if (params.approval !== undefined) {
         if (!isApprovalMode(params.approval)) {
           sendError(ws, id, -32602, "approval must be 'ask' or 'allow'.");
+          return;
+        }
+        if (key === "vcs.remotePush" && params.approval === "allow") {
+          sendError(
+            ws,
+            id,
+            -32602,
+            "vcs.remotePush always requires explicit human approval."
+          );
           return;
         }
         patch.approval = params.approval;
@@ -3420,6 +3468,130 @@ export async function createGateway(
       }
     },
 
+    async "vcs.worktree.create"(ws, id, params) {
+      try {
+        const runId = typeof params.runId === "string" ? params.runId : undefined;
+        sendResult(
+          ws,
+          id,
+          await vcsService!.create({
+            runId,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          })
+        );
+      } catch (err: unknown) {
+        sendVcsError(ws, id, err, "vcs.worktree.create failed");
+      }
+    },
+
+    "vcs.worktree.list"(ws, id) {
+      try {
+        sendResult(ws, id, {
+          worktrees: vcsService!.list({
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          }),
+        });
+      } catch (err: unknown) {
+        sendVcsError(ws, id, err, "vcs.worktree.list failed");
+      }
+    },
+
+    async "vcs.worktree.diff"(ws, id, params) {
+      const runId = typeof params.runId === "string" ? params.runId : "";
+      if (!runId) {
+        sendError(ws, id, -32602, "runId is required.");
+        return;
+      }
+      try {
+        sendResult(
+          ws,
+          id,
+          await vcsService!.diff({
+            runId,
+            remote: typeof params.remote === "string" ? params.remote : undefined,
+            ref: typeof params.ref === "string" ? params.ref : undefined,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          })
+        );
+      } catch (err: unknown) {
+        sendVcsError(ws, id, err, "vcs.worktree.diff failed");
+      }
+    },
+
+    async "vcs.worktree.commit"(ws, id, params) {
+      const runId = typeof params.runId === "string" ? params.runId : "";
+      const message = typeof params.message === "string" ? params.message : "";
+      if (!runId || !message) {
+        sendError(ws, id, -32602, "runId and message are required.");
+        return;
+      }
+      const paths = Array.isArray(params.paths)
+        ? params.paths.filter((item): item is string => typeof item === "string")
+        : undefined;
+      try {
+        sendResult(
+          ws,
+          id,
+          await vcsService!.commit({
+            runId,
+            message,
+            paths,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          })
+        );
+      } catch (err: unknown) {
+        sendVcsError(ws, id, err, "vcs.worktree.commit failed");
+      }
+    },
+
+    async "vcs.worktree.remove"(ws, id, params) {
+      const runId = typeof params.runId === "string" ? params.runId : "";
+      if (!runId) {
+        sendError(ws, id, -32602, "runId is required.");
+        return;
+      }
+      try {
+        sendResult(
+          ws,
+          id,
+          await vcsService!.remove({
+            runId,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          })
+        );
+      } catch (err: unknown) {
+        sendVcsError(ws, id, err, "vcs.worktree.remove failed");
+      }
+    },
+
+    async "vcs.remotePush"(ws, id, params) {
+      const runId = typeof params.runId === "string" ? params.runId : "";
+      if (!runId) {
+        sendError(ws, id, -32602, "runId is required.");
+        return;
+      }
+      try {
+        sendResult(
+          ws,
+          id,
+          await vcsService!.remotePush({
+            runId,
+            remote: typeof params.remote === "string" ? params.remote : undefined,
+            ref: typeof params.ref === "string" ? params.ref : undefined,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          })
+        );
+      } catch (err: unknown) {
+        sendVcsError(ws, id, err, "vcs.remotePush failed");
+      }
+    },
+
     async "chat.send"(ws, id, params) {
       await handlers["agent.prompt"](ws, id, params);
     },
@@ -4181,6 +4353,7 @@ export async function createGateway(
     activeTurns.clear();
     await persistentDriver?.close();
     workflowRunner?.close();
+    await vcsService?.teardownAll();
     await generalSubagents?.close();
     await probeRunner?.close();
     approvals.close();

@@ -101,6 +101,23 @@ describe("capability gate", () => {
     );
     expect(verdict.action).toBe("allow");
   });
+
+  it("requires approval for remote push even when the selector is enabled", async () => {
+    const { policy } = makeEngine({
+      capabilities: {
+        "vcs.remotePush": { enabled: true, approval: "allow" },
+      },
+    });
+    const verdict = await policy.evaluate(
+      ctx({
+        toolName: "vcs.remotePush",
+        requiredCapability: "vcs.remotePush",
+        args: { runId: "run_demo" },
+      })
+    );
+    expect(verdict.action).toBe("require_approval");
+    expect(verdict.approval?.riskLevel).toBe("high");
+  });
 });
 
 describe("workspace confinement", () => {
