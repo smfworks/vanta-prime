@@ -593,12 +593,17 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       "Capabilities",
       "Sources",
       "Skills",
+      "Plugins",
       "Snapshots",
       "Schedules",
       "Audit",
     ]) {
       await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
     }
+
+    await rail.getByRole("link", { name: "Plugins" }).click();
+    await page.locator("#plugins").waitFor({ state: "visible", timeout: 5000 });
+    expect(await page.locator("#plugins iframe").count()).toBe(0);
 
     await rail.getByRole("link", { name: "Audit" }).click();
     await page.locator("#audit").waitFor({ state: "visible", timeout: 5000 });

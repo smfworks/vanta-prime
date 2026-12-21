@@ -3,12 +3,14 @@ export type CallerOrigin =
   | "acp"
   | "cron"
   | "verifier"
-  | `defender:${string}`;
+  | `defender:${string}`
+  | `channel:${string}`;
 
 export const ACP_WS_PROTOCOL = "vanta.acp";
 export const ACP_CALLER_HEADER = "x-vanta-caller";
 
 const DEFENDER_ORIGIN = /^defender:[A-Za-z0-9._-]+$/;
+const CHANNEL_ORIGIN = /^channel:[a-z0-9][a-z0-9._-]{0,127}$/;
 
 export function isCallerOrigin(value: unknown): value is CallerOrigin {
   if (typeof value !== "string" || value.length === 0) return false;
@@ -19,7 +21,7 @@ export function isCallerOrigin(value: unknown): value is CallerOrigin {
     case "verifier":
       return true;
     default:
-      return DEFENDER_ORIGIN.test(value);
+      return DEFENDER_ORIGIN.test(value) || CHANNEL_ORIGIN.test(value);
   }
 }
 

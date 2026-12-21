@@ -7,6 +7,7 @@ import {
   IconFolder,
   IconLock,
   IconNodes,
+  IconPlug,
   IconShield,
   IconSparkles,
   IconTerminal,
@@ -25,6 +26,8 @@ function sectionIcon(id: ConsoleSectionId): ReactNode {
       return <IconDatabase />;
     case "skills":
       return <IconSparkles />;
+    case "plugins":
+      return <IconPlug />;
     case "snapshots":
       return <IconFolder />;
     case "scheduler":

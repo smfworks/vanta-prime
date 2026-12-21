@@ -288,6 +288,14 @@ export class AgentRuntime {
     this.tools.set(tool.name, tool);
   }
 
+  unregisterTool(name: string): void {
+    this.tools.delete(name);
+  }
+
+  listRegisteredTools(): RegisteredTool[] {
+    return [...this.tools.values()];
+  }
+
   getRegisteredTool(name: string): RegisteredTool | undefined {
     return this.tools.get(name);
   }
@@ -759,10 +767,23 @@ export class AgentRuntime {
     };
 
     const verdict = await this.cfg.policy.evaluate(ctx);
+    const effectiveVerdict =
+      tool.askOnly && verdict.action === "allow"
+        ? {
+            ...verdict,
+            action: "require_approval" as const,
+            approval: {
+              hookId: "plugin.ask-only",
+              capability: tool.requiredCapability ?? tool.requiredCapabilities?.[0],
+              summary: `Approve plugin tool '${tool.name}' (tools without verify checks are ask-only)`,
+              riskLevel: "high" as const,
+            },
+          }
+        : verdict;
 
-    if (verdict.action === "block") {
-      const code = verdict.blockedBy?.code ?? "POLICY_BLOCKED";
-      const reason = verdict.blockedBy?.reason ?? "Blocked by policy";
+    if (effectiveVerdict.action === "block") {
+      const code = effectiveVerdict.blockedBy?.code ?? "POLICY_BLOCKED";
+      const reason = effectiveVerdict.blockedBy?.reason ?? "Blocked by policy";
       blockedTools.push({ toolName: tool.name, code, reason });
       messages.push({
         role: "tool",
@@ -807,13 +828,13 @@ export class AgentRuntime {
       return;
     }
 
-    if (verdict.action === "require_approval") {
-      const approval = verdict.approval;
+    if (effectiveVerdict.action === "require_approval") {
+      const approval = effectiveVerdict.approval;
       let approved = false;
       if (params.requestApproval && approval) {
         approved = await params.requestApproval({
           toolName: tool.name,
-          args: verdict.args,
+          args: effectiveVerdict.args,
           summary: approval.summary,
           riskLevel: approval.riskLevel,
           signal: params.signal,
@@ -848,7 +869,7 @@ export class AgentRuntime {
       tool,
       params,
       agentId,
-      initialArgs: verdict.args,
+      initialArgs: effectiveVerdict.args,
       policyCtx: ctx,
       messages,
       blockedTools,

@@ -57,6 +57,7 @@ import { CronPanel } from "./components/CronPanel.js";
 import { IntegrityBanner } from "./components/IntegrityBanner.js";
 import { LeftRail } from "./components/LeftRail.js";
 import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
+import { PluginPanels } from "./components/PluginPanels.js";
 import { SkillsPanel } from "./components/SkillsPanel.js";
 import { SnapshotsPanel } from "./components/SnapshotsPanel.js";
 import { SourcesPanel } from "./components/SourcesPanel.js";
@@ -69,6 +70,7 @@ import {
   type SkillValidateShape,
   type SkillViewShape,
 } from "./skillsUi.js";
+import type { PluginUiPanelContentShape, PluginUiPanelShape } from "./pluginUi.js";
 import { StreamPanel } from "./components/StreamPanel.js";
 import { SubagentsPanel } from "./components/SubagentsPanel.js";
 
@@ -130,6 +132,7 @@ export function App() {
   const [skillSaving, setSkillSaving] = useState(false);
   const [skillSaveResult, setSkillSaveResult] = useState<SkillSaveShape | null>(null);
   const skillValidateTimer = useRef<number | null>(null);
+  const [pluginPanels, setPluginPanels] = useState<PluginUiPanelContentShape[]>([]);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -354,7 +357,7 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions, listedSkills] =
+        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions, listedSkills, listedPluginUi] =
           await Promise.all([
             client.request<CapMeta[]>("policy.capabilities"),
             client.request<SettingsShape>("settings.get"),
@@ -371,6 +374,7 @@ export function App() {
             client.request<{ presets: WizardPreset[] }>("policy.posturePresets"),
             client.request<{ sessions: SessionSummary[] }>("sessions.list"),
             client.request<SkillDiscoveryShape>("skills.list"),
+            client.request<{ panels: PluginUiPanelShape[] }>("plugins.ui.list"),
           ]);
         setMeta(caps);
         setSettings(st);
@@ -385,6 +389,7 @@ export function App() {
         setSessions(listedSessions.sessions);
         setSkills(listedSkills.skills ?? []);
         setInvalidSkills(listedSkills.invalidSkills ?? []);
+        await loadPluginPanels(client, listedPluginUi.panels ?? []);
         persistSessionId(sessionIdRef.current);
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
@@ -470,6 +475,38 @@ export function App() {
       await refreshAudit();
     } catch (err: unknown) {
       pushStream("error", err instanceof Error ? err.message : "Subagent kill failed");
+    }
+  }
+
+  async function loadPluginPanels(
+    client: GatewayClient,
+    listed: PluginUiPanelShape[]
+  ): Promise<void> {
+    const contents: PluginUiPanelContentShape[] = [];
+    for (const panel of listed) {
+      try {
+        const fetched = await client.request<{ panel: PluginUiPanelContentShape }>(
+          "plugins.ui.get",
+          { pluginId: panel.pluginId, panelId: panel.id }
+        );
+        if (fetched?.panel) contents.push(fetched.panel);
+      } catch {
+        // Skip panels that fail confinement checks.
+      }
+    }
+    setPluginPanels(contents);
+  }
+
+  async function refreshPluginPanels(): Promise<void> {
+    try {
+      const listed = await clientRef.current?.request<{ panels: PluginUiPanelShape[] }>(
+        "plugins.ui.list"
+      );
+      if (listed && clientRef.current) {
+        await loadPluginPanels(clientRef.current, listed.panels ?? []);
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -1051,6 +1088,14 @@ export function App() {
                   onPrompt={setPrompt}
                   onSubmit={(event) => void sendPrompt(event)}
                   onStop={() => void stopTurn()}
+                />
+              </div>
+
+              <div className="xl:col-span-12">
+                <PluginPanels
+                  panels={pluginPanels}
+                  client={clientRef.current}
+                  onRefresh={() => void refreshPluginPanels()}
                 />
               </div>
 
