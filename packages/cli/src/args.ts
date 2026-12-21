@@ -10,6 +10,7 @@ export interface CliFlags {
   restart: boolean;
   list: boolean;
   db?: string;
+  offline: boolean;
 }
 
 export interface ParsedArgs {
@@ -38,6 +39,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     foreground: false,
     restart: false,
     list: false,
+    offline: false,
   };
   const positional: string[] = [];
 
@@ -73,6 +75,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--list") {
       flags.list = true;
+      continue;
+    }
+    if (arg === "--offline" || arg === "--skip-network") {
+      flags.offline = true;
       continue;
     }
     if (arg === "--home") {
@@ -149,7 +155,7 @@ Commands:
   start                Start the loopback gateway
   stop                 Stop the gateway
   status               Show gateway process and health status
-  doctor               Run baseline environment and installation checks
+  doctor               Run environment, permission, provider, Docker, SQLite, and audit checks
   token rotate         Rotate the gateway token
   acp                  Launch the stdio ACP server against this home
   audit verify         Verify the audit hash chain (and sources if present)
@@ -173,4 +179,5 @@ Command options:
   token rotate --show-token
   token rotate --restart
   audit verify --db <path>
+  doctor --offline     Skip live provider reachability (alias: --skip-network)
 `;

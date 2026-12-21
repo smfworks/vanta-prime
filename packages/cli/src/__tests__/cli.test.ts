@@ -255,6 +255,21 @@ describe("vanta CLI", () => {
   it("passes doctor on an initialized home and flags world-readable token permissions", () => {
     const home = makeHome();
     expect(runCli(["init"], home).status).toBe(0);
+    const settingsPath = path.join(home, "settings.json");
+    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    settings.providers = {
+      activeId: "mock-local",
+      entries: [
+        {
+          id: "mock-local",
+          label: "Mock local",
+          kind: "mock",
+          baseUrl: "",
+          model: "mock-model",
+        },
+      ],
+    };
+    fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 
     const healthy = runCli(["doctor"], home);
     expect(healthy.status, healthy.stderr + healthy.stdout).toBe(0);
