@@ -148,6 +148,33 @@ describe("vanta plugins", () => {
     expect(JSON.parse(empty.stdout).plugins).toEqual([]);
   }, 20_000);
 
+  it("scaffolds a plugin with plugins init and validates it immediately", () => {
+    const home = makeHome();
+    const pluginDir = path.join(home, "scaffolded");
+    const created = runCli(
+      [
+        "plugins",
+        "init",
+        pluginDir,
+        "--id",
+        "example.cli-init",
+        "--name",
+        "CLI Init",
+        "--with-hook",
+        "--json",
+      ],
+      home
+    );
+    expect(created.status, created.stderr + created.stdout).toBe(0);
+    expect(JSON.parse(created.stdout)).toMatchObject({
+      ok: true,
+      id: "example.cli-init",
+    });
+    const validated = runCli(["plugins", "validate", pluginDir, "--json"], home);
+    expect(validated.status, validated.stderr + validated.stdout).toBe(0);
+    expect(JSON.parse(validated.stdout)).toMatchObject({ ok: true });
+  });
+
   it("fails validation for a tampered entry", () => {
     const home = makeHome();
     const pluginDir = writePlugin(path.join(home, "src"));

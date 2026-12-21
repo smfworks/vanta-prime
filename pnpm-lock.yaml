@@ -61,6 +61,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@vanta-prime/create-vanta-plugin':
+        specifier: workspace:*
+        version: link:../create-vanta-plugin
       '@vanta-prime/plugins':
         specifier: workspace:*
         version: link:../plugins
@@ -83,6 +86,19 @@ importers:
       '@types/better-sqlite3':
         specifier: ^7.6.12
         version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
+  packages/create-vanta-plugin:
+    dependencies:
+      '@vanta-prime/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@vanta-prime/plugins':
+        specifier: workspace:*
+        version: link:../plugins
+    devDependencies:
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.8
@@ -148,6 +164,22 @@ importers:
       '@types/better-sqlite3':
         specifier: ^7.6.12
         version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
+  packages/plugin-sdk:
+    dependencies:
+      '@vanta-prime/plugins':
+        specifier: workspace:*
+        version: link:../plugins
+      '@vanta-prime/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@vanta-prime/verify':
+        specifier: workspace:*
+        version: link:../verify
+    devDependencies:
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.8

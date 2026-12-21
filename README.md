@@ -64,6 +64,8 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
 - `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update` chunks), forwarding prompts to the gateway's `agent.prompt` RPC. stdout carries protocol messages only; diagnostics go to stderr.
 - `@vanta-prime/plugins` — plugin manifest (`vanta-plugin.json`) validation, SHA-256 integrity checks, permission request/grant intersection, and a durable install → disabled → enable → disable → remove lifecycle. Plugins never auto-activate on install; `in-process` runtime is limited to bundled first-party plugins. Non-bundled plugins run in an isolated Node child process over newline-delimited JSON-RPC 2.0 with a stripped environment, granted-secret injection, heap limits, timeouts, and fail-closed auto-disable. Active plugins can contribute tools, tighten-only policy hooks, providers, channel contracts, scheduler triggers, and sandboxed UI panels. Plugin tools without `verify` declarations are ask-only. Gateway RPCs `plugins.*` and `vanta plugins` expose list, inspect, validate, install, enable, disable, remove, health, extensions, providers, and UI panels.
+- `@vanta-prime/plugin-sdk` — author-facing TypeScript SDK: `definePlugin`, typed contribution builders, `createPluginManifest` with a deterministic `integrity.sha256` helper, and `@vanta-prime/plugin-sdk/testing` with a real PolicyEngine / Verifier / AuditLog harness plus verifier fixtures.
+- `create-vanta-plugin` — scaffolds a self-contained plugin (`vanta plugins init <dir>`) with a valid manifest, ready-to-run `dist/main.js`, sample verified tool, optional tighten-only hook and sandboxed UI panel, and a harness-based test file.
 - `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, cron job manager, and the policy audit trail with chain verification.
 
 ## Quickstart
@@ -94,8 +96,12 @@ vanta providers list
 vanta providers test
 vanta rollback --list
 vanta skills validate
+vanta plugins init ./my-plugin --id example.my-plugin
+vanta plugins validate ./my-plugin
 vanta plugins list
 ```
+
+Skills and plugins follow the same local authoring loop: `vanta skills validate` checks disk skills, and `vanta plugins init|validate|install|enable|health` scaffolds and runs a plugin through the isolated host.
 
 `vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. Pass `--show-token` only when you need the raw token on stdout.
 
@@ -170,6 +176,8 @@ packages/
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
   verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots
   plugins/   @vanta-prime/plugins   plugin manifest, host isolation, and extension points
+  plugin-sdk/@vanta-prime/plugin-sdk author-facing plugin SDK and test harness
+  create-vanta-plugin  create-vanta-plugin  plugin scaffold (`vanta plugins init`)
   cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```

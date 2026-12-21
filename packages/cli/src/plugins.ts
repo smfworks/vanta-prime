@@ -1,4 +1,5 @@
 import path from "node:path";
+import { scaffoldPlugin } from "@vanta-prime/create-vanta-plugin";
 import { AuditLog, SettingsStore } from "@vanta-prime/policy";
 import {
   PluginManager,
@@ -198,6 +199,37 @@ export async function cmdPluginsInspect(
     return 0;
   } catch (err: unknown) {
     return handlePluginFailure(err, flags.json);
+  }
+}
+
+export async function cmdPluginsInit(
+  flags: CliFlags,
+  rest: string[]
+): Promise<number> {
+  const dir = rest[0]?.trim();
+  if (!dir) {
+    return fail(
+      "Usage: vanta plugins init <dir> [--id <id>] [--name <name>] [--with-hook] [--with-ui]",
+      flags.json
+    );
+  }
+  try {
+    const result = scaffoldPlugin({
+      dir,
+      id: flags.id,
+      name: flags.name,
+      withHook: flags.withHook,
+      withUi: flags.withUi,
+    });
+    if (flags.json) {
+      printJson({ ok: true, ...result });
+      return 0;
+    }
+    printLine(`Created plugin ${result.id} in ${result.pluginDir}`);
+    printLine("Next: vanta plugins validate " + result.pluginDir);
+    return 0;
+  } catch (err: unknown) {
+    return fail(err instanceof Error ? err.message : String(err), flags.json);
   }
 }
 
