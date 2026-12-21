@@ -16,6 +16,7 @@ export interface CliFlags {
   name?: string;
   withHook: boolean;
   withUi: boolean;
+  round?: number;
 }
 
 export interface ParsedArgs {
@@ -155,6 +156,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.db = arg.slice("--db=".length);
       continue;
     }
+    if (arg === "--round") {
+      flags.round = parseRound(takeValue(argv, i, "--round"));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--round=")) {
+      flags.round = parseRound(arg.slice("--round=".length));
+      continue;
+    }
     if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -177,6 +187,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
     flags,
     rest: positional.slice(consumed),
   };
+}
+
+function parseRound(raw: string): number {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`Invalid round '${raw}'. Use an integer >= 1.`);
+  }
+  return value;
 }
 
 function parsePort(raw: string): number {
@@ -227,6 +245,12 @@ Commands:
                        Resume a paused or blocked persistent run
   persistent stop <sessionId>
                        Stop a persistent run
+  persistent plan <sessionId>
+                       Show the durable task ledger for a persistent run
+  persistent checkpoints <sessionId>
+                       List per-round workspace checkpoints
+  persistent rollback <sessionId> --round <n>
+                       Restore the workspace to the checkpoint before round n
   subagents list       List subagent runs
   subagents status <id>
                        Show one subagent run

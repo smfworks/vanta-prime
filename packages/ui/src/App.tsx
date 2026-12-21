@@ -855,6 +855,18 @@ export function App() {
     }
   }
 
+  async function rollbackPersistentRun(round: number): Promise<void> {
+    try {
+      const run = await clientRef.current?.request<PersistentRunShape>("persistent.rollback", {
+        sessionId,
+        round,
+      });
+      if (run) setPersistentRun(run);
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Persistent rollback failed");
+    }
+  }
+
   async function stopTurn(): Promise<void> {
     try {
       const res = await clientRef.current?.request<{
@@ -1280,6 +1292,7 @@ export function App() {
                   onPause={() => void pausePersistentRun()}
                   onResume={() => void resumePersistentRun()}
                   onStop={() => void stopPersistentRun()}
+                  onRollback={(round) => void rollbackPersistentRun(round)}
                 />
               </div>
 

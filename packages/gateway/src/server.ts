@@ -1139,6 +1139,7 @@ export async function createGateway(
         reason === "gateway_restarted" ? "SUBAGENT_KILLED_RESTART" : "SUBAGENT_KILLED"
       );
     },
+    snapshots,
   });
   persistentDriver.recoverOnBoot();
 
@@ -1929,6 +1930,46 @@ export async function createGateway(
           id,
           -32602,
           err instanceof Error ? err.message : "persistent.stop failed"
+        );
+      }
+    },
+
+    "persistent.checkpoints"(ws, id, params) {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+      if (!sessionId) {
+        sendError(ws, id, -32602, "sessionId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, persistentDriver!.checkpoints(sessionId));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.checkpoints failed"
+        );
+      }
+    },
+
+    async "persistent.rollback"(ws, id, params) {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+      if (!sessionId) {
+        sendError(ws, id, -32602, "sessionId is required.");
+        return;
+      }
+      try {
+        sendResult(
+          ws,
+          id,
+          await persistentDriver!.rollback(sessionId, params, originFor(ws))
+        );
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.rollback failed"
         );
       }
     },

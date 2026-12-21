@@ -27,7 +27,10 @@ import {
   sideEffectKey,
   startInterruptibleWait,
   transition,
+  applyTaskLedgerUpdate,
+  emptyTaskLedger,
   type PersistentRun,
+  type TaskLedger,
 } from "../index.js";
 
 function baseRun(overrides: Partial<PersistentRun> = {}): PersistentRun {
@@ -487,5 +490,149 @@ describe("history compaction", () => {
     expect(compacted.summary).toContain("fs_write");
     expect(compacted.summary).toContain("PolicyEngine");
     expect(compacted.summary).toContain("turn-0-");
+  });
+
+  it("keeps the task ledger and checkpoints in the compaction summary", () => {
+    const ledger: TaskLedger = {
+      planSummary: "Write the note, then verify it",
+      steps: [
+        {
+          id: "write",
+          title: "Write note",
+          status: "in_progress",
+          evidence: [
+            {
+              kind: "file",
+              ref: "note.txt",
+              sha256: "abc",
+              note: "pre-write hash",
+              at: "2026-12-21T12:00:00.000Z",
+            },
+          ],
+          updatedAt: "2026-12-21T12:00:00.000Z",
+        },
+      ],
+      updatedAt: "2026-12-21T12:00:00.000Z",
+    };
+    const compacted = compactHistory({
+      turns: Array.from({ length: 10 }, (_, index) => ({
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: `turn-${index}-${"y".repeat(40)}`,
+      })),
+      contract: baseRun().contract,
+      gateResults: [],
+      ledger: emptyLedger(),
+      taskLedger: ledger,
+      checkpoints: [
+        {
+          round: 1,
+          snapshotId: "cp_round1",
+          createdAt: "2026-12-21T12:00:00.000Z",
+          filesCaptured: 2,
+          label: "pre-round-1",
+          gatePassCount: 0,
+        },
+      ],
+      recentTurns: 3,
+    });
+    expect(compacted.summary).toContain("Write the note, then verify it");
+    expect(compacted.summary).toContain("Write note");
+    expect(compacted.summary).toContain("cp_round1");
+  });
+});
+
+describe("task ledger", () => {
+  it("creates, updates steps, and clips evidence notes", () => {
+    const created = applyTaskLedgerUpdate(emptyTaskLedger("2026-12-21T12:00:00.000Z"), {
+      planSummary: "Ship the note",
+      steps: [
+        {
+          id: "draft",
+          title: "Draft the note",
+          status: "pending",
+        },
+      ],
+      at: "2026-12-21T12:00:01.000Z",
+    });
+    expect(created.planSummary).toBe("Ship the note");
+    expect(created.steps).toHaveLength(1);
+    expect(created.steps[0]?.status).toBe("pending");
+
+    const updated = applyTaskLedgerUpdate(created, {
+      steps: [
+        {
+          id: "draft",
+          status: "completed",
+          evidence: [
+            {
+              kind: "file",
+              ref: "note.txt",
+              note: `${"n".repeat(400)}`,
+              at: "2026-12-21T12:00:02.000Z",
+            },
+          ],
+        },
+      ],
+      at: "2026-12-21T12:00:02.000Z",
+    });
+    expect(updated.steps[0]?.status).toBe("completed");
+    expect(updated.steps[0]?.evidence[0]?.note?.length).toBeLessThanOrEqual(300);
+    expect(updated.planSummary).toBe("Ship the note");
+  });
+
+  it("rejects unknown step statuses and evidence kinds", () => {
+    expect(() =>
+      applyTaskLedgerUpdate(emptyTaskLedger("2026-12-21T12:00:00.000Z"), {
+        steps: [{ id: "x", title: "X", status: "done" as never }],
+        at: "2026-12-21T12:00:01.000Z",
+      })
+    ).toThrow(/status/i);
+    expect(() =>
+      applyTaskLedgerUpdate(emptyTaskLedger("2026-12-21T12:00:00.000Z"), {
+        steps: [
+          {
+            id: "x",
+            title: "X",
+            evidence: [{ kind: "secret" as never, ref: "nope", at: "2026-12-21T12:00:01.000Z" }],
+          },
+        ],
+        at: "2026-12-21T12:00:01.000Z",
+      })
+    ).toThrow(/kind/i);
+  });
+
+  it("preserves taskLedger and checkpoints on the run store", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-task-ledger-"));
+    const store = new PersistentRunStore(dir);
+    const run = baseRun({
+      taskLedger: {
+        planSummary: "Keep the plan",
+        steps: [
+          {
+            id: "s1",
+            title: "Step one",
+            status: "blocked",
+            evidence: [],
+            updatedAt: "2026-12-21T12:00:00.000Z",
+          },
+        ],
+        updatedAt: "2026-12-21T12:00:00.000Z",
+      },
+      checkpoints: [
+        {
+          round: 1,
+          snapshotId: "cp_keep",
+          createdAt: "2026-12-21T12:00:00.000Z",
+          filesCaptured: 1,
+          label: "pre-round-1",
+          gatePassCount: 0,
+        },
+      ],
+    });
+    store.save(run);
+    const loaded = store.load("sess-1");
+    expect(loaded?.taskLedger?.planSummary).toBe("Keep the plan");
+    expect(loaded?.checkpoints?.[0]?.snapshotId).toBe("cp_keep");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -134,6 +134,8 @@ export const FORENSIC_RPC_METHODS = new Set([
   "subagent.kill",
   "subagent.killAll",
   "snapshot.restore",
+  "persistent.checkpoints",
+  "persistent.rollback",
 ]);
 
 export function isForensicOrRecoveryRpc(method: string): boolean {

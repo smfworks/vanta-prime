@@ -89,9 +89,36 @@ export async function cmdPersistent(
         if (!sessionId) return fail("Usage: vanta persistent stop <sessionId>", flags.json);
         result = await gatewayRpc(layout, flags, "persistent.stop", { sessionId });
         break;
+      case "plan": {
+        if (!sessionId) return fail("Usage: vanta persistent plan <sessionId>", flags.json);
+        const run = (await gatewayRpc(layout, flags, "persistent.status", {
+          sessionId,
+        })) as { taskLedger?: unknown };
+        result = run.taskLedger ?? { planSummary: "", steps: [] };
+        break;
+      }
+      case "checkpoints":
+        if (!sessionId) {
+          return fail("Usage: vanta persistent checkpoints <sessionId>", flags.json);
+        }
+        result = await gatewayRpc(layout, flags, "persistent.checkpoints", { sessionId });
+        break;
+      case "rollback": {
+        if (!sessionId || flags.round === undefined) {
+          return fail(
+            "Usage: vanta persistent rollback <sessionId> --round <n>",
+            flags.json
+          );
+        }
+        result = await gatewayRpc(layout, flags, "persistent.rollback", {
+          sessionId,
+          round: flags.round,
+        });
+        break;
+      }
       default:
         return fail(
-          "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId>",
+          "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId> | plan <sessionId> | checkpoints <sessionId> | rollback <sessionId> --round <n>",
           flags.json
         );
     }

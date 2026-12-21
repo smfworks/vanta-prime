@@ -73,6 +73,7 @@ function failedCorruptRun(sessionId: string, message: string): PersistentRun {
     recentSpecialists: [],
     compactionCount: 0,
     compactionThresholdChars: 12_000,
+    checkpoints: [],
     createdAt: now,
     updatedAt: now,
   };

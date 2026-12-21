@@ -11,7 +11,7 @@
 
 Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 13 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
 
-Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, a stdio ACP server, an operator CLI (`vanta`), and a React Operator Console.
+Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, Persistent Mode with a durable task ledger and per-round `SnapshotStore` checkpoints, a stdio ACP server, an operator CLI (`vanta`), and a React Operator Console.
 
 ## Operator Console
 
@@ -66,8 +66,10 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/plugins` — plugin manifest (`vanta-plugin.json`) validation, SHA-256 integrity checks, permission request/grant intersection, and a durable install → disabled → enable → disable → remove lifecycle. Plugins never auto-activate on install; `in-process` runtime is limited to bundled first-party plugins. Non-bundled plugins run in an isolated Node child process over newline-delimited JSON-RPC 2.0 with a stripped environment, granted-secret injection, heap limits, timeouts, and fail-closed auto-disable. Active plugins can contribute tools, tighten-only policy hooks, providers, channel contracts, scheduler triggers, and sandboxed UI panels. Plugin tools without `verify` declarations are ask-only. Gateway RPCs `plugins.*` and `vanta plugins` expose list, inspect, validate, install, enable, disable, remove, health, extensions, providers, and UI panels.
 - `@vanta-prime/plugin-sdk` — author-facing TypeScript SDK: `definePlugin`, typed contribution builders, `createPluginManifest` with a deterministic `integrity.sha256` helper, and `@vanta-prime/plugin-sdk/testing` with a real PolicyEngine / Verifier / AuditLog harness plus verifier fixtures.
 - `create-vanta-plugin` — scaffolds a self-contained plugin (`vanta plugins init <dir>`) with a valid manifest, ready-to-run `dist/main.js`, sample verified tool, optional tighten-only hook and sandboxed UI panel, and a harness-based test file.
-- `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
-- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card, subagent list with kill switch, cron job manager, and the policy audit trail with chain verification.
+- `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, a durable task ledger with plan/steps and evidence links, per-round workspace checkpoints via `SnapshotStore`, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, cron job manager, and the policy audit trail with chain verification.
+
+Phase 4 adds Persistent Mode: a human-started run continues across rounds until its completion contract is met, paused, or stopped. The model can call `persistent_wait` for a bounded interruptible pause, consult read-only specialists, and spawn general subagents with capability subsets and a kill switch. `persistent_plan_update` keeps a durable task ledger of plan, steps, and evidence links. Before each round the gateway captures a `SnapshotStore` workspace checkpoint so an operator can roll back to the pre-round state with `persistent.rollback`.
 
 ## Quickstart
 
@@ -100,6 +102,9 @@ vanta skills validate
 vanta plugins init ./my-plugin --id example.my-plugin
 vanta plugins validate ./my-plugin
 vanta plugins list
+vanta persistent plan <sessionId>
+vanta persistent checkpoints <sessionId>
+vanta persistent rollback <sessionId> --round 1
 ```
 
 Skills and plugins follow the same local authoring loop: `vanta skills validate` checks disk skills, and `vanta plugins init|validate|install|enable|health` scaffolds and runs a plugin through the isolated host.
@@ -156,7 +161,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
@@ -179,6 +184,7 @@ packages/
   plugins/   @vanta-prime/plugins   plugin manifest, host isolation, and extension points
   plugin-sdk/@vanta-prime/plugin-sdk author-facing plugin SDK and test harness
   create-vanta-plugin  create-vanta-plugin  plugin scaffold (`vanta plugins init`)
+  persistent/@vanta-prime/persistent durable persistent-run records, task ledger, and subagent state
   cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```

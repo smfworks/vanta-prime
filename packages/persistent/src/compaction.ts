@@ -2,7 +2,9 @@ import {
   COMPACTION_RECENT_TURNS,
   type CompletionContract,
   type GateResult,
+  type RoundCheckpoint,
   type SideEffectLedger,
+  type TaskLedger,
 } from "./types.js";
 
 export interface CompactionTurn {
@@ -16,6 +18,8 @@ export interface CompactionInput {
   contract: CompletionContract;
   gateResults: readonly GateResult[];
   ledger: SideEffectLedger;
+  taskLedger?: TaskLedger;
+  checkpoints?: readonly RoundCheckpoint[];
   recentTurns?: number;
   summaryMaxChars?: number;
 }
@@ -91,6 +95,28 @@ function ledgerBlock(ledger: SideEffectLedger): string {
   return ["Side-effect ledger:", ...lines].join("\n");
 }
 
+function taskLedgerBlock(taskLedger: TaskLedger | undefined): string {
+  if (!taskLedger || (!taskLedger.planSummary && taskLedger.steps.length === 0)) {
+    return "Task ledger: empty.";
+  }
+  const lines = [
+    "Task ledger:",
+    `Plan: ${clip(taskLedger.planSummary || "(none)", 240)}`,
+  ];
+  for (const step of taskLedger.steps.slice(0, 20)) {
+    lines.push(`- ${step.id} [${step.status}] ${clip(step.title, 120)}`);
+  }
+  return lines.join("\n");
+}
+
+function checkpointBlock(checkpoints: readonly RoundCheckpoint[] | undefined): string {
+  if (!checkpoints || checkpoints.length === 0) return "Round checkpoints: none.";
+  const lines = checkpoints.slice(-12).map((checkpoint) => {
+    return `- round ${checkpoint.round} ${checkpoint.snapshotId} files=${checkpoint.filesCaptured}`;
+  });
+  return ["Round checkpoints:", ...lines].join("\n");
+}
+
 function olderTurnDigest(turns: readonly CompactionTurn[], maxChars: number): string {
   const lines: string[] = ["Older turns (compacted):"];
   let used = lines[0]!.length;
@@ -133,6 +159,8 @@ export function compactHistory(input: CompactionInput): CompactionResult {
     contractBlock(input.contract),
     gateBlock(input.gateResults),
     ledgerBlock(input.ledger),
+    taskLedgerBlock(input.taskLedger),
+    checkpointBlock(input.checkpoints),
     olderTurnDigest(older, Math.max(400, summaryMax - 800)),
   ].join("\n\n");
   return {
