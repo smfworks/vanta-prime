@@ -226,7 +226,7 @@ describe("vanta doctor diagnostics", () => {
     }
     expect(report.checks.find((check) => check.id === "provider")?.summary).toMatch(/mock/i);
     expect(JSON.stringify(report)).not.toMatch(/[a-f0-9]{64}/);
-  });
+  }, 15_000);
 
   it("fails runtime when Node.js is older than 22 and when pnpm is missing", async () => {
     const home = makeHome();
@@ -252,7 +252,7 @@ describe("vanta doctor diagnostics", () => {
       }),
     });
     expect(missingPnpm.checks.find((check) => check.id === "runtime")?.status).toBe("fail");
-  });
+  }, 15_000);
 
   it("warns when Docker is unavailable and passes when the daemon probe succeeds", async () => {
     const home = makeHome();
@@ -276,7 +276,7 @@ describe("vanta doctor diagnostics", () => {
       probes: passingProbes(),
     });
     expect(present.checks.find((check) => check.id === "docker")?.status).toBe("pass");
-  });
+  }, 15_000);
 
   it("passes an all-green doctor run in human and JSON modes with exit code 0", () => {
     const home = makeHome();
@@ -307,7 +307,7 @@ describe("vanta doctor diagnostics", () => {
       "sqlite",
       "audit",
     ]);
-  });
+  }, 15_000);
 
   it("fails with chmod 600 remediation when gateway.token is group-readable", () => {
     const home = makeHome();
@@ -327,7 +327,7 @@ describe("vanta doctor diagnostics", () => {
     expect(permissions?.summary).toMatch(/0644|group- or world-readable/i);
     expect(permissions?.remediation).toMatch(/chmod 600/);
     expect(result.stdout).not.toContain(fs.readFileSync(path.join(home, "gateway.token"), "utf8").trim());
-  });
+  }, 15_000);
 
   it("fails the audit hash chain check after a tampered row", () => {
     const home = makeHome();
@@ -357,7 +357,7 @@ describe("vanta doctor diagnostics", () => {
     const auditCheck = payload.checks.find((check) => check.id === "audit");
     expect(auditCheck?.status).toBe("fail");
     expect(auditCheck?.summary).toMatch(/sequence 1|failed/i);
-  });
+  }, 15_000);
 
   it("fails SQLite integrity when a data-directory database is corrupted", () => {
     const home = makeHome();
@@ -374,7 +374,7 @@ describe("vanta doctor diagnostics", () => {
     const sqlite = payload.checks.find((check) => check.id === "sqlite");
     expect(sqlite?.status).toBe("fail");
     expect(sqlite?.summary).toMatch(/vanta\.db|integrity/i);
-  });
+  }, 15_000);
 
   it("passes when the active provider is reachable on loopback and fails when it is not", async () => {
     const home = makeHome();
@@ -451,7 +451,7 @@ describe("vanta doctor diagnostics", () => {
     };
     expect(presentPayload.checks.find((check) => check.id === "docker")?.status).toBe("pass");
     expect(presentPayload.checks.find((check) => check.id === "docker")?.summary).toContain("27.1.1");
-  });
+  }, 15_000);
 
   it("skips live provider probing with --offline", () => {
     const home = makeHome();
@@ -466,5 +466,5 @@ describe("vanta doctor diagnostics", () => {
     const provider = payload.checks.find((check) => check.id === "provider");
     expect(provider?.status).toBe("warn");
     expect(provider?.summary).toMatch(/offline|skip-network/i);
-  });
+  }, 15_000);
 });

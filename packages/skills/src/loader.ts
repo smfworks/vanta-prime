@@ -12,12 +12,19 @@ import {
   readWorkspaceFileBytes,
 } from "@vanta-prime/verify";
 import {
+  extractVantaMetadata,
+  normalizeAllowedTools,
   parseSkillMarkdown,
   serializeSkillMarkdown,
   type LoadedSkill,
   type SkillFrontmatter,
+  type SkillMetadataValue,
   type SkillSummary,
 } from "./schema.js";
+import {
+  readConfinedSkillResource,
+  type SkillResourceReadResult,
+} from "./resources.js";
 
 export interface SaveSkillResult {
   saved: boolean;
@@ -76,9 +83,13 @@ export class SkillRegistry {
           name: frontmatter.name,
           description: frontmatter.description,
           compatibility: frontmatter.compatibility,
-          allowedTools: frontmatter["allowed-tools"]
-            ? frontmatter["allowed-tools"].split(/\s+/).filter(Boolean)
-            : [],
+          allowedTools: normalizeAllowedTools(frontmatter["allowed-tools"]),
+          metadata: frontmatter.metadata as
+            | Record<string, SkillMetadataValue>
+            | undefined,
+          vanta: extractVantaMetadata(
+            frontmatter.metadata as Record<string, SkillMetadataValue> | undefined
+          ),
           dirPath: path.join(this.skillsRoot, entry.name),
         });
       } catch {
@@ -101,6 +112,31 @@ export class SkillRegistry {
     const raw = await fs.readFile(path.join(summary.dirPath, "SKILL.md"), "utf8");
     const { body } = parseSkillMarkdown(raw);
     return { ...summary, body, raw };
+  }
+
+  /**
+   * Read a file confined to a loaded skill directory (`references/`,
+   * `scripts/`, `assets/`, or another relative path under that skill root).
+   * Fails closed on traversal, absolute paths, NUL bytes, oversized files,
+   * and symlinks that resolve outside the skill's real directory.
+   */
+  async readSkillResource(
+    name: string,
+    relativePath: string
+  ): Promise<SkillResourceReadResult> {
+    const summary = this.summaries.get(name);
+    if (!summary) {
+      return {
+        ok: false,
+        code: "SKILL_NOT_FOUND",
+        reason: `Skill not found: '${name}'`,
+      };
+    }
+    return readConfinedSkillResource({
+      skillName: name,
+      skillDir: summary.dirPath,
+      relativePath,
+    });
   }
 
   /**

@@ -35,6 +35,7 @@ import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
 import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
+  registerSkillTools,
   type LlmProvider,
   type RunTurnResult,
   type VerificationEvent,
@@ -986,6 +987,11 @@ export async function createGateway(
     webFetch: options.webFetch,
     snapshots,
     workspaceRoot,
+  });
+  registerSkillTools(runtime, {
+    skills,
+    policy,
+    isRegulatoryMode: () => settings.regulatory.enabled,
   });
 
   snapshotTakenHook = (snapshot) => {

@@ -3,17 +3,46 @@ import { z } from "zod";
 
 export const SKILL_NAME_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-export const SkillFrontmatterSchema = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(64)
-    .regex(SKILL_NAME_REGEX, "Must be lowercase alphanumeric with hyphens"),
-  description: z.string().min(1).max(1024),
-  compatibility: z.string().max(512).optional(),
-  "allowed-tools": z.string().optional(),
-  metadata: z.record(z.string()).optional(),
-});
+export type SkillMetadataValue =
+  | string
+  | number
+  | boolean
+  | SkillMetadataValue[]
+  | { [key: string]: SkillMetadataValue };
+
+const SkillMetadataValueSchema: z.ZodType<SkillMetadataValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.array(SkillMetadataValueSchema),
+    z.record(SkillMetadataValueSchema),
+  ])
+);
+
+export const VantaSkillMetadataSchema = z
+  .object({
+    requestedCapabilities: z.array(z.string()).optional(),
+    agentScope: z.union([z.string(), z.array(z.string())]).optional(),
+    regulatory: z.string().optional(),
+  })
+  .passthrough();
+
+export type VantaSkillMetadata = z.infer<typeof VantaSkillMetadataSchema>;
+
+export const SkillFrontmatterSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(SKILL_NAME_REGEX, "Must be lowercase alphanumeric with hyphens"),
+    description: z.string().min(1).max(1024),
+    compatibility: z.string().max(512).optional(),
+    "allowed-tools": z.union([z.string(), z.array(z.string())]).optional(),
+    metadata: z.record(SkillMetadataValueSchema).optional(),
+  })
+  .passthrough();
 
 export type SkillFrontmatter = z.infer<typeof SkillFrontmatterSchema>;
 
@@ -22,6 +51,8 @@ export interface SkillSummary {
   description: string;
   compatibility?: string;
   allowedTools: string[];
+  metadata?: Record<string, SkillMetadataValue>;
+  vanta?: VantaSkillMetadata;
   dirPath: string;
 }
 
@@ -31,6 +62,52 @@ export interface LoadedSkill extends SkillSummary {
 }
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+
+/**
+ * Normalize `allowed-tools` from a space-separated string or a YAML list into
+ * a de-duplicated list of tool names. Empty or missing values yield `[]`.
+ */
+export function normalizeAllowedTools(value: unknown): string[] {
+  const raw: string[] = [];
+  if (typeof value === "string") {
+    raw.push(...value.split(/[\s,]+/));
+  } else if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (typeof entry === "string") raw.push(...entry.split(/[\s,]+/));
+    }
+  }
+
+  const seen = new Set<string>();
+  const tools: string[] = [];
+  for (const item of raw) {
+    const name = item.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    tools.push(name);
+  }
+  return tools;
+}
+
+export function extractVantaMetadata(
+  metadata: Record<string, SkillMetadataValue> | undefined
+): VantaSkillMetadata | undefined {
+  if (!metadata) return undefined;
+  const raw = metadata.vanta;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+
+  const parsed = VantaSkillMetadataSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+
+  const vanta: VantaSkillMetadata = { ...parsed.data };
+  if (typeof raw.requestedCapabilities === "string") {
+    vanta.requestedCapabilities = normalizeAllowedTools(raw.requestedCapabilities);
+  } else if (Array.isArray(parsed.data.requestedCapabilities)) {
+    vanta.requestedCapabilities = parsed.data.requestedCapabilities
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return vanta;
+}
 
 export function parseSkillMarkdown(raw: string): {
   frontmatter: SkillFrontmatter;
