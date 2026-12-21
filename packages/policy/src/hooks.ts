@@ -4,12 +4,18 @@ import { AuditLog } from "./audit.js";
 import { hostMatchesAllowlist } from "./network.js";
 import {
   ALWAYS_APPROVAL_CAPABILITIES,
+  CAPABILITY_KEYS,
   CAPABILITY_META,
   effectiveMode,
   type CapabilityKey,
   type RiskTier,
   type VantaSecuritySettings,
 } from "./settings.js";
+import {
+  channelIdFromOrigin,
+  isChannelOrigin,
+  type CallerOrigin,
+} from "./origin.js";
 
 export type PolicyDecision =
   | { action: "allow" }
@@ -26,6 +32,11 @@ export interface ToolCallContext {
   args: Record<string, unknown>;
   backend: "local" | "docker" | "ssh";
   regulatoryMode: boolean;
+  /**
+   * Caller origin for this turn. When set to `channel:<id>`, evaluate()
+   * intersects required capabilities with that channel's allowedCapabilities.
+   */
+  origin?: CallerOrigin | string;
 }
 
 export interface ToolResultContext extends ToolCallContext {
@@ -68,12 +79,23 @@ export interface PolicyVerdict {
   };
 }
 
+export type ChannelCapabilityResolver = (
+  channelId: string
+) => readonly CapabilityKey[] | undefined;
+
 export interface PolicyEngineOptions {
   audit?: AuditLog;
   hookTimeoutMs?: number;
   /** Exact secret values (for example the gateway bearer token) to redact from tool output. */
   redactionSecrets?: readonly string[];
+  /**
+   * Returns the explicitly configured capability grant for a channel.
+   * Missing channels default to an empty grant (deny-by-default).
+   */
+  resolveChannelCapabilities?: ChannelCapabilityResolver;
 }
+
+export const CHANNEL_CAPABILITY_DENIED = "CHANNEL_CAPABILITY_DENIED";
 
 export interface PolicyEvaluateOptions {
   /**
@@ -524,6 +546,7 @@ export class PolicyEngine {
   private readonly audit: AuditLog;
   private readonly hookTimeoutMs: number;
   private readonly redactionSecrets: string[];
+  private resolveChannelCapabilities?: ChannelCapabilityResolver;
 
   constructor(settings: VantaSecuritySettings, options: PolicyEngineOptions = {}) {
     this.settings = settings;
@@ -532,6 +555,7 @@ export class PolicyEngine {
     this.redactionSecrets = (options.redactionSecrets ?? []).filter(
       (secret) => typeof secret === "string" && secret.length >= 8
     );
+    this.resolveChannelCapabilities = options.resolveChannelCapabilities;
     this.registerHook(capabilityGateHook);
     this.registerHook(workspaceConfinementHook);
     this.registerHook(networkAllowlistHook);
@@ -573,10 +597,71 @@ export class PolicyEngine {
     return this.audit;
   }
 
+  setChannelCapabilityResolver(resolver: ChannelCapabilityResolver | undefined): void {
+    this.resolveChannelCapabilities = resolver;
+  }
+
+  private requiredCapabilitiesOf(ctx: ToolCallContext): CapabilityKey[] {
+    if (ctx.requiredCapabilities?.length) return [...ctx.requiredCapabilities];
+    if (ctx.requiredCapability) return [ctx.requiredCapability];
+    return [];
+  }
+
+  private enforceChannelCapabilityIsolation(
+    ctx: ToolCallContext
+  ): PolicyVerdict | undefined {
+    const origin = ctx.origin;
+    if (!isChannelOrigin(origin)) return undefined;
+    const required = this.requiredCapabilitiesOf(ctx);
+    if (required.length === 0) return undefined;
+
+    const channelId = channelIdFromOrigin(origin);
+    const allowed = new Set(this.channelAllowedCapabilities(channelId));
+    for (const capability of required) {
+      if (allowed.has(capability)) continue;
+      const reason = `Origin '${origin}' is not granted capability '${capability}'. Channel grants default to empty and never inherit global operator allow.`;
+      this.audit.append({
+        sessionId: ctx.sessionId,
+        agentId: ctx.agentId,
+        toolName: ctx.toolName,
+        hookId: "builtin.channel-capability",
+        outcome: "block",
+        code: CHANNEL_CAPABILITY_DENIED,
+        reason,
+      });
+      return {
+        action: "block",
+        args: { ...ctx.args },
+        blockedBy: {
+          hookId: "builtin.channel-capability",
+          code: CHANNEL_CAPABILITY_DENIED,
+          reason,
+          severity: "critical",
+        },
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * Effective grant for a channel origin: empty unless the channel explicitly
+   * listed the capability. Global operator `allow` never widens this set.
+   */
+  channelAllowedCapabilities(channelId: string): CapabilityKey[] {
+    const granted = this.resolveChannelCapabilities?.(channelId);
+    if (!granted) return [];
+    return granted.filter((key): key is CapabilityKey =>
+      (CAPABILITY_KEYS as readonly string[]).includes(key)
+    );
+  }
+
   async evaluate(
     ctx: ToolCallContext,
     options: PolicyEvaluateOptions = {}
   ): Promise<PolicyVerdict> {
+    const channelBlock = this.enforceChannelCapabilityIsolation(ctx);
+    if (channelBlock) return channelBlock;
+
     let currentArgs = { ...ctx.args };
     let pendingApproval:
       | {

@@ -12,6 +12,14 @@ export const ACP_CALLER_HEADER = "x-vanta-caller";
 const DEFENDER_ORIGIN = /^defender:[A-Za-z0-9._-]+$/;
 const CHANNEL_ORIGIN = /^channel:[a-z0-9][a-z0-9._-]{0,127}$/;
 
+export function isChannelOrigin(value: unknown): value is `channel:${string}` {
+  return typeof value === "string" && CHANNEL_ORIGIN.test(value);
+}
+
+export function channelIdFromOrigin(origin: `channel:${string}`): string {
+  return origin.slice("channel:".length);
+}
+
 export function isCallerOrigin(value: unknown): value is CallerOrigin {
   if (typeof value !== "string" || value.length === 0) return false;
   switch (value) {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  channelIdFromOrigin,
   isCallerOrigin,
+  isChannelOrigin,
   stampConnectionOrigin,
   type CallerOrigin,
 } from "../index.js";
@@ -50,5 +52,12 @@ describe("CallerOrigin", () => {
     expect(stampConnectionOrigin({ protocol: "vanta.operator" })).toBe(
       "operator"
     );
+  });
+
+  it("parses channel origins without accepting handshake spoofing", () => {
+    expect(isChannelOrigin("channel:ops")).toBe(true);
+    expect(channelIdFromOrigin("channel:ops")).toBe("ops");
+    expect(isChannelOrigin("operator")).toBe(false);
+    expect(isChannelOrigin("channel:")).toBe(false);
   });
 });
