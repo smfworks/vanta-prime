@@ -27,6 +27,7 @@ import {
   cmdPluginsInstall,
   cmdPluginsList,
   cmdPluginsRemove,
+  cmdPluginsInit,
   cmdPluginsValidate,
 } from "./plugins.js";
 import { fetchHealth, waitForHealth } from "./health.js";
@@ -857,6 +858,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdRollback(layout, flags, rest);
       case "skills validate":
         return await cmdSkillsValidate(layout, flags, rest);
+      case "plugins init":
+        return await cmdPluginsInit(flags, rest);
       case "plugins list":
         return await cmdPluginsList(layout, flags);
       case "plugins inspect":
@@ -883,7 +886,7 @@ export async function runCli(argv: string[]): Promise<number> {
         return fail("Usage: vanta skills validate [path]", flags.json);
       case "plugins":
         return fail(
-          "Usage: vanta plugins list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id> | health [id]",
+          "Usage: vanta plugins init <dir> | list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id> | health [id]",
           flags.json
         );
       default: {

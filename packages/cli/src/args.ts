@@ -12,6 +12,10 @@ export interface CliFlags {
   db?: string;
   offline: boolean;
   yes: boolean;
+  id?: string;
+  name?: string;
+  withHook: boolean;
+  withUi: boolean;
 }
 
 export interface ParsedArgs {
@@ -42,6 +46,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
     list: false,
     offline: false,
     yes: false,
+    withHook: false,
+    withUi: false,
   };
   const positional: string[] = [];
 
@@ -85,6 +91,32 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--yes" || arg === "-y") {
       flags.yes = true;
+      continue;
+    }
+    if (arg === "--with-hook") {
+      flags.withHook = true;
+      continue;
+    }
+    if (arg === "--with-ui") {
+      flags.withUi = true;
+      continue;
+    }
+    if (arg === "--id") {
+      flags.id = takeValue(argv, i, "--id");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--id=")) {
+      flags.id = arg.slice("--id=".length);
+      continue;
+    }
+    if (arg === "--name") {
+      flags.name = takeValue(argv, i, "--name");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--name=")) {
+      flags.name = arg.slice("--name=".length);
       continue;
     }
     if (arg === "--home") {
@@ -173,6 +205,7 @@ Commands:
   rollback <id>        Restore a snapshot after integrity verification
   skills validate [path]
                        Validate SKILL.md files in layered roots or a given path
+  plugins init <dir>   Scaffold a new plugin directory
   plugins list         List installed plugins
   plugins inspect <id> Inspect an installed plugin
   plugins validate <dir>
@@ -201,4 +234,5 @@ Command options:
   audit verify --db <path>
   doctor --offline     Skip live provider reachability (alias: --skip-network)
   plugins enable --yes Approve the permission review and enable the plugin
+  plugins init --id <id> --name <name> --with-hook --with-ui
 `;
