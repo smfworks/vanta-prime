@@ -157,6 +157,12 @@ importers:
 
   packages/improve:
     dependencies:
+      '@vanta-prime/backends':
+        specifier: workspace:*
+        version: link:../backends
+      '@vanta-prime/persistent':
+        specifier: workspace:*
+        version: link:../persistent
       '@vanta-prime/policy':
         specifier: workspace:*
         version: link:../policy

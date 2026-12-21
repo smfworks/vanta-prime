@@ -18,6 +18,7 @@ import {
   listProviders,
   listPosturePresets,
   stampConnectionOrigin,
+  scrubSecrets,
   verifyRegulatoryOutput,
   SETTINGS_UPDATED_CODE,
   SettingsValidationError,
@@ -86,10 +87,18 @@ import {
 import {
   LessonsStore,
   LessonStoreError,
+  ProbeRunner,
+  ProbeRunnerError,
+  validateCandidatePatches,
   type LessonEvidenceRef,
   type LessonListFilter,
   type LessonScope,
   type LessonStatus,
+  type ProbeBudget,
+  type ProbeCandidatePatch,
+  type ProbeFixture,
+  type ProbeIsolationMode,
+  type ProbeRun,
 } from "@vanta-prime/improve";
 import {
   ApprovalBroker,
@@ -381,6 +390,7 @@ export async function createGateway(
   let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
   let persistentDriver: PersistentDriver | undefined;
   let generalSubagents: GeneralSubagentManager | undefined;
+  let probeRunner: ProbeRunner | undefined;
   const snapshots = new SnapshotStore({
     workspaceRoot,
     auditLog: audit,
@@ -1033,6 +1043,7 @@ export async function createGateway(
     broadcast("integrity.lockdown", { lockdown });
     void persistentDriver?.pauseAll("operator_paused");
     void generalSubagents?.killAll("integrity_lockdown", "integrity");
+    void probeRunner?.killAll("integrity_lockdown");
     void subagents.teardownAll();
   }
 
@@ -1204,6 +1215,35 @@ export async function createGateway(
     },
   });
   generalSubagents.recoverOnBoot();
+
+  const probeStarted = new Set<string>();
+  probeRunner = new ProbeRunner({
+    workspaceRoot,
+    docker: subagentBaseOptions.docker,
+    isLockdownActive: () => lockdown.active,
+    defaultProfile: "local",
+    scrubFn: (text) => scrubSecrets(text),
+    onUpdated: (run) => {
+      broadcast("improve.probe.updated", { probe: run });
+      if (run.status === "running" && !probeStarted.has(run.probeId)) {
+        probeStarted.add(run.probeId);
+        audit.append({
+          sessionId: "gateway",
+          agentId: "operator",
+          toolName: "improve.probe.run",
+          hookId: "improve",
+          outcome: "allow",
+          code: "IMPROVE_PROBE_STARTED",
+          reason: JSON.stringify({
+            probeId: run.probeId,
+            isolation: run.isolation,
+            profile: run.profile,
+          }),
+        });
+      }
+    },
+  });
+  probeRunner.recoverOnBoot();
 
   persistentDriver = new PersistentDriver({
     workspaceRoot,
@@ -1692,6 +1732,131 @@ export async function createGateway(
       -32603,
       err instanceof Error ? err.message : "Lesson operation failed."
     );
+  }
+
+  function parseProbeIsolation(value: unknown): ProbeIsolationMode {
+    if (value === undefined || value === "sandbox-copy") return "sandbox-copy";
+    if (value === "docker") return "docker";
+    throw new ProbeRunnerError(
+      "INVALID_PROBE_ISOLATION",
+      "isolation must be 'docker' or 'sandbox-copy'."
+    );
+  }
+
+  function parseProbeFixtures(value: unknown): ProbeFixture[] {
+    if (!Array.isArray(value) || value.length === 0) {
+      throw new ProbeRunnerError(
+        "INVALID_PROBE_FIXTURE",
+        "fixtures must be a non-empty array."
+      );
+    }
+    return value.map((item, index) => {
+      if (!item || typeof item !== "object") {
+        throw new ProbeRunnerError("INVALID_PROBE_FIXTURE", "Each fixture must be an object.");
+      }
+      const row = item as Record<string, unknown>;
+      const id =
+        typeof row.id === "string" && row.id.trim() ? row.id.trim() : `fx_${index + 1}`;
+      const description =
+        typeof row.description === "string" && row.description.trim()
+          ? row.description.trim()
+          : id;
+      const command = typeof row.command === "string" ? row.command : undefined;
+      if (!command) {
+        throw new ProbeRunnerError(
+          "INVALID_PROBE_FIXTURE",
+          `Fixture '${id}' requires a command.`
+        );
+      }
+      return { id, description, command };
+    });
+  }
+
+  function parseProbePatches(value: unknown): ProbeCandidatePatch[] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) {
+      throw new ProbeRunnerError(
+        "INVALID_PROBE_PATCH",
+        "candidatePatches must be an array."
+      );
+    }
+    return validateCandidatePatches(
+      value.map((item) => {
+        if (!item || typeof item !== "object") {
+          throw new ProbeRunnerError(
+            "INVALID_PROBE_PATCH",
+            "Each candidate patch must be an object."
+          );
+        }
+        const row = item as Record<string, unknown>;
+        return {
+          path: typeof row.path === "string" ? row.path : "",
+          content: typeof row.content === "string" ? row.content : "",
+        };
+      })
+    );
+  }
+
+  function parseProbeBudget(value: unknown): Partial<ProbeBudget> | undefined {
+    if (value === undefined) return { profile: "local" };
+    if (!value || typeof value !== "object") {
+      throw new ProbeRunnerError("INVALID_PROBE_BUDGET", "budget must be an object.");
+    }
+    const row = value as Record<string, unknown>;
+    const budget: Partial<ProbeBudget> = {
+      profile: row.profile === "frontier" ? "frontier" : "local",
+    };
+    if (typeof row.maxRounds === "number") budget.maxRounds = row.maxRounds;
+    if (typeof row.maxWallClockMs === "number") budget.maxWallClockMs = row.maxWallClockMs;
+    if (row.maxTotalTokens === null || typeof row.maxTotalTokens === "number") {
+      budget.maxTotalTokens = row.maxTotalTokens;
+    }
+    if (typeof row.concurrencySlots === "number") {
+      budget.concurrencySlots = row.concurrencySlots;
+    }
+    return budget;
+  }
+
+  function sendProbeError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown
+  ): void {
+    if (err instanceof ProbeRunnerError) {
+      const code = err.message.includes("INTEGRITY_LOCKDOWN") ? -32001 : -32602;
+      sendError(ws, id, code, err.message);
+      return;
+    }
+    sendError(
+      ws,
+      id,
+      -32603,
+      err instanceof Error ? err.message : "Probe operation failed."
+    );
+  }
+
+  function auditProbe(
+    ws: WebSocket,
+    toolName: string,
+    code: string,
+    run: ProbeRun,
+    outcome: "allow" | "block" = "allow"
+  ): void {
+    audit.append({
+      sessionId: "gateway",
+      agentId: originFor(ws),
+      toolName,
+      hookId: "improve",
+      outcome,
+      code,
+      reason: JSON.stringify({
+        probeId: run.probeId,
+        status: run.status,
+        isolation: run.isolation,
+        regressions: run.regressions,
+        candidateDiffSha256: run.candidateDiffSha256,
+      }),
+    });
   }
 
   const handlers: Record<string, Handler> = {
@@ -2186,6 +2351,101 @@ export async function createGateway(
         sendResult(ws, id, { lesson, suggestOnly: true });
       } catch (err: unknown) {
         sendLessonError(ws, id, err);
+      }
+    },
+
+    async "improve.probe.run"(ws, id, params) {
+      try {
+        if (lockdown.active) {
+          throw new ProbeRunnerError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: probe start refused."
+          );
+        }
+        const fixtures = parseProbeFixtures(params.fixtures);
+        const candidatePatches = parseProbePatches(params.candidatePatches);
+        const isolation = parseProbeIsolation(params.isolation);
+        const budget = parseProbeBudget(params.budget);
+        const evidenceRefs = Array.isArray(params.evidenceRefs)
+          ? params.evidenceRefs.filter((item): item is string => typeof item === "string")
+          : [];
+        const started = await probeRunner!.run({
+          fixtures,
+          candidatePatches,
+          isolation,
+          budget,
+          evidenceRefs,
+        });
+        const terminalCode =
+          started.status === "killed"
+            ? "IMPROVE_PROBE_KILLED"
+            : started.status === "passed"
+              ? "IMPROVE_PROBE_COMPLETED"
+              : "IMPROVE_PROBE_FAILED";
+        auditProbe(
+          ws,
+          "improve.probe.run",
+          terminalCode,
+          started,
+          started.status === "passed" ? "allow" : "block"
+        );
+        sendResult(ws, id, { probe: started });
+      } catch (err: unknown) {
+        sendProbeError(ws, id, err);
+      }
+    },
+
+    "improve.probe.list"(ws, id) {
+      sendResult(ws, id, { probes: probeRunner?.list() ?? [] });
+    },
+
+    "improve.probe.status"(ws, id, params) {
+      const probeId = typeof params.probeId === "string" ? params.probeId.trim() : "";
+      if (!probeId) {
+        sendError(ws, id, -32602, "probeId is required.");
+        return;
+      }
+      const probe = probeRunner?.status(probeId) ?? null;
+      if (!probe) {
+        sendError(ws, id, -32602, `Unknown probe '${probeId}'.`);
+        return;
+      }
+      sendResult(ws, id, { probe });
+    },
+
+    async "improve.probe.kill"(ws, id, params) {
+      const probeId = typeof params.probeId === "string" ? params.probeId.trim() : "";
+      const reason =
+        typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "operator kill switch";
+      if (!probeId) {
+        sendError(ws, id, -32602, "probeId is required.");
+        return;
+      }
+      try {
+        const probe = await probeRunner!.kill(probeId, reason);
+        auditProbe(ws, "improve.probe.kill", "IMPROVE_PROBE_KILLED", probe);
+        sendResult(ws, id, { killed: true, probe });
+      } catch (err: unknown) {
+        sendProbeError(ws, id, err);
+      }
+    },
+
+    async "improve.probe.killAll"(ws, id, params) {
+      const reason =
+        typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "operator kill switch";
+      try {
+        const result = await probeRunner!.killAll(reason);
+        for (const probeId of result.killed) {
+          const probe = probeRunner!.status(probeId);
+          if (probe) auditProbe(ws, "improve.probe.killAll", "IMPROVE_PROBE_KILLED", probe);
+        }
+        sendResult(ws, id, result);
+      } catch (err: unknown) {
+        sendProbeError(ws, id, err);
       }
     },
 
@@ -3212,6 +3472,7 @@ export async function createGateway(
     activeTurns.clear();
     await persistentDriver?.close();
     await generalSubagents?.close();
+    await probeRunner?.close();
     approvals.close();
     approvalStore.close();
     tickets.close();
