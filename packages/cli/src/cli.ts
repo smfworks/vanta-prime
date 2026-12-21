@@ -47,7 +47,7 @@ import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { cmdPersistent } from "./persistent.js";
 import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
-import { cmdImproveLessons, cmdImproveProbes } from "./improve.js";
+import { cmdImproveCandidates, cmdImproveLessons, cmdImproveProbes } from "./improve.js";
 import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
@@ -908,6 +908,10 @@ export async function runCli(argv: string[]): Promise<number> {
       case "improve probes kill":
       case "improve probes kill-all":
         return await cmdImproveProbes(layout, flags, command[2] ?? "", rest);
+      case "improve candidates list":
+      case "improve candidates get":
+      case "improve candidates reject":
+        return await cmdImproveCandidates(layout, flags, command[2] ?? "", rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -942,6 +946,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "improve probes":
         return fail(
           "Usage: vanta improve probes list | status <id> | kill <id> | kill-all",
+          flags.json
+        );
+      case "improve candidates":
+        return fail(
+          "Usage: vanta improve candidates list | get <id> | reject <id>",
           flags.json
         );
       default: {

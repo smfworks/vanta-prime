@@ -13,6 +13,7 @@
     "@vanta-prime/backends": "workspace:*",
     "@vanta-prime/persistent": "workspace:*",
     "@vanta-prime/policy": "workspace:*",
+    "@vanta-prime/skills": "workspace:*",
     "@vanta-prime/verify": "workspace:*",
     "better-sqlite3": "^13.2.0"
   },
