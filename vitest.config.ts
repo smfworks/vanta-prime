@@ -13,6 +13,7 @@ export default defineConfig({
       "@vanta-prime/runtime": path.join(root, "packages/runtime/src/index.ts"),
       "@vanta-prime/skills": path.join(root, "packages/skills/src/index.ts"),
       "@vanta-prime/memory": path.join(root, "packages/memory/src/index.ts"),
+      "@vanta-prime/improve": path.join(root, "packages/improve/src/index.ts"),
       "@vanta-prime/backends": path.join(root, "packages/backends/src/index.ts"),
       "@vanta-prime/scheduler": path.join(root, "packages/scheduler/src/index.ts"),
       "@vanta-prime/verify": path.join(root, "packages/verify/src/index.ts"),

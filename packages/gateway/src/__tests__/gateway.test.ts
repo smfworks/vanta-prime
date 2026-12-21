@@ -958,6 +958,7 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
       "skill_write",
       "cron_create",
       "cron_delete",
+      "improve_lessons_suggest",
       "skill_list",
       "skill_load",
       "skill_resource_read",
