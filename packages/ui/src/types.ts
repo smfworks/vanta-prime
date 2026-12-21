@@ -50,8 +50,12 @@ export interface CronShape {
   prompt: string;
   regulatoryMode: boolean;
   targetChannel: string;
+  targetRecipient?: string;
+  missedRunPolicy?: "skip" | "run_once" | "catch_up";
+  maxCatchUpRuns?: number;
   enabled: boolean;
   lastRunAt?: string;
+  lastStatus?: string;
 }
 
 export type VerdictChip = "PASS" | "REPAIRED" | "FAIL" | "POST-CHECK FAIL";

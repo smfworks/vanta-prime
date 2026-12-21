@@ -599,6 +599,9 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       "Schedules",
       "Improve",
       "Workflows & VCS",
+      "Providers & Media",
+      "External Channels",
+      "Scheduler History",
       "Audit",
     ]) {
       await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
@@ -1258,6 +1261,298 @@ outputs:
       .poll(async () => panel.locator("[data-worktree-run='run_ui']").count())
       .toBe(0);
     expect(pageErrors).toEqual([]);
+  }, 90_000);
+
+  it("renders Phase 6 panels from gateway data and switches their tabs", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    const bodies: string[] = [];
+    const hook = http.createServer((req, res) => {
+      if (req.method === "GET" && (req.url ?? "").includes("/models")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "image-model" }] }));
+        return;
+      }
+      if (req.method === "POST" && (req.url ?? "").includes("/images/generations")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                b64_json:
+                  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+              },
+            ],
+          })
+        );
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        bodies.push(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      hook.once("error", reject);
+      hook.listen(0, "127.0.0.1", () => resolve());
+    });
+    const hookAddress = hook.address();
+    if (!hookAddress || typeof hookAddress === "string") {
+      throw new Error("Phase 6 smoke server did not bind.");
+    }
+    const hookUrl = `http://127.0.0.1:${hookAddress.port}`;
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-phase6-"));
+    fs.writeFileSync(
+      path.join(workspace, "settings.json"),
+      JSON.stringify({
+        workspaceRoot: workspace,
+        providers: {
+          activeId: "smoke-chat",
+          entries: [
+            {
+              id: "smoke-chat",
+              label: "Smoke chat",
+              kind: "mock",
+              baseUrl: "",
+              model: "smoke-model",
+              roles: ["chat"],
+              secretRef: "none",
+            },
+            {
+              id: "smoke-media",
+              label: "Smoke media",
+              kind: "local-http",
+              baseUrl: `${hookUrl}/v1`,
+              model: "image-model",
+              roles: ["media"],
+              declaredHosts: ["127.0.0.1"],
+              secretRef: "none",
+            },
+          ],
+          fallbackChains: {
+            chat: ["smoke-chat"],
+            media: ["smoke-media"],
+          },
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(workspace, "channels.json"),
+      JSON.stringify({
+        channels: [
+          {
+            id: "ops-hook",
+            adapter: "webhook",
+            recipientAllowlist: ["ops-room"],
+            allowedCapabilities: ["filesystem.readWorkspace"],
+            outboundUrl: `${hookUrl}/hooks/report`,
+            declaredHosts: ["127.0.0.1"],
+            secretRef: "none",
+          },
+        ],
+      })
+    );
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider: {
+        id: "ui-phase6-provider",
+        complete: async () => ({ content: "scheduled digest ready", toolCalls: [] }),
+      },
+      model: "ui-phase6-model",
+      approvalTimeoutMs: 30000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
+    await rpc("settings.setCapability", {
+      key: "media.generate",
+      enabled: true,
+      approval: "allow",
+    });
+    await rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "allow",
+    });
+    await rpc("settings.setCapability", {
+      key: "channels.externalSend",
+      enabled: true,
+      approval: "allow",
+    });
+    const generated = (await rpc("media.generate", {
+      prompt: "smoke pixel",
+      kind: "image",
+    })) as { artifactId: string; artifactSha256: string };
+    expect(generated.artifactId).toMatch(/^art_/);
+    const created = (await rpc("cron.create", {
+      name: "nightly-digest",
+      cronExpr: "0 2 * * *",
+      prompt: "Write the nightly digest",
+      regulatoryMode: false,
+      missedRunPolicy: "catch_up",
+      deliverTo: { channelId: "ops-hook", recipient: "ops-room" },
+    })) as { job: { id: string } };
+    const triggered = (await rpc("cron.trigger", { id: created.job.id })) as {
+      delivered: boolean;
+      receiptId?: string;
+    };
+    expect(triggered.delivered).toBe(true);
+    expect(triggered.receiptId).toBeTruthy();
+    await rpc("settings.setCapability", {
+      key: "channels.externalSend",
+      enabled: true,
+      approval: "ask",
+    });
+    const pendingSend = rpc("channels.send", {
+      channelId: "ops-hook",
+      recipient: "ops-room",
+      text: "awaiting operator approval",
+    });
+    await expect
+      .poll(async () => {
+        const listed = (await rpc("approval.list")) as { approvals: unknown[] };
+        return listed.approvals.length;
+      })
+      .toBeGreaterThan(0);
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    const rail = page.getByRole("navigation", { name: "Console sections" });
+    await rail.getByRole("link", { name: "Providers & Media" }).click();
+    const providers = page.locator("#providers");
+    await providers.getByRole("heading", { name: "Providers & Media" }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await providers.locator("[data-provider-role='chat']").waitFor({ state: "visible" });
+    expect(await providers.locator("[data-provider-chain='chat']").innerText()).toContain(
+      "smoke-chat"
+    );
+    expect(await providers.locator("[data-provider-chain='media']").innerText()).toContain(
+      "smoke-media"
+    );
+    expect(await providers.locator("[data-provider-host='smoke-media']").innerText()).toContain(
+      "127.0.0.1"
+    );
+    await providers.getByRole("button", { name: "Check health" }).click();
+    await expect
+      .poll(async () => providers.locator("[data-provider-id='smoke-chat']").innerText())
+      .toMatch(/available/i);
+    await expect
+      .poll(async () => providers.locator("[data-provider-id='smoke-media']").innerText())
+      .toMatch(/available/i);
+
+    await providers.getByRole("tab", { name: "Media artifacts" }).click();
+    await providers.locator(`[data-artifact-id="${generated.artifactId}"]`).click();
+    await providers.locator(`[data-artifact-detail="${generated.artifactId}"]`).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    expect(
+      await providers.locator(`[data-artifact-sha="${generated.artifactId}"]`).innerText()
+    ).toContain(generated.artifactSha256.slice(0, 12));
+    expect(
+      await providers.locator(`[data-artifact-audit="${generated.artifactId}"]`).innerText()
+    ).toContain("audit");
+    await providers.getByRole("tab", { name: "Providers" }).click();
+    await providers.locator("[data-provider-role='vision']").waitFor({ state: "visible" });
+
+    await rail.getByRole("link", { name: "External Channels" }).click();
+    const channels = page.locator("#channels");
+    await channels.getByRole("heading", { name: "External Channels" }).waitFor({
+      state: "visible",
+    });
+    expect(await channels.locator("[data-channel-isolation='notice']").innerText()).toMatch(
+      /intersection of global policy/i
+    );
+    expect(await channels.locator("[data-channel-origin='ops-hook']").innerText()).toContain(
+      "channel:ops-hook"
+    );
+    expect(await channels.locator("[data-channel-allowlist='ops-hook']").innerText()).toContain(
+      "ops-room"
+    );
+    expect(await channels.locator("[data-channel-host='ops-hook']").innerText()).toContain(
+      "127.0.0.1"
+    );
+    expect(await channels.locator("[data-channel-grant='ops-hook']").innerText()).toContain(
+      "filesystem.readWorkspace"
+    );
+    const approval = channels.locator("[data-channel-approval]").first();
+    await approval.waitFor({ state: "visible", timeout: 5000 });
+    await approval.getByRole("button", { name: "Approve" }).click();
+    await pendingSend;
+    await channels.getByRole("button", { name: "Refresh" }).click();
+    await channels.getByRole("tab", { name: "Delivery receipts" }).click();
+    await expect
+      .poll(async () => channels.locator("[data-channel-receipt]").count())
+      .toBeGreaterThan(0);
+    await channels.getByRole("tab", { name: "Channels" }).click();
+    await channels.locator("[data-channel-id='ops-hook']").waitFor({ state: "visible" });
+
+    await rail.getByRole("link", { name: "Scheduler History" }).click();
+    const history = page.locator("#history");
+    await history.getByRole("heading", { name: "Scheduler History" }).waitFor({
+      state: "visible",
+    });
+    await history.locator(`[data-scheduler-job="${created.job.id}"]`).waitFor({
+      state: "visible",
+    });
+    expect(await history.locator(`[data-missed-policy="${created.job.id}"]`).innerText()).toBe(
+      "catch_up"
+    );
+    await history.getByRole("tab", { name: "Run history" }).click();
+    const run = history.locator("[data-scheduler-run]").first();
+    await run.waitFor({ state: "visible", timeout: 5000 });
+    expect(await run.locator("[data-citation-status]").innerText()).toMatch(/not required/i);
+    await history.getByRole("tab", { name: "Delivery receipts" }).click();
+    const receipt = history.locator(`[data-scheduler-receipt="${triggered.receiptId}"]`);
+    await receipt.waitFor({ state: "visible", timeout: 5000 });
+    expect(await receipt.innerText()).toContain("127.0.0.1");
+    expect(await receipt.locator("[data-scheduler-audit]").innerText()).toContain("audit");
+    await history.getByRole("tab", { name: "Jobs" }).click();
+    await history.getByText("nightly-digest").waitFor({ state: "visible" });
+
+    expect(bodies.some((body) => body.includes("scheduled digest ready"))).toBe(true);
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    await new Promise<void>((resolve) => hook.close(() => resolve()));
   }, 90_000);
 });
 

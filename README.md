@@ -76,7 +76,7 @@ Every privilege is a named capability selector. All seventeen start **OFF** on a
 - `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, a durable task ledger with plan/steps and evidence links, per-round workspace checkpoints via `SnapshotStore`, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
 - `@vanta-prime/workflows` — declarative `*.vanta.yaml` workflows (`vanta.workflows/v1`) with typed inputs, deny-by-default capabilities, bounded `local`/`frontier` budgets, deterministic step interpolation, JSON-Schema output checks, and a `WorkflowRunner` that persists content-addressed receipts. Pre-execution validation rejects invalid YAML, unknown fields, cyclic or unresolved step references, invalid JSON Schemas, missing inputs, undeclared capabilities, and budget violations before any step runs. Step and workflow outputs pass only after Phase 1 `Verifier` gates (`VERIFY_PASS` / `VERIFY_FAIL`). Integrity lockdown blocks new runs. Optional `worktree: true` executes the run inside an isolated git worktree and tears that worktree down afterwards. Lifecycle events (`WORKFLOW_RUN_START`, `WORKFLOW_STEP_DONE`, `WORKFLOW_GATE_PASS`/`FAIL`, `WORKFLOW_RUN_COMPLETE`/`FAIL`) append to the hash-chained audit log. Gateway RPCs `workflows.discover|validate|run|status|listRuns|cancel` and `vanta workflow list|validate|run|runs|status` expose the same path.
 - `@vanta-prime/vcs` — git worktree-per-run isolation under `.vanta/worktrees/<runId>` on branch `vanta/run-<runId>`. Local operations require `vcs.local`. Remote push requires `vcs.remotePush`, a diff-first preview, and explicit `ApprovalBroker` approval bound to `argsSha256`. Integrity lockdown blocks mutating VCS operations and pushes. Lifecycle events (`VCS_WORKTREE_CREATED`, `VCS_COMMIT`, `VCS_PUSH_BLOCKED`, `VCS_PUSH_APPROVED`, `VCS_PUSH_DONE`, `VCS_WORKTREE_REMOVED`) append to the hash-chained audit log. Gateway RPCs `vcs.worktree.create|list|diff|commit|remove` and `vcs.remotePush`, plus `vanta vcs worktrees list|diff|remove` and `vanta vcs push`, expose the same path.
-- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, Improve (RAI) panel for proposals, promotions, evidence, and lessons, Workflows & VCS panel for discovered `*.vanta.yaml` files, run receipts, isolated worktrees, and diff-first remote push, cron job manager, and the policy audit trail with chain verification.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, Improve (RAI) panel for proposals, promotions, evidence, and lessons, Workflows & VCS panel for discovered `*.vanta.yaml` files, run receipts, isolated worktrees, and diff-first remote push, cron job manager, Providers & Media, External Channels, and Scheduler History panels, and the policy audit trail with chain verification.
 
 Phase 4 adds Persistent Mode: a human-started run continues across rounds until its completion contract is met, paused, or stopped. The model can call `persistent_wait` for a bounded interruptible pause, consult read-only specialists, and spawn general subagents with capability subsets and a kill switch. `persistent_plan_update` keeps a durable task ledger of plan, steps, and evidence links. Before each round the gateway captures a `SnapshotStore` workspace checkpoint so an operator can roll back to the pre-round state with `persistent.rollback`.
 
@@ -176,15 +176,17 @@ VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 
 Phase 5 exit tests cover identical workflow reruns, IDE approve/cancel/load over ACP, and remote push blocked unless capability and matching diff-first approval are both present.
 
-## Phase 6 — Multi-provider registry
+## Phase 6 — Multi-provider generative media and external channels
 
-Phase 6 Slice 6.1 adds a typed provider registry with explicit roles, ordered fallback chains, secret references, declared outbound hosts, and multimodal image input.
+Phase 6 adds a typed provider registry, content-addressed media artifacts, external channels with origin capability isolation, and scheduled delivery with missed-run catch-up, durable history, and audit-bound receipts. Slice 6.5 exposes those controls in the Operator Console and records the Phase 6 exit tests.
 
 | Slice | What landed |
 | --- | --- |
 | 6.1 | Multi-provider registry (`chat`, `vision`, `embeddings`, `media`), bounded failover, declared-host checks, secret refs, and image input. |
 | 6.2 | Content-addressed artifact store with provenance sidecars, `media.generate`, bundled media plugin, and optional hybrid memory retrieval. |
 | 6.3 | External channel adapters (`webhook`, Slack-compatible, Discord-compatible), per-recipient allowlists, and inbound `channel:<id>` capability isolation. |
+| 6.4 | Missed-run policies (`skip`, `run_once`, bounded `catch_up`), durable run history, delivery receipts bound into `AuditLog`, and Regulatory Mode citation checks before channel delivery. |
+| 6.5 | Operator Console panels for providers and media artifacts, external channels, and scheduler history and receipts, plus Phase 6 exit tests. |
 
 Hard safety invariants:
 
@@ -197,6 +199,10 @@ Hard safety invariants:
 - Hybrid `memory.search` (`mode: "hybrid"`) combines keyword and vector ranks. Missing `sqlite-vec` never fails the process.
 - `channels.externalSend` stays deny-by-default (high risk, `ask` when enabled) and is blocked under Integrity Lockdown. Every channel config requires an explicit `recipientAllowlist`; unknown recipients are rejected before any HTTP call (`CHANNEL_RECIPIENT_DENIED`).
 - Inbound adapter traffic is stamped `origin: "channel:<id>"`. `PolicyEngine.evaluate` intersects required capabilities with that channel's `allowedCapabilities` (default empty). A capability set to `allow` for local operator sessions still cannot run for a channel that was not granted it (`CHANNEL_CAPABILITY_DENIED`).
+- Each scheduled job records a missed-run policy. `skip` drops missed slots, `run_once` executes one, and `catch_up` replays a bounded number of slots. Runs and delivery receipts are durable and bound into `AuditLog`.
+- Regulatory Mode jobs must pass citation verification before any external send. An uncited report fails closed (`REGULATORY_CITATION_FAILED`) and is not delivered.
+
+Operator Console: open **Providers & Media** to list providers by role, ordered fallback chains, declared hosts, and health, and to inspect content-addressed artifacts with their SHA-256 digest, media type, size, provenance sidecar, and linked audit entry. Open **External Channels** to list webhook, Slack-compatible, and Discord-compatible channels, declared outbound hosts, each `recipientAllowlist`, and inbound `origin: channel:<id>` grants. The panel states that inbound messages cannot exceed the intersection of global policy and per-channel origin grants, and it surfaces pending channel send approvals. Open **Scheduler History** to list jobs with their missed-run policy, durable run history, Regulatory Mode citation-verification status, and delivery receipts bound into `AuditLog`.
 
 CLI:
 
@@ -209,7 +215,12 @@ vanta artifacts verify [id]
 vanta channels list
 vanta channels send <channelId> <recipient> <text>
 vanta channels receipts
+vanta scheduler history
+vanta scheduler receipts
+vanta scheduler missed
 ```
+
+Phase 6 exit tests cover regulatory scheduled webhook delivery with a verified audit chain, content-addressed artifact provenance and round-trip integrity, inbound channel origin capability isolation, and provider fallback with multimodal image scrubbing to `imageSha256`.
 
 ## Quickstart
 
@@ -254,6 +265,9 @@ vanta workflow run echo.vanta.yaml --input message=hello
 vanta workflow runs
 vanta vcs worktrees list
 vanta vcs push <runId>
+vanta scheduler history
+vanta scheduler receipts
+vanta channels list
 ```
 
 Skills and plugins follow the same local authoring loop: `vanta skills validate` checks disk skills, and `vanta plugins init|validate|install|enable|health` scaffolds and runs a plugin through the isolated host.
@@ -270,7 +284,7 @@ pnpm -r build
 pnpm test
 ```
 
-Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the Setup Wizard, approval flow, Improve panel, Workflows & VCS panel, and sign-out in headless Chromium):
+Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the Setup Wizard, approval flow, Improve panel, Workflows & VCS panel, Providers & Media, External Channels, Scheduler History, and sign-out in headless Chromium):
 
 ```bash
 pnpm test:ui-smoke

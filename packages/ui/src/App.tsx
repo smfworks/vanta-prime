@@ -57,6 +57,9 @@ import { CronPanel } from "./components/CronPanel.js";
 import { ImproveBanner } from "./components/ImproveBanner.js";
 import { ImprovePanel } from "./components/ImprovePanel.js";
 import { WorkflowsVcsPanel } from "./components/WorkflowsVcsPanel.js";
+import { ProvidersMediaPanel } from "./components/ProvidersMediaPanel.js";
+import { ExternalChannelsPanel } from "./components/ExternalChannelsPanel.js";
+import { SchedulerHistoryPanel } from "./components/SchedulerHistoryPanel.js";
 import { IntegrityBanner } from "./components/IntegrityBanner.js";
 import { LeftRail } from "./components/LeftRail.js";
 import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
@@ -96,6 +99,16 @@ import {
   type WorktreeDiffShape,
   type WorktreeShape,
 } from "./workflowsUi.js";
+import type {
+  ArtifactDetail,
+  ArtifactListItem,
+  ChannelReceiptView,
+  ChannelView,
+  ProviderCatalog,
+  ProviderHealthShape,
+  SchedulerReceiptView,
+  SchedulerRunView,
+} from "./phase6Ui.js";
 
 let streamSeq = 1;
 
@@ -188,6 +201,15 @@ export function App() {
   const [worktreeError, setWorktreeError] = useState("");
   const [vcsPushNotice, setVcsPushNotice] = useState("");
   const [workflowsBusy, setWorkflowsBusy] = useState(false);
+  const [providerCatalog, setProviderCatalog] = useState<ProviderCatalog | null>(null);
+  const [providerHealth, setProviderHealth] = useState<ProviderHealthShape[]>([]);
+  const [artifacts, setArtifacts] = useState<ArtifactListItem[]>([]);
+  const [selectedArtifact, setSelectedArtifact] = useState<ArtifactDetail | null>(null);
+  const [channels, setChannels] = useState<ChannelView[]>([]);
+  const [channelReceipts, setChannelReceipts] = useState<ChannelReceiptView[]>([]);
+  const [schedulerRuns, setSchedulerRuns] = useState<SchedulerRunView[]>([]);
+  const [schedulerReceipts, setSchedulerReceipts] = useState<SchedulerReceiptView[]>([]);
+  const [phase6Busy, setPhase6Busy] = useState(false);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -472,6 +494,7 @@ export function App() {
         persistSessionId(sessionIdRef.current);
         await refreshImprove();
         await refreshWorkflowsVcs();
+        await refreshPhase6();
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
             "sessions.get",
@@ -575,6 +598,72 @@ export function App() {
         err instanceof Error
           ? err.message
           : "Unable to list worktrees. Enable vcs.local to inspect isolated run worktrees."
+      );
+    }
+  }
+
+  async function refreshPhase6(): Promise<void> {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      const [listed, roles, artifactPage, channelPage, receiptPage, history, delivery] =
+        await Promise.all([
+          client.request<ProviderCatalog>("providers.list"),
+          client.request<{
+            roles: ProviderCatalog["roles"];
+          }>("providers.roles"),
+          client.request<{ artifacts: ArtifactListItem[] }>("artifacts.list"),
+          client.request<{ channels: ChannelView[] }>("channels.list"),
+          client.request<{ receipts: ChannelReceiptView[] }>("channels.receipts"),
+          client.request<{ runs: SchedulerRunView[] }>("scheduler.history"),
+          client.request<{ receipts: SchedulerReceiptView[] }>("scheduler.receipts"),
+        ]);
+      setProviderCatalog({
+        ...listed,
+        roles: roles.roles,
+      });
+      setArtifacts(artifactPage.artifacts ?? []);
+      setChannels(channelPage.channels ?? []);
+      setChannelReceipts(receiptPage.receipts ?? []);
+      setSchedulerRuns(history.runs ?? []);
+      setSchedulerReceipts(delivery.receipts ?? []);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to refresh providers and channels"
+      );
+    }
+  }
+
+  async function checkProviderHealth(): Promise<void> {
+    const client = clientRef.current;
+    if (!client) return;
+    setPhase6Busy(true);
+    try {
+      const health = await client.request<{ results: ProviderHealthShape[] }>(
+        "providers.health"
+      );
+      setProviderHealth(health.results ?? []);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Provider health check failed"
+      );
+    } finally {
+      setPhase6Busy(false);
+    }
+  }
+
+  async function inspectArtifact(artifactId: string): Promise<void> {
+    try {
+      const detail = await clientRef.current?.request<ArtifactDetail>("artifacts.get", {
+        artifactId,
+      });
+      if (detail) setSelectedArtifact(detail);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load artifact provenance"
       );
     }
   }
@@ -1743,6 +1832,33 @@ export function App() {
               onApprove={(candidateId) => void approveImproveCandidate(candidateId)}
               onReject={(candidateId) => void rejectImproveCandidate(candidateId)}
               onRollback={(promotionId) => void rollbackImprovePromotion(promotionId)}
+            />
+
+            <ProvidersMediaPanel
+              catalog={providerCatalog}
+              health={providerHealth}
+              artifacts={artifacts}
+              selectedArtifact={selectedArtifact}
+              busy={phase6Busy}
+              onRefresh={() => void refreshPhase6()}
+              onCheckHealth={() => void checkProviderHealth()}
+              onSelectArtifact={(artifactId) => void inspectArtifact(artifactId)}
+            />
+
+            <ExternalChannelsPanel
+              channels={channels}
+              receipts={channelReceipts}
+              approvals={approvals}
+              busy={phase6Busy}
+              onRefresh={() => void refreshPhase6()}
+              onRespondApproval={(id, approved) => void respondApproval(id, approved)}
+            />
+
+            <SchedulerHistoryPanel
+              jobs={jobs}
+              runs={schedulerRuns}
+              receipts={schedulerReceipts}
+              onRefresh={() => void refreshPhase6()}
             />
 
             <WorkflowsVcsPanel

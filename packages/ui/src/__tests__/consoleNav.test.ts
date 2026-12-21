@@ -15,6 +15,9 @@ describe("console navigation", () => {
       "subagents",
       "improve",
       "workflows",
+      "providers",
+      "channels",
+      "history",
       "audit",
     ]);
     expect(CONSOLE_SECTIONS.map((section) => section.label)).toEqual([
@@ -29,6 +32,9 @@ describe("console navigation", () => {
       "Subagents",
       "Improve",
       "Workflows & VCS",
+      "Providers & Media",
+      "External Channels",
+      "Scheduler History",
       "Audit",
     ]);
   });
