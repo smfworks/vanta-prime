@@ -389,7 +389,11 @@ export async function createGateway(
     audit,
     getSettings: () => settings,
     sessionId: "gateway",
+    host: {
+      extraRedactionSecrets: redactionSecrets,
+    },
   });
+  await plugins.startActiveHosts();
   const memoryDbPath = options.memoryDbPath
     ? path.resolve(options.memoryDbPath)
     : path.join(workspaceRoot, "vanta.db");
@@ -1893,7 +1897,7 @@ export async function createGateway(
       }
     },
 
-    "plugins.enable"(ws, id, params) {
+    async "plugins.enable"(ws, id, params) {
       const pluginId = typeof params.id === "string" ? params.id.trim() : "";
       if (!pluginId) {
         sendError(ws, id, -32602, "id is required.");
@@ -1902,7 +1906,7 @@ export async function createGateway(
       try {
         const approvedPermissions = parseApprovedPermissions(params.approvedPermissions);
         const review = plugins.reviewEnable(pluginId, approvedPermissions);
-        const plugin = plugins.enable(pluginId, {
+        const plugin = await plugins.enable(pluginId, {
           approvedPermissions,
           actor: originFor(ws),
         });
@@ -1912,14 +1916,14 @@ export async function createGateway(
       }
     },
 
-    "plugins.disable"(ws, id, params) {
+    async "plugins.disable"(ws, id, params) {
       const pluginId = typeof params.id === "string" ? params.id.trim() : "";
       if (!pluginId) {
         sendError(ws, id, -32602, "id is required.");
         return;
       }
       try {
-        const plugin = plugins.disable(pluginId, {
+        const plugin = await plugins.disable(pluginId, {
           reason: typeof params.reason === "string" ? params.reason : "operator_disabled",
           actor: originFor(ws),
         });
@@ -1929,15 +1933,26 @@ export async function createGateway(
       }
     },
 
-    "plugins.remove"(ws, id, params) {
+    async "plugins.remove"(ws, id, params) {
       const pluginId = typeof params.id === "string" ? params.id.trim() : "";
       if (!pluginId) {
         sendError(ws, id, -32602, "id is required.");
         return;
       }
       try {
-        const result = plugins.remove(pluginId, { actor: originFor(ws) });
+        const result = await plugins.remove(pluginId, { actor: originFor(ws) });
         sendResult(ws, id, { ok: true, ...result });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    async "plugins.health"(ws, id, params) {
+      const pluginId = typeof params.id === "string" ? params.id.trim() : "";
+      try {
+        const reports = await plugins.checkHealth(pluginId || undefined);
+        const ok = reports.every((report) => report.ok);
+        sendResult(ws, id, { ok, reports });
       } catch (err: unknown) {
         sendPluginError(ws, id, err);
       }
@@ -2368,6 +2383,7 @@ export async function createGateway(
     tickets.close();
     scheduler.close();
     skills.close();
+    await plugins.shutdownAll();
     await subagents.teardownAll();
     memory.close();
     registry.close();

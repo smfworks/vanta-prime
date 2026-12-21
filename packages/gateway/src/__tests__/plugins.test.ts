@@ -54,6 +54,7 @@ function writePlugin(root: string): string {
   const pluginDir = path.join(root, "example.web-search");
   const entry = "export function activate() { return true; }\n";
   fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
   fs.writeFileSync(path.join(pluginDir, "index.js"), entry);
   const sha256 = crypto.createHash("sha256").update(entry).digest("hex");
   fs.writeFileSync(
@@ -183,6 +184,39 @@ describe("gateway plugins RPCs", () => {
     );
     const verified = await client!.rpc("audit.verify");
     expect(verified.result).toMatchObject({ ok: true });
+  });
+
+  it("activates a live process host, reports health, and shuts the host down on disable", async () => {
+    const sourceDir = writePlugin(path.join(home, "src-host"));
+    await client!.rpc("plugins.install", { sourceDir });
+    const enabled = await client!.rpc("plugins.enable", {
+      id: "example.web-search",
+      approvedPermissions: {
+        capabilities: ["network.outboundHttp"],
+        network: ["api.example.com"],
+        secrets: ["SEARCH_API_KEY"],
+        filesystem: "none",
+      },
+    });
+    expect(enabled.result).toMatchObject({
+      ok: true,
+      plugin: { id: "example.web-search", state: "active" },
+    });
+
+    const health = await client!.rpc("plugins.health", { id: "example.web-search" });
+    expect(health.result).toMatchObject({
+      ok: true,
+      reports: [expect.objectContaining({ id: "example.web-search", ok: true, running: true })],
+    });
+
+    const disabled = await client!.rpc("plugins.disable", {
+      id: "example.web-search",
+      reason: "test",
+    });
+    expect(disabled.result).toMatchObject({
+      ok: true,
+      plugin: { state: "disabled" },
+    });
   });
 
   it("rejects third-party in-process plugins and tampered installs", async () => {

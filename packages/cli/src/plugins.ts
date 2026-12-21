@@ -5,12 +5,14 @@ import {
   isPluginError,
   pluginErrorMessage,
   validatePluginDir,
+  type PluginHealthReport,
   type PluginInspectResult,
   type PluginPermissions,
 } from "@vanta-prime/plugins";
 import type { CliFlags } from "./args.js";
-import { isInitialized, type HomeLayout } from "./home.js";
+import { DEFAULT_PORT, isInitialized, readToken, type HomeLayout } from "./home.js";
 import { fail, printJson, printLine } from "./output.js";
+import { isPidAlive, readPidFile } from "./proc.js";
 
 function requireInitialized(layout: HomeLayout, json: boolean): number | null {
   if (isInitialized(layout)) return null;
@@ -20,10 +22,10 @@ function requireInitialized(layout: HomeLayout, json: boolean): number | null {
   );
 }
 
-function withManager<T>(
+async function withManager<T>(
   layout: HomeLayout,
-  fn: (manager: PluginManager, audit: AuditLog) => T
-): T {
+  fn: (manager: PluginManager, audit: AuditLog) => Promise<T> | T
+): Promise<T> {
   const store = new SettingsStore(layout.workspace, layout.settingsPath);
   const audit = new AuditLog(layout.auditDbPath);
   const manager = new PluginManager({
@@ -33,8 +35,9 @@ function withManager<T>(
     sessionId: "cli",
   });
   try {
-    return fn(manager, audit);
+    return await fn(manager, audit);
   } finally {
+    await manager.shutdownAll();
     audit.close();
   }
 }
@@ -50,6 +53,7 @@ function printPlugin(plugin: PluginInspectResult): void {
   printLine(
     `  granted: capabilities=${plugin.grantedPermissions.capabilities.join(",") || "-"} network=${plugin.grantedPermissions.network.join(",") || "-"} secrets=${plugin.grantedPermissions.secrets.join(",") || "-"} filesystem=${plugin.grantedPermissions.filesystem}`
   );
+  if (plugin.lastError) printLine(`  lastError: ${plugin.lastError}`);
 }
 
 function printPermissionReview(
@@ -77,6 +81,81 @@ function handlePluginFailure(err: unknown, json: boolean): number {
   return fail(pluginErrorMessage(err), json, code ? { code } : undefined);
 }
 
+function gatewayPid(layout: HomeLayout): number | null {
+  const pid = readPidFile(layout.pidPath);
+  if (pid === null) return null;
+  return isPidAlive(pid) ? pid : null;
+}
+
+async function gatewayPluginHealth(
+  layout: HomeLayout,
+  flags: CliFlags,
+  id?: string
+): Promise<{ ok: boolean; reports: PluginHealthReport[] }> {
+  const token = readToken(layout.tokenPath);
+  const port = flags.port ?? DEFAULT_PORT;
+  const ws = new WebSocket(
+    `ws://${flags.host}:${port}/?token=${encodeURIComponent(token)}`
+  );
+  try {
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve());
+      ws.addEventListener("error", () =>
+        reject(new Error("Failed to connect to the local gateway."))
+      );
+    });
+    const result = await new Promise<{ ok: boolean; reports: PluginHealthReport[] }>(
+      (resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error("Gateway plugins.health timed out."));
+        }, 10_000);
+        ws.addEventListener("message", (event) => {
+          try {
+            const msg = JSON.parse(String(event.data)) as {
+              id?: number;
+              result?: { ok: boolean; reports: PluginHealthReport[] };
+              error?: { message?: string };
+            };
+            if (msg.id !== 1) return;
+            clearTimeout(timer);
+            if (msg.error) {
+              reject(new Error(msg.error.message ?? "Gateway plugins.health failed."));
+              return;
+            }
+            resolve(msg.result ?? { ok: false, reports: [] });
+          } catch (err: unknown) {
+            clearTimeout(timer);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+        ws.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "plugins.health",
+            params: id ? { id } : {},
+          })
+        );
+      }
+    );
+    return result;
+  } finally {
+    ws.close();
+  }
+}
+
+function printHealthReports(reports: PluginHealthReport[]): void {
+  if (reports.length === 0) {
+    printLine("No active plugins.");
+    return;
+  }
+  for (const report of reports) {
+    const status = report.ok ? "ok" : "unhealthy";
+    printLine(`${report.id}  ${status}  running=${report.running}`);
+    if (report.error) printLine(`  error: ${report.error}`);
+  }
+}
+
 export async function cmdPluginsList(
   layout: HomeLayout,
   flags: CliFlags
@@ -84,7 +163,7 @@ export async function cmdPluginsList(
   const missing = requireInitialized(layout, flags.json);
   if (missing !== null) return missing;
   try {
-    const plugins = withManager(layout, (manager) => manager.list());
+    const plugins = await withManager(layout, (manager) => manager.list());
     if (flags.json) {
       printJson({ ok: true, plugins });
       return 0;
@@ -110,7 +189,7 @@ export async function cmdPluginsInspect(
   const id = rest[0]?.trim();
   if (!id) return fail("Usage: vanta plugins inspect <id>", flags.json);
   try {
-    const plugin = withManager(layout, (manager) => manager.get(id));
+    const plugin = await withManager(layout, (manager) => manager.get(id));
     if (flags.json) {
       printJson({ ok: true, plugin });
       return 0;
@@ -153,7 +232,7 @@ export async function cmdPluginsInstall(
   const dir = rest[0]?.trim();
   if (!dir) return fail("Usage: vanta plugins install <dir>", flags.json);
   try {
-    const plugin = withManager(layout, (manager) =>
+    const plugin = await withManager(layout, (manager) =>
       manager.install(path.resolve(dir), { actor: "operator" })
     );
     if (flags.json) {
@@ -178,7 +257,7 @@ export async function cmdPluginsEnable(
   const id = rest[0]?.trim();
   if (!id) return fail("Usage: vanta plugins enable <id> [--yes]", flags.json);
   try {
-    return withManager(layout, (manager) => {
+    return await withManager(layout, async (manager) => {
       const current = manager.get(id);
       const review = manager.reviewEnable(id, current.requestedPermissions);
       if (!flags.yes) {
@@ -195,7 +274,7 @@ export async function cmdPluginsEnable(
         }
         return 1;
       }
-      const plugin = manager.enable(id, {
+      const plugin = await manager.enable(id, {
         actor: "operator",
         approvedPermissions: current.requestedPermissions,
       });
@@ -222,7 +301,7 @@ export async function cmdPluginsDisable(
   const id = rest[0]?.trim();
   if (!id) return fail("Usage: vanta plugins disable <id>", flags.json);
   try {
-    const plugin = withManager(layout, (manager) =>
+    const plugin = await withManager(layout, (manager) =>
       manager.disable(id, { actor: "operator", reason: "operator_disabled" })
     );
     if (flags.json) {
@@ -246,7 +325,7 @@ export async function cmdPluginsRemove(
   const id = rest[0]?.trim();
   if (!id) return fail("Usage: vanta plugins remove <id>", flags.json);
   try {
-    const result = withManager(layout, (manager) =>
+    const result = await withManager(layout, (manager) =>
       manager.remove(id, { actor: "operator" })
     );
     if (flags.json) {
@@ -255,6 +334,33 @@ export async function cmdPluginsRemove(
     }
     printLine(`Removed ${result.id}.`);
     return 0;
+  } catch (err: unknown) {
+    return handlePluginFailure(err, flags.json);
+  }
+}
+
+export async function cmdPluginsHealth(
+  layout: HomeLayout,
+  flags: CliFlags,
+  rest: string[]
+): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const id = rest[0]?.trim() || undefined;
+  try {
+    const payload =
+      gatewayPid(layout) !== null
+        ? await gatewayPluginHealth(layout, flags, id)
+        : await withManager(layout, async (manager) => {
+            const reports = await manager.checkHealth(id);
+            return { ok: reports.every((report) => report.ok), reports };
+          });
+    if (flags.json) {
+      printJson(payload);
+      return payload.ok ? 0 : 1;
+    }
+    printHealthReports(payload.reports);
+    return payload.ok ? 0 : 1;
   } catch (err: unknown) {
     return handlePluginFailure(err, flags.json);
   }

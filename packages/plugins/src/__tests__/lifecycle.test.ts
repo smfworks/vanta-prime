@@ -38,13 +38,14 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await manager.shutdownAll();
   audit.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
 describe("plugin lifecycle", () => {
-  it("installs disabled, enables after permission review, disables, and removes with audit chain integrity", () => {
+  it("installs disabled, enables after permission review, disables, and removes with audit chain integrity", async () => {
     const source = writePluginFixture(path.join(root, "src"), {
       permissions: {
         capabilities: ["network.outboundHttp"],
@@ -65,20 +66,20 @@ describe("plugin lifecycle", () => {
     expect(review.granted.secrets).toEqual(["SEARCH_API_KEY"]);
     expect(review.granted.filesystem).toBe("workspace-ro");
 
-    const enabled = manager.enable(installed.id, {
+    const enabled = await manager.enable(installed.id, {
       actor: "operator",
       approvedPermissions: installed.requestedPermissions,
     });
     expect(enabled.state).toBe("active");
     expect(enabled.grantedPermissions).toEqual(review.granted);
 
-    const disabled = manager.disable(installed.id, {
+    const disabled = await manager.disable(installed.id, {
       actor: "operator",
       reason: "maintenance",
     });
     expect(disabled.state).toBe("disabled");
 
-    const removed = manager.remove(installed.id, { actor: "operator" });
+    const removed = await manager.remove(installed.id, { actor: "operator" });
     expect(removed.removed).toBe(true);
     expect(manager.list()).toHaveLength(0);
 
@@ -95,17 +96,17 @@ describe("plugin lifecycle", () => {
     expect(audit.verifyChain()).toEqual({ ok: true, count: 4 });
   });
 
-  it("fails closed on enable when the installed entry is tampered", () => {
+  it("fails closed on enable when the installed entry is tampered", async () => {
     const source = writePluginFixture(path.join(root, "src"));
     const installed = manager.install(source);
     fs.writeFileSync(path.join(installed.installPath, "index.js"), "tampered\n");
-    expect(() =>
+    await expect(
       manager.enable(installed.id, {
         approvedPermissions: installed.requestedPermissions,
       })
-    ).toThrow(PluginError);
+    ).rejects.toThrow(PluginError);
     try {
-      manager.enable(installed.id, {
+      await manager.enable(installed.id, {
         approvedPermissions: installed.requestedPermissions,
       });
     } catch (err) {

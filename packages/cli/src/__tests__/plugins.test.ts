@@ -47,6 +47,7 @@ function writePlugin(root: string): string {
   const pluginDir = path.join(root, "example.web-search");
   const entry = "export function activate() { return true; }\n";
   fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
   fs.writeFileSync(path.join(pluginDir, "index.js"), entry);
   const sha256 = crypto.createHash("sha256").update(entry).digest("hex");
   fs.writeFileSync(
@@ -121,6 +122,16 @@ describe("vanta plugins", () => {
     );
     expect(inspected.status).toBe(0);
     expect(JSON.parse(inspected.stdout).plugin.id).toBe("example.web-search");
+
+    const health = runCli(
+      ["plugins", "health", "example.web-search", "--json"],
+      home
+    );
+    expect(health.status, health.stderr + health.stdout).toBe(0);
+    expect(JSON.parse(health.stdout)).toMatchObject({
+      ok: true,
+      reports: [expect.objectContaining({ id: "example.web-search", ok: true })],
+    });
 
     const disabled = runCli(
       ["plugins", "disable", "example.web-search", "--json"],

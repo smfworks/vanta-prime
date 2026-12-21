@@ -22,6 +22,7 @@ import { HELP_TEXT, parseArgs, type CliFlags } from "./args.js";
 import {
   cmdPluginsDisable,
   cmdPluginsEnable,
+  cmdPluginsHealth,
   cmdPluginsInspect,
   cmdPluginsInstall,
   cmdPluginsList,
@@ -870,6 +871,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdPluginsDisable(layout, flags, rest);
       case "plugins remove":
         return await cmdPluginsRemove(layout, flags, rest);
+      case "plugins health":
+        return await cmdPluginsHealth(layout, flags, rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -880,7 +883,7 @@ export async function runCli(argv: string[]): Promise<number> {
         return fail("Usage: vanta skills validate [path]", flags.json);
       case "plugins":
         return fail(
-          "Usage: vanta plugins list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id>",
+          "Usage: vanta plugins list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id> | health [id]",
           flags.json
         );
       default: {

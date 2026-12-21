@@ -182,6 +182,7 @@ Commands:
   plugins enable <id>  Enable a plugin after permission review
   plugins disable <id> Disable an active plugin
   plugins remove <id>  Uninstall a plugin
+  plugins health [id]  Check plugin host health
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)
