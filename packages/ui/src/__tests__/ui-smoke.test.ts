@@ -169,8 +169,15 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 5000,
     });
+    await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
     await page.locator("select").selectOption("ask");
     await expect.poll(() => page.locator("select").inputValue()).toBe("ask");
+    await expect
+      .poll(() => page.getByText("SETTINGS_CHANGED", { exact: false }).count())
+      .toBeGreaterThanOrEqual(2);
 
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Read notes.txt");
     await page.getByRole("button", { name: /Execute/i }).click();
@@ -204,7 +211,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: /Verify chain/i }).click();
     const chain = page.getByText(/Audit chain OK/i);
     await chain.waitFor({ state: "visible", timeout: 10000 });
-    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 2 EVENTS VERIFIED\.$/i);
+    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 4 EVENTS VERIFIED\.$/i);
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });

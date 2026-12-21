@@ -9,6 +9,7 @@ import {
   PolicyEngine,
   SettingsStore,
   applySettingsPatch,
+  commitAuditedSettingsChange,
   effectiveMode,
   enabledCapabilityCount,
   verifyRegulatoryOutput,
@@ -287,10 +288,25 @@ export async function createGateway(
     }
   }
 
-  function persistSettings(next: VantaSecuritySettings): void {
+  function persistSettings(
+    next: VantaSecuritySettings,
+    toolName: "settings.setCapability" | "settings.update"
+  ): void {
+    const result = commitAuditedSettingsChange({
+      audit,
+      persist: (value) => {
+        store.saveSync(value);
+      },
+      before: settings,
+      after: next,
+      toolName,
+      secrets: redactionSecrets,
+      sessionId: "gateway",
+      agentId: "operator",
+    });
+    if (!result.changed) return;
     settings = next;
     policy.updateSettings(next);
-    store.saveSync(next);
   }
 
   const scheduler = new CronScheduler(
@@ -494,14 +510,24 @@ export async function createGateway(
         { capabilities: { [key]: patch } },
         workspaceRoot
       );
-      persistSettings(next);
+      try {
+        persistSettings(next, "settings.setCapability");
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32603,
+          err instanceof Error ? err.message : "Failed to persist audited settings."
+        );
+        return;
+      }
       broadcast("settingsChanged", { settings });
       sendResult(ws, id, {
         key,
-        state: next.capabilities[key],
-        effectiveMode: effectiveMode(next, key),
+        state: settings.capabilities[key],
+        effectiveMode: effectiveMode(settings, key),
         meta: CAPABILITY_META[key],
-        settings: next,
+        settings,
       });
     },
 
@@ -517,15 +543,13 @@ export async function createGateway(
         sendError(ws, id, -32602, "No updatable settings field provided.");
         return;
       }
+      let next: VantaSecuritySettings;
       try {
-        const next = applySettingsPatch(
+        next = applySettingsPatch(
           settings,
           patch as Parameters<typeof applySettingsPatch>[1],
           workspaceRoot
         );
-        persistSettings(next);
-        broadcast("settingsChanged", { settings });
-        sendResult(ws, id, next);
       } catch (err: unknown) {
         sendError(
           ws,
@@ -533,7 +557,21 @@ export async function createGateway(
           -32602,
           err instanceof Error ? err.message : "Invalid settings patch."
         );
+        return;
       }
+      try {
+        persistSettings(next, "settings.update");
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32603,
+          err instanceof Error ? err.message : "Failed to persist audited settings."
+        );
+        return;
+      }
+      broadcast("settingsChanged", { settings });
+      sendResult(ws, id, settings);
     },
 
     async "policy.testToolCall"(ws, id, params) {
