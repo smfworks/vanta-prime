@@ -15,6 +15,7 @@ import {
   type ApprovalBackend,
   type ApprovalRequestInput,
 } from "./approvals.js";
+import { executeWebFetch, type WebFetchSeams } from "./webFetch.js";
 
 const MAX_OUTPUT_CHARS = 100_000;
 
@@ -34,6 +35,8 @@ export interface ToolSurfaceServices {
   ) => Promise<boolean>;
   isRegulatoryMode?: () => boolean;
   onCronChanged?: () => void;
+  getNetworkAllowlist?: () => readonly string[];
+  webFetch?: WebFetchSeams;
 }
 
 function requireString(
@@ -320,33 +323,12 @@ export function registerCoreTools(
     },
     async execute(args) {
       const rawUrl = requireString(args, "url");
-      let url: URL;
-      try {
-        url = new URL(rawUrl);
-      } catch {
-        throw new Error("url must be a valid HTTP or HTTPS URL.");
-      }
-      if (url.protocol !== "http:" && url.protocol !== "https:") {
-        throw new Error("Only http and https URLs are supported.");
-      }
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15_000);
-      try {
-        const response = await fetch(url, {
-          signal: controller.signal,
-          redirect: "follow",
-        });
-        const text = await response.text();
-        return JSON.stringify({
-          status: response.status,
-          contentType: response.headers.get("content-type"),
-          body: capOutput(text),
-          truncated: text.length > MAX_OUTPUT_CHARS,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
+      return executeWebFetch(rawUrl, {
+        ...services.webFetch,
+        getAllowlist: services.getNetworkAllowlist,
+        maxOutputChars:
+          services.webFetch?.maxOutputChars ?? MAX_OUTPUT_CHARS,
+      });
     },
   });
 

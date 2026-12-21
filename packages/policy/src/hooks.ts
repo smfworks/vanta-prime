@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { AuditLog } from "./audit.js";
+import { hostMatchesAllowlist } from "./network.js";
 import {
   CAPABILITY_META,
   effectiveMode,
@@ -313,29 +314,6 @@ const BROWSER_TOOLS = new Set([
   "browser_page_text",
   "browser_screenshot",
 ]);
-
-function normalizeAllowlistHost(host: string): string {
-  const trimmed = host.trim().toLowerCase();
-  return trimmed.startsWith("[") && trimmed.endsWith("]")
-    ? trimmed.slice(1, -1)
-    : trimmed;
-}
-
-export function hostMatchesAllowlist(host: string, allowlist: readonly string[]): boolean {
-  const normalizedHost = normalizeAllowlistHost(host);
-  return allowlist.some((entry) => {
-    const pattern = normalizeAllowlistHost(entry);
-    if (!pattern) return false;
-    if (pattern.startsWith("*.")) {
-      const suffix = pattern.slice(1); // ".example.com"
-      return normalizedHost.endsWith(suffix) && normalizedHost.length > suffix.length;
-    }
-    if (pattern.startsWith(".")) {
-      return normalizedHost.endsWith(pattern) && normalizedHost.length > pattern.length;
-    }
-    return normalizedHost === pattern;
-  });
-}
 
 /**
  * Hook 3 (priority 15): when an allowlist is configured, outbound HTTP tool
