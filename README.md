@@ -109,7 +109,7 @@ RPC methods: `ping`, `system.status`, `settings.get`, `settings.setCapability`, 
 
 ## Security posture
 
-Security is enforced at runtime, never only by prompting the model. No capability is enabled until an operator explicitly turns it on. Changes persist to `<workspace>/settings.json`. Operator events are broadcast to connected clients as `settingsChanged` notifications.
+Security is enforced at runtime, never only by prompting the model. No capability is enabled until an operator explicitly turns it on. Changes persist to `<workspace>/settings.json` and append a redacted `SETTINGS_CHANGED` event to the hash-chained audit log. Operator events are broadcast to connected clients as `settingsChanged` notifications.
 
 ## Layout
 

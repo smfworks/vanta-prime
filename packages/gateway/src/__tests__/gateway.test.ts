@@ -2269,3 +2269,197 @@ describe("Phase 3 model tool surface", () => {
     }
   });
 });
+
+interface AuditEventShape {
+  sessionId: string;
+  agentId: string;
+  toolName: string;
+  hookId: string;
+  outcome: string;
+  code?: string;
+  reason?: string;
+}
+
+async function tailAudit(
+  client: TestClient,
+  limit = 50
+): Promise<AuditEventShape[]> {
+  const tail = await client.rpc("audit.tail", { limit });
+  return (tail.result as { events: AuditEventShape[] }).events;
+}
+
+function settingsChangedEvents(events: AuditEventShape[]): AuditEventShape[] {
+  return events.filter((event) => event.code === "SETTINGS_CHANGED");
+}
+
+describe("settings audit logging", () => {
+  it("records SETTINGS_CHANGED with a before/after digest when a capability is toggled", async () => {
+    const c = await connect();
+    const enable = await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      enabled: true,
+      approval: "allow",
+    });
+    expect(enable.error).toBeUndefined();
+
+    const enabledEvents = settingsChangedEvents(await tailAudit(c));
+    expect(enabledEvents).toHaveLength(1);
+    expect(enabledEvents[0].toolName).toBe("settings.setCapability");
+    expect(enabledEvents[0].hookId).toBe("settings");
+    expect(enabledEvents[0].outcome).toBe("allow");
+    expect(enabledEvents[0].reason).toContain("shell.localExec enabled false -> true");
+    expect(enabledEvents[0].reason).toContain("shell.localExec approval ask -> allow");
+    expect(enabledEvents[0].reason).toContain("beforeSha256");
+    expect(enabledEvents[0].reason).toContain("afterSha256");
+    expect(enabledEvents[0].reason).toContain('"enabled":false');
+    expect(enabledEvents[0].reason).toContain('"enabled":true');
+
+    await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      approval: "ask",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      enabled: false,
+    });
+
+    const allChanges = settingsChangedEvents(await tailAudit(c, 20));
+    expect(allChanges).toHaveLength(3);
+    expect(allChanges[0].reason).toContain("shell.localExec enabled true -> false");
+    expect(allChanges[1].reason).toContain("shell.localExec approval allow -> ask");
+
+    const verify = await c.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("records SETTINGS_CHANGED for allowlist, Regulatory Mode, and blocked-path updates", async () => {
+    const c = await connect();
+    const update = await c.rpc("settings.update", {
+      network: { allowlist: ["docs.example.test"] },
+      regulatory: { enabled: true },
+      blockedPathPatterns: [".gateway-token", "secrets.txt"],
+    });
+    expect(update.error).toBeUndefined();
+
+    const events = settingsChangedEvents(await tailAudit(c));
+    expect(events).toHaveLength(1);
+    expect(events[0].toolName).toBe("settings.update");
+    expect(events[0].reason).toContain("network.allowlist");
+    expect(events[0].reason).toContain("Regulatory Mode off -> on");
+    expect(events[0].reason).toContain("blockedPathPatterns");
+    expect(events[0].reason).toContain("docs.example.test");
+    expect(events[0].reason).toContain("secrets.txt");
+    expect(events[0].reason).toContain("beforeSha256");
+    expect(events[0].reason).toContain("afterSha256");
+
+    const verify = await c.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("keeps verifyChain intact across interleaved tool calls and settings changes", async () => {
+    const c = await connect();
+    await c.rpc("policy.testToolCall", {
+      toolName: "shell_exec",
+      requiredCapability: "shell.localExec",
+      args: { command: "ls" },
+    });
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("policy.testToolCall", {
+      toolName: "fs_read",
+      requiredCapability: "filesystem.readWorkspace",
+      args: { path: "notes.txt" },
+    });
+    await c.rpc("settings.update", {
+      regulatory: { enabled: true },
+    });
+    await c.rpc("policy.testToolCall", {
+      toolName: "shell_exec",
+      requiredCapability: "shell.localExec",
+      args: { command: "ls" },
+    });
+
+    const events = await tailAudit(c, 50);
+    expect(settingsChangedEvents(events).length).toBeGreaterThanOrEqual(2);
+    expect(events.some((event) => event.code === "CAPABILITY_DISABLED")).toBe(true);
+    expect(events.some((event) => event.outcome === "allow" && event.toolName === "fs_read")).toBe(
+      true
+    );
+
+    const verify = await c.rpc("audit.verify");
+    expect(verify.result).toMatchObject({ ok: true });
+    expect((verify.result as { count: number }).count).toBeGreaterThanOrEqual(5);
+  });
+
+  it("redacts secrets and tokens from SETTINGS_CHANGED audit reasons", async () => {
+    const c = await connect();
+    const githubToken = "ghp_abcdefghijklmnopqrstuvwxyz1234";
+    const update = await c.rpc("settings.update", {
+      network: { allowlist: [`cdn.example.test/${githubToken}`] },
+      blockedPathPatterns: [".gateway-token", TOKEN],
+      regulatory: {
+        validatedSources: [
+          {
+            id: "SRC-101",
+            title: "Fixture source",
+            uri: `https://sources.example.test/?token=${TOKEN}`,
+            approvedBy: "operator",
+            approvedAt: "2026-12-21T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(update.error).toBeUndefined();
+
+    const events = await tailAudit(c, 20);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain(githubToken);
+    expect(serialized).not.toContain(TOKEN);
+    const changed = settingsChangedEvents(events);
+    expect(changed).toHaveLength(1);
+    expect(changed[0].reason).toContain("[REDACTED]");
+  });
+
+  it("does not emit SETTINGS_CHANGED for no-op or rejected settings requests", async () => {
+    const c = await connect();
+
+    const unknown = await c.rpc("settings.setCapability", {
+      key: "not.real",
+      enabled: true,
+    });
+    expect(unknown.error?.code).toBe(-32602);
+
+    const badApproval = await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      approval: "always",
+    });
+    expect(badApproval.error?.code).toBe(-32602);
+
+    const emptyPatch = await c.rpc("settings.update", {});
+    expect(emptyPatch.error?.code).toBe(-32602);
+
+    const invalidUpdate = await c.rpc("settings.update", {
+      regulatory: { enabled: "yes" },
+    });
+    expect(invalidUpdate.error?.code).toBe(-32602);
+
+    const noopCapability = await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      enabled: false,
+    });
+    expect(noopCapability.error).toBeUndefined();
+
+    const noopUpdate = await c.rpc("settings.update", {
+      regulatory: { enabled: false },
+      network: { allowlist: [] },
+    });
+    expect(noopUpdate.error).toBeUndefined();
+
+    expect(settingsChangedEvents(await tailAudit(c, 20))).toHaveLength(0);
+    const verify = await c.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+});
