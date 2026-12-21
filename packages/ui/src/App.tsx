@@ -57,8 +57,18 @@ import { CronPanel } from "./components/CronPanel.js";
 import { IntegrityBanner } from "./components/IntegrityBanner.js";
 import { LeftRail } from "./components/LeftRail.js";
 import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
+import { SkillsPanel } from "./components/SkillsPanel.js";
 import { SnapshotsPanel } from "./components/SnapshotsPanel.js";
 import { SourcesPanel } from "./components/SourcesPanel.js";
+import {
+  defaultNewSkillMarkdown,
+  extractSkillName,
+  type InvalidSkillShape,
+  type SkillDiscoveryShape,
+  type SkillSaveShape,
+  type SkillValidateShape,
+  type SkillViewShape,
+} from "./skillsUi.js";
 import { StreamPanel } from "./components/StreamPanel.js";
 import { SubagentsPanel } from "./components/SubagentsPanel.js";
 
@@ -107,6 +117,19 @@ export function App() {
   const [srcVersion, setSrcVersion] = useState("1");
   const [srcUri, setSrcUri] = useState("");
   const [srcText, setSrcText] = useState("");
+  const [skills, setSkills] = useState<SkillDiscoveryShape["skills"]>([]);
+  const [invalidSkills, setInvalidSkills] = useState<InvalidSkillShape[]>([]);
+  const [selectedSkillName, setSelectedSkillName] = useState("");
+  const [selectedSkillInvalid, setSelectedSkillInvalid] = useState(false);
+  const [skillView, setSkillView] = useState<SkillViewShape | null>(null);
+  const [skillEditorOpen, setSkillEditorOpen] = useState(false);
+  const [skillEditorName, setSkillEditorName] = useState("new-skill");
+  const [skillEditorContent, setSkillEditorContent] = useState("");
+  const [skillValidation, setSkillValidation] = useState<SkillValidateShape | null>(null);
+  const [skillValidating, setSkillValidating] = useState(false);
+  const [skillSaving, setSkillSaving] = useState(false);
+  const [skillSaveResult, setSkillSaveResult] = useState<SkillSaveShape | null>(null);
+  const skillValidateTimer = useRef<number | null>(null);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -239,6 +262,14 @@ export function App() {
           prev.filter((item) => item.id !== params.approvalId)
         );
       }
+      if (event === "skillsChanged") {
+        if (Array.isArray(params.skills)) {
+          setSkills(params.skills as SkillDiscoveryShape["skills"]);
+        }
+        if (Array.isArray(params.invalidSkills)) {
+          setInvalidSkills(params.invalidSkills as InvalidSkillShape[]);
+        }
+      }
       if (event === "snapshot.taken" && params.snapshot) {
         const next = params.snapshot as SnapshotShape;
         setSnapshots((prev) => [next, ...prev.filter((item) => item.id !== next.id)]);
@@ -323,7 +354,7 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions] =
+        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions, listedSkills] =
           await Promise.all([
             client.request<CapMeta[]>("policy.capabilities"),
             client.request<SettingsShape>("settings.get"),
@@ -339,6 +370,7 @@ export function App() {
             ),
             client.request<{ presets: WizardPreset[] }>("policy.posturePresets"),
             client.request<{ sessions: SessionSummary[] }>("sessions.list"),
+            client.request<SkillDiscoveryShape>("skills.list"),
           ]);
         setMeta(caps);
         setSettings(st);
@@ -351,6 +383,8 @@ export function App() {
         setProviders(listed);
         setPresets(posture.presets);
         setSessions(listedSessions.sessions);
+        setSkills(listedSkills.skills ?? []);
+        setInvalidSkills(listedSkills.invalidSkills ?? []);
         persistSessionId(sessionIdRef.current);
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
@@ -436,6 +470,127 @@ export function App() {
       await refreshAudit();
     } catch (err: unknown) {
       pushStream("error", err instanceof Error ? err.message : "Subagent kill failed");
+    }
+  }
+
+  async function refreshSkills(): Promise<void> {
+    try {
+      const listed = await clientRef.current?.request<SkillDiscoveryShape>("skills.list");
+      if (listed) {
+        setSkills(listed.skills ?? []);
+        setInvalidSkills(listed.invalidSkills ?? []);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadSkillView(name: string, layer?: string, invalid = false): Promise<void> {
+    try {
+      const view = await clientRef.current?.request<SkillViewShape>("skills.get", {
+        name,
+        ...(layer ? { layer } : {}),
+      });
+      if (!view) return;
+      setSkillView(view);
+      setSelectedSkillName(view.name);
+      setSelectedSkillInvalid(invalid || view.invalid);
+      setSkillEditorOpen(false);
+      setSkillSaveResult(null);
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Unable to load skill");
+    }
+  }
+
+  function scheduleSkillValidation(name: string, content: string): void {
+    if (skillValidateTimer.current !== null) {
+      window.clearTimeout(skillValidateTimer.current);
+    }
+    setSkillValidating(true);
+    skillValidateTimer.current = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await clientRef.current?.request<SkillValidateShape>(
+            "skills.validate",
+            { name, content }
+          );
+          setSkillValidation(result ?? null);
+        } catch (err: unknown) {
+          setSkillValidation({
+            ok: false,
+            name,
+            errors: [err instanceof Error ? err.message : "Validation failed"],
+          });
+        } finally {
+          setSkillValidating(false);
+        }
+      })();
+    }, 250);
+  }
+
+  function openNewSkill(): void {
+    const draft = defaultNewSkillMarkdown("new-skill");
+    setSkillEditorOpen(true);
+    setSkillEditorName("new-skill");
+    setSkillEditorContent(draft);
+    setSkillSaveResult(null);
+    setSelectedSkillName("");
+    setSelectedSkillInvalid(false);
+    scheduleSkillValidation("new-skill", draft);
+  }
+
+  function openSkillEditor(): void {
+    if (!skillView) return;
+    setSkillEditorOpen(true);
+    setSkillEditorName(skillView.name);
+    setSkillEditorContent(skillView.raw);
+    setSkillSaveResult(null);
+    scheduleSkillValidation(skillView.name, skillView.raw);
+  }
+
+  async function saveSkillDraft(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const name = skillEditorName.trim() || extractSkillName(skillEditorContent);
+    if (!name || !skillEditorContent.trim()) return;
+    setSkillSaving(true);
+    setSkillSaveResult(null);
+    try {
+      const result = await clientRef.current?.request<SkillSaveShape>("skills.save", {
+        name,
+        content: skillEditorContent,
+      });
+      if (!result) return;
+      setSkillSaveResult(result);
+      if (result.saved) {
+        pushStream("info", `Saved skill ${name}.`);
+        await refreshSkills();
+        await refreshSnapshots();
+        await refreshAudit();
+        try {
+          const view = await clientRef.current?.request<SkillViewShape>("skills.get", {
+            name,
+          });
+          if (view) {
+            setSkillView(view);
+            setSelectedSkillName(view.name);
+            setSelectedSkillInvalid(false);
+          }
+        } catch {
+          // keep the editor open even if reload fails
+        }
+        setSkillSaveResult(result);
+      } else {
+        pushStream(
+          "block",
+          `Skill save blocked: ${result.code ?? "DENIED"} — ${result.blockedReason ?? "policy or validation refused the write"}`
+        );
+      }
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : "Skill save failed";
+      setSkillSaveResult({ saved: false, blockedReason: reason });
+      pushStream("error", reason);
+    } finally {
+      setSkillSaving(false);
     }
   }
 
@@ -896,6 +1051,45 @@ export function App() {
                   onPrompt={setPrompt}
                   onSubmit={(event) => void sendPrompt(event)}
                   onStop={() => void stopTurn()}
+                />
+              </div>
+
+              <div className="xl:col-span-12">
+                <SkillsPanel
+                  skills={skills}
+                  invalidSkills={invalidSkills}
+                  selectedName={selectedSkillName}
+                  selectedInvalid={selectedSkillInvalid}
+                  view={skillView}
+                  editorOpen={skillEditorOpen}
+                  editorName={skillEditorName}
+                  editorContent={skillEditorContent}
+                  validation={skillValidation}
+                  validating={skillValidating}
+                  saving={skillSaving}
+                  saveResult={skillSaveResult}
+                  onRefresh={() => void refreshSkills()}
+                  onSelect={(name) => void loadSkillView(name)}
+                  onSelectInvalid={(skill) =>
+                    void loadSkillView(skill.name, skill.layer, true)
+                  }
+                  onNew={() => openNewSkill()}
+                  onEdit={() => openSkillEditor()}
+                  onEditorName={(value) => {
+                    setSkillEditorName(value);
+                    scheduleSkillValidation(value, skillEditorContent);
+                  }}
+                  onEditorContent={(value) => {
+                    setSkillEditorContent(value);
+                    const nextName = skillEditorName || extractSkillName(value);
+                    scheduleSkillValidation(nextName, value);
+                  }}
+                  onCancelEdit={() => {
+                    setSkillEditorOpen(false);
+                    setSkillValidation(null);
+                  }}
+                  onSave={(event) => void saveSkillDraft(event)}
+                  onOpenSnapshots={() => navigateSection("snapshots")}
                 />
               </div>
 

@@ -8,6 +8,7 @@ import {
   IconLock,
   IconNodes,
   IconShield,
+  IconSparkles,
   IconTerminal,
   IconX,
 } from "./icons.js";
@@ -22,6 +23,8 @@ function sectionIcon(id: ConsoleSectionId): ReactNode {
       return <IconShield />;
     case "sources":
       return <IconDatabase />;
+    case "skills":
+      return <IconSparkles />;
     case "snapshots":
       return <IconFolder />;
     case "scheduler":

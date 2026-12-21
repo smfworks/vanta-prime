@@ -242,6 +242,64 @@ export function validateSkillMarkdown(
   };
 }
 
+/**
+ * Validate draft SKILL.md content for a named skill without writing to disk.
+ * Uses the same schema, name-match, size, secret-scan, and relative-link
+ * checks as directory validation. When the skill folder does not exist yet,
+ * relative links are checked for confinement and reported as broken.
+ */
+export async function validateSkillDraft(
+  raw: string,
+  folderName: string,
+  skillDir?: string
+): Promise<SkillValidationResult> {
+  const content = validateSkillMarkdown(raw, folderName);
+  const errors = content.ok ? [] : [...content.errors];
+
+  let resolvedDir = skillDir;
+  if (!resolvedDir) {
+    resolvedDir = undefined;
+  } else {
+    try {
+      const stats = await fs.stat(resolvedDir);
+      if (!stats.isDirectory()) resolvedDir = undefined;
+    } catch {
+      resolvedDir = undefined;
+    }
+  }
+
+  if (resolvedDir) {
+    errors.push(...(await validateRelativeLinks(resolvedDir, raw)));
+  } else {
+    errors.push(...validateDraftRelativeLinks(raw));
+  }
+
+  const unique = uniqueErrors(errors);
+  if (unique.length > 0 || !content.ok) {
+    return {
+      ok: false,
+      name: content.name,
+      errors: unique.length > 0 ? unique : ["Invalid skill content"],
+    };
+  }
+  return content;
+}
+
+function validateDraftRelativeLinks(markdown: string): string[] {
+  const errors: string[] = [];
+  for (const link of collectRelativeMarkdownLinks(markdown)) {
+    const validated = validateSkillResourcePath(link);
+    if (!validated.ok) {
+      errors.push(
+        `Relative Markdown link '${link}' is invalid: ${validated.reason}`
+      );
+      continue;
+    }
+    errors.push(`Broken relative Markdown link '${link}'.`);
+  }
+  return errors;
+}
+
 export async function validateSkillDirectory(
   skillDir: string
 ): Promise<SkillValidationResult> {
