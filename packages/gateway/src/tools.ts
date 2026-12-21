@@ -7,7 +7,7 @@ import type {
 import type { GeneralSubagentManager } from "./subagents/manager.js";
 import type { MemoryStore } from "@vanta-prime/memory";
 import { verifyMemoryNoteContent } from "@vanta-prime/memory";
-import { hostMatchesAllowlist, type PolicyEngine } from "@vanta-prime/policy";
+import { hostMatchesAllowlist, type AuditLog, type PolicyEngine } from "@vanta-prime/policy";
 import type { AgentRuntime, PropertyCheckResult } from "@vanta-prime/runtime";
 import {
   isProtectedControlPath,
@@ -15,10 +15,12 @@ import {
   readWorkspaceFileBytes,
   FallbackTracker,
   type ArtifactPostCheckResult,
+  type EvidenceStore,
   type SkillMarkdownValidator,
   type SnapshotStore,
   type Verifier,
 } from "@vanta-prime/verify";
+import { captureFailureEvidence } from "./evidenceCapture.js";
 import type { CronScheduler } from "@vanta-prime/scheduler";
 import type {
   SkillFrontmatter,
@@ -56,6 +58,8 @@ export interface ToolSurfaceServices {
   workspaceRoot?: string;
   verifier?: Verifier;
   policy?: PolicyEngine;
+  evidenceStore?: EvidenceStore;
+  audit?: AuditLog;
   skillValidator?: SkillMarkdownValidator;
 }
 
@@ -229,6 +233,44 @@ async function postCheckWrittenArtifact(
         regulatoryMode: services.isRegulatoryMode?.() ?? false,
       },
       excerpt
+    );
+  }
+  if (!result.ok && services.evidenceStore && services.policy && services.audit) {
+    await captureFailureEvidence(
+      {
+        store: services.evidenceStore,
+        policy: services.policy,
+        audit: services.audit,
+      },
+      {
+        source: "post_check_fail",
+        sessionId: input.sessionId,
+        agentId: input.agentId,
+        failureClass: result.failureClass,
+        summary: result.summary,
+        toolName: input.toolName,
+        artifactHashes: result.artifactSha256
+          ? [
+              {
+                path: result.path,
+                sha256: result.artifactSha256,
+                status: "POST_CHECK_FAIL",
+              },
+            ]
+          : [],
+        trajectoryExcerpts: [
+          {
+            step: 1,
+            kind: "tool_call",
+            content: `${input.toolName} ${input.path}`,
+          },
+          {
+            step: 2,
+            kind: "gate_result",
+            content: `${result.status} ${result.summary}`,
+          },
+        ],
+      }
     );
   }
   return result;

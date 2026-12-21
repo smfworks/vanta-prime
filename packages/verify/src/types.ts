@@ -115,7 +115,8 @@ export interface PropertyCheckRegistry {
 
 export type EvidenceKind = "proposal" | "verdict" | "post-check";
 
-export interface EvidenceRecord<T = unknown> {
+/** Content-addressed verifier digest record written by `writeEvidenceRecord`. */
+export interface VerifierEvidenceRecord<T = unknown> {
   kind: EvidenceKind;
   payload: T;
 }

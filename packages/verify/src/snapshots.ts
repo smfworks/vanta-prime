@@ -388,6 +388,7 @@ const SKIP_DIR_NAMES = new Set([
   "node_modules",
   "snapshots",
   "evidence",
+  "verify",
   "persistent",
   "subagents",
   "sessions",
