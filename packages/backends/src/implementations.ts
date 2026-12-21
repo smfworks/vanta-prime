@@ -205,22 +205,78 @@ export class LocalBackend implements ExecutionBackend {
   async teardown(): Promise<void> {
     // No persistent resources.
   }
+
+  async isRunning(): Promise<boolean> {
+    return false;
+  }
+
+  async verifyTerminated(): Promise<boolean> {
+    return true;
+  }
 }
 
 /* ------------------------------------------------------------------ */
 /* DockerBackend                                                        */
 /* ------------------------------------------------------------------ */
 
+export type DockerNetworkMode = "none" | "bridge";
+export type DockerWorkspaceMode = "ro" | "rw";
+
+export interface DockerCommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Injectable `docker` CLI runner. Tests supply a fake; production shells out. */
+export type DockerCommandRunner = (
+  args: string[],
+  opts?: { timeoutMs?: number }
+) => Promise<DockerCommandResult>;
+
+export class DockerBackendError extends Error {
+  readonly code: "DOCKER_UNAVAILABLE" | "DOCKER_ISOLATION_FAILED";
+
+  constructor(
+    code: "DOCKER_UNAVAILABLE" | "DOCKER_ISOLATION_FAILED",
+    message: string
+  ) {
+    super(message);
+    this.name = "DockerBackendError";
+    this.code = code;
+  }
+}
+
 export interface DockerContainerSpec {
   image: string;
   cmd: string[];
   workingDir: string;
   binds: string[];
-  networkMode: "none" | "bridge";
+  networkMode: DockerNetworkMode;
   memoryBytes: number;
   nanoCpus: number;
   readOnlyRootfs: boolean;
   capDrop: string[];
+  user?: string;
+  pidsLimit?: number;
+  securityOpt?: string[];
+  tmpfs?: string[];
+  name?: string;
+}
+
+export interface ResolvedDockerIsolation {
+  image: string;
+  networkMode: DockerNetworkMode;
+  readOnlyRootfs: boolean;
+  capDrop: string[];
+  workspaceMode: DockerWorkspaceMode;
+  user?: string;
+  pidsLimit?: number;
+  memoryMb: number;
+  cpus: number;
+  securityOpt: string[];
+  tmpfs: string[];
+  hardened: boolean;
 }
 
 export interface DockerExecHandle {
@@ -292,13 +348,16 @@ async function settleDockerExec(
 }
 
 export interface DockerContainerHandle {
+  id?: string;
   start(): Promise<void>;
   exec(
     command: string,
     opts: { cwd: string; env?: Record<string, string> }
   ): Promise<DockerExecHandle>;
   stop(): Promise<void>;
+  kill?(): Promise<void>;
   remove(): Promise<void>;
+  inspect?(): Promise<{ exists: boolean; running: boolean }>;
 }
 
 export interface DockerClientHandle {
@@ -313,6 +372,8 @@ class DockerodeClient implements DockerClientHandle {
       Image: spec.image,
       Cmd: spec.cmd,
       WorkingDir: spec.workingDir,
+      name: spec.name,
+      User: spec.user,
       HostConfig: {
         Binds: spec.binds,
         NetworkMode: spec.networkMode,
@@ -320,11 +381,22 @@ class DockerodeClient implements DockerClientHandle {
         NanoCpus: spec.nanoCpus,
         ReadonlyRootfs: spec.readOnlyRootfs,
         CapDrop: spec.capDrop,
+        PidsLimit: spec.pidsLimit,
+        SecurityOpt: spec.securityOpt,
+        Tmpfs: spec.tmpfs
+          ? Object.fromEntries(
+              spec.tmpfs.map((entry) => {
+                const [mount, options] = entry.split(":");
+                return [mount, options ?? "rw"];
+              })
+            )
+          : undefined,
       },
     });
     await container.start();
 
     return {
+      id: container.id,
       start: async () => undefined,
       exec: async (command, opts) => {
         const exec = await container.exec({
@@ -384,8 +456,19 @@ class DockerodeClient implements DockerClientHandle {
       stop: async () => {
         await container.stop().catch(() => undefined);
       },
+      kill: async () => {
+        await container.kill().catch(() => undefined);
+      },
       remove: async () => {
         await container.remove({ force: true }).catch(() => undefined);
+      },
+      inspect: async () => {
+        try {
+          const info = await container.inspect();
+          return { exists: true, running: Boolean(info.State?.Running) };
+        } catch {
+          return { exists: false, running: false };
+        }
       },
     };
   }
@@ -393,10 +476,147 @@ class DockerodeClient implements DockerClientHandle {
 
 export interface DockerBackendOptions {
   image?: string;
-  networkMode?: "none" | "bridge";
+  networkMode?: DockerNetworkMode;
   memoryLimitMb?: number;
+  /** Alias for `memoryLimitMb`. */
+  memoryMb?: number;
   cpus?: number;
   client?: DockerClientHandle;
+  /** When set, lifecycle uses the `docker` CLI instead of dockerode. */
+  runner?: DockerCommandRunner;
+  hardened?: boolean;
+  readOnlyRootfs?: boolean;
+  capDrop?: string[];
+  workspaceMode?: DockerWorkspaceMode;
+  user?: string;
+  pidsLimit?: number;
+  securityOpt?: string[];
+  tmpfs?: string[];
+}
+
+export type DockerBackendConfig = DockerBackendOptions;
+
+const DEFAULT_HARDENED_TMPFS = "/tmp:rw,noexec,nosuid,size=64m";
+const DEFAULT_HARDENED_USER = "65534:65534";
+
+export function resolveDockerIsolation(
+  options: DockerBackendOptions = {}
+): ResolvedDockerIsolation {
+  const hardened = options.hardened === true;
+  const readOnlyRootfs = options.readOnlyRootfs ?? true;
+  const tmpfs =
+    options.tmpfs ??
+    (hardened && readOnlyRootfs ? [DEFAULT_HARDENED_TMPFS] : []);
+  return {
+    image: options.image ?? "node:22-alpine",
+    networkMode: options.networkMode ?? "none",
+    readOnlyRootfs,
+    capDrop: options.capDrop ?? ["ALL"],
+    workspaceMode: options.workspaceMode ?? (hardened ? "ro" : "rw"),
+    user: options.user ?? (hardened ? DEFAULT_HARDENED_USER : undefined),
+    pidsLimit: options.pidsLimit ?? (hardened ? 64 : undefined),
+    memoryMb: options.memoryMb ?? options.memoryLimitMb ?? 512,
+    cpus: options.cpus ?? 1,
+    securityOpt:
+      options.securityOpt ?? (hardened ? ["no-new-privileges"] : []),
+    tmpfs,
+    hardened,
+  };
+}
+
+export function buildDockerRunArgs(
+  isolation: ResolvedDockerIsolation,
+  workspacePath: string,
+  containerName: string
+): string[] {
+  const args = [
+    "run",
+    "-d",
+    "--name",
+    containerName,
+    "--network",
+    isolation.networkMode,
+    "--memory",
+    `${isolation.memoryMb}m`,
+    "--cpus",
+    String(isolation.cpus),
+  ];
+  if (isolation.readOnlyRootfs) args.push("--read-only");
+  for (const cap of isolation.capDrop) {
+    args.push("--cap-drop", cap);
+  }
+  if (isolation.user) args.push("--user", isolation.user);
+  if (isolation.pidsLimit !== undefined) {
+    args.push("--pids-limit", String(isolation.pidsLimit));
+  }
+  for (const opt of isolation.securityOpt) {
+    args.push("--security-opt", opt);
+  }
+  for (const mount of isolation.tmpfs) {
+    args.push("--tmpfs", mount);
+  }
+  args.push(
+    "-v",
+    `${workspacePath}:/workspace:${isolation.workspaceMode}`,
+    "-w",
+    "/workspace",
+    isolation.image,
+    "sleep",
+    "infinity"
+  );
+  return args;
+}
+
+export async function defaultDockerRunner(
+  args: string[],
+  opts: { timeoutMs?: number } = {}
+): Promise<DockerCommandResult> {
+  try {
+    const { stdout, stderr } = await execFileAsync("docker", args, {
+      timeout: opts.timeoutMs ?? 30_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return { exitCode: 0, stdout, stderr };
+  } catch (err: unknown) {
+    const e = err as {
+      code?: number | string;
+      stdout?: string;
+      stderr?: string;
+      message?: string;
+    };
+    if (e.code === "ENOENT") {
+      throw new DockerBackendError(
+        "DOCKER_UNAVAILABLE",
+        "DOCKER_UNAVAILABLE: Docker CLI is not installed or not on PATH."
+      );
+    }
+    return {
+      exitCode: typeof e.code === "number" ? e.code : 1,
+      stdout: e.stdout ?? "",
+      stderr: e.stderr ?? e.message ?? "Docker command failed",
+    };
+  }
+}
+
+function classifyDockerFailure(detail: string): DockerBackendError {
+  const text = detail.toLowerCase();
+  if (
+    text.includes("cannot connect") ||
+    text.includes("is the docker daemon running") ||
+    text.includes("no such file") ||
+    text.includes("enoent") ||
+    text.includes("connect enoent") ||
+    text.includes("/var/run/docker.sock")
+  ) {
+    return new DockerBackendError(
+      "DOCKER_UNAVAILABLE",
+      `DOCKER_UNAVAILABLE: ${detail}`
+    );
+  }
+  return new DockerBackendError(
+    "DOCKER_ISOLATION_FAILED",
+    `DOCKER_ISOLATION_FAILED: ${detail}`
+  );
 }
 
 /**
@@ -406,41 +626,132 @@ export interface DockerBackendOptions {
  */
 export class DockerBackend implements ExecutionBackend {
   readonly kind = "docker" as const;
-  private readonly client: DockerClientHandle;
-  private readonly image: string;
-  private readonly networkMode: "none" | "bridge";
-  private readonly memoryLimitMb: number;
-  private readonly cpus: number;
+  private readonly client?: DockerClientHandle;
+  private readonly runner?: DockerCommandRunner;
+  private readonly isolation: ResolvedDockerIsolation;
   private container?: DockerContainerHandle;
+  private containerId?: string;
   private workspacePath = "";
+  private tornDown = false;
 
   constructor(options: DockerBackendOptions = {}) {
-    this.client = options.client ?? new DockerodeClient();
-    this.image = options.image ?? "node:22-alpine";
-    this.networkMode = options.networkMode ?? "none";
-    this.memoryLimitMb = options.memoryLimitMb ?? 512;
-    this.cpus = options.cpus ?? 1;
+    this.isolation = resolveDockerIsolation(options);
+    if (options.runner) {
+      this.runner = options.runner;
+    } else if (options.client) {
+      this.client = options.client;
+    } else {
+      this.client = new DockerodeClient();
+    }
   }
 
   get currentContainer(): DockerContainerHandle | undefined {
     return this.container;
   }
 
+  get id(): string | undefined {
+    return this.containerId;
+  }
+
+  get isolationConfig(): ResolvedDockerIsolation {
+    return this.isolation;
+  }
+
   async init(workspacePath: string): Promise<void> {
     this.workspacePath = path.resolve(workspacePath);
     await fsp.mkdir(this.workspacePath, { recursive: true });
+    this.tornDown = false;
 
-    this.container = await this.client.createContainer({
-      image: this.image,
+    const spec: DockerContainerSpec = {
+      image: this.isolation.image,
       cmd: ["sleep", "infinity"],
       workingDir: "/workspace",
-      binds: [`${this.workspacePath}:/workspace:rw`],
-      networkMode: this.networkMode,
-      memoryBytes: this.memoryLimitMb * 1024 * 1024,
-      nanoCpus: Math.round(this.cpus * 1_000_000_000),
-      readOnlyRootfs: true,
-      capDrop: ["ALL"],
-    });
+      binds: [
+        `${this.workspacePath}:/workspace:${this.isolation.workspaceMode}`,
+      ],
+      networkMode: this.isolation.networkMode,
+      memoryBytes: this.isolation.memoryMb * 1024 * 1024,
+      nanoCpus: Math.round(this.isolation.cpus * 1_000_000_000),
+      readOnlyRootfs: this.isolation.readOnlyRootfs,
+      capDrop: this.isolation.capDrop,
+      user: this.isolation.user,
+      pidsLimit: this.isolation.pidsLimit,
+      securityOpt: this.isolation.securityOpt,
+      tmpfs: this.isolation.tmpfs,
+    };
+
+    try {
+      if (this.runner) {
+        await this.initWithRunner(spec);
+      } else {
+        this.container = await this.client!.createContainer(spec);
+        this.containerId = this.container.id;
+      }
+    } catch (err: unknown) {
+      if (err instanceof DockerBackendError) throw err;
+      const detail = err instanceof Error ? err.message : "Docker start failed";
+      throw classifyDockerFailure(detail);
+    }
+  }
+
+  private async initWithRunner(spec: DockerContainerSpec): Promise<void> {
+    const runner = this.runner!;
+    const name = `vanta-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
+    spec.name = name;
+    const args = buildDockerRunArgs(this.isolation, this.workspacePath, name);
+    const started = await runner(args);
+    if (started.exitCode !== 0) {
+      throw classifyDockerFailure(
+        started.stderr || started.stdout || "docker run failed"
+      );
+    }
+    const containerId = started.stdout.trim() || name;
+    this.containerId = containerId;
+    this.container = {
+      id: containerId,
+      start: async () => undefined,
+      exec: async (command, opts) => {
+        const execArgs = ["exec", "-w", opts.cwd];
+        if (opts.env) {
+          for (const [key, value] of Object.entries(opts.env)) {
+            execArgs.push("-e", `${key}=${value}`);
+          }
+        }
+        execArgs.push(containerId, "/bin/sh", "-c", command);
+        return {
+          output: async () => {
+            const result = await runner(execArgs);
+            return {
+              exitCode: result.exitCode,
+              stdout: result.stdout,
+              stderr: result.stderr,
+            };
+          },
+        };
+      },
+      stop: async () => {
+        await runner(["stop", containerId]);
+      },
+      kill: async () => {
+        await runner(["kill", containerId]);
+      },
+      remove: async () => {
+        await runner(["rm", "-f", containerId]);
+      },
+      inspect: async () => {
+        const inspected = await runner([
+          "inspect",
+          "-f",
+          "{{.State.Running}}",
+          containerId,
+        ]);
+        if (inspected.exitCode !== 0) return { exists: false, running: false };
+        return {
+          exists: true,
+          running: inspected.stdout.trim() === "true",
+        };
+      },
+    };
   }
 
   async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
@@ -467,17 +778,50 @@ export class DockerBackend implements ExecutionBackend {
   }
 
   async writeFile(relPath: string, content: string): Promise<void> {
+    if (this.isolation.workspaceMode === "ro") {
+      throw new Error("Workspace is mounted read-only.");
+    }
     const target = resolveWithin(this.workspacePath, relPath);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await fsp.writeFile(target, content, "utf8");
   }
 
   async teardown(): Promise<void> {
+    const id = this.containerId;
     if (this.container) {
-      await this.container.stop();
+      await this.container.kill?.().catch(() => undefined);
+      await this.container.stop().catch(() => undefined);
       await this.container.remove();
       this.container = undefined;
+    } else if (this.runner && id) {
+      await this.runner(["kill", id]).catch(() => undefined);
+      await this.runner(["rm", "-f", id]);
     }
+    this.tornDown = true;
+  }
+
+  async isRunning(): Promise<boolean> {
+    if (!this.containerId && !this.container) return false;
+    if (this.container?.inspect) {
+      const info = await this.container.inspect();
+      return info.exists && info.running;
+    }
+    if (this.runner && this.containerId) {
+      const inspected = await this.runner([
+        "inspect",
+        "-f",
+        "{{.State.Running}}",
+        this.containerId,
+      ]);
+      if (inspected.exitCode !== 0) return false;
+      return inspected.stdout.trim() === "true";
+    }
+    return Boolean(this.container) && !this.tornDown;
+  }
+
+  async verifyTerminated(): Promise<boolean> {
+    if (!this.containerId && !this.container) return true;
+    return !(await this.isRunning());
   }
 }
 
@@ -789,5 +1133,13 @@ export class SshBackend implements ExecutionBackend {
     this.client?.end();
     this.client = undefined;
     this.remoteWorkspaceReal = "";
+  }
+
+  async isRunning(): Promise<boolean> {
+    return Boolean(this.client);
+  }
+
+  async verifyTerminated(): Promise<boolean> {
+    return !this.client;
   }
 }

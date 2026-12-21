@@ -15,6 +15,7 @@ import {
 } from "@vanta-prime/verify";
 import type {
   ChatMessage,
+  ExecutionBackendName,
   LlmCompletionResponse,
   LlmProvider,
   RegisteredTool,
@@ -71,6 +72,33 @@ export interface RuntimeConfig {
   onPostCheckFailure?: (event: PostCheckFailureEvent) => void;
   /** Content-addressed snapshot store used for post-check rollback. */
   snapshots?: SnapshotStore;
+  /**
+   * Default execution backend for policy evaluation and verification.
+   * Tools may override this. Unspecified values resolve to `"local"`.
+   */
+  backend?: ExecutionBackendName;
+}
+
+export function resolveExecutionBackend(
+  tool: Pick<RegisteredTool, "backend" | "resolveBackend">,
+  args: Record<string, unknown>,
+  runtimeBackend?: ExecutionBackendName
+): ExecutionBackendName {
+  const resolved = tool.resolveBackend?.(args);
+  if (resolved === "local" || resolved === "docker" || resolved === "ssh") {
+    return resolved;
+  }
+  if (tool.backend === "local" || tool.backend === "docker" || tool.backend === "ssh") {
+    return tool.backend;
+  }
+  if (
+    runtimeBackend === "local" ||
+    runtimeBackend === "docker" ||
+    runtimeBackend === "ssh"
+  ) {
+    return runtimeBackend;
+  }
+  return "local";
 }
 
 export type VerificationEventStatus =
@@ -586,6 +614,7 @@ export class AgentRuntime {
     const policyArgs = tool.policyArgs
       ? await tool.policyArgs(call.arguments)
       : call.arguments;
+    const backend = resolveExecutionBackend(tool, policyArgs, this.cfg.backend);
     const ctx = {
       agentId,
       sessionId: params.sessionId,
@@ -593,7 +622,7 @@ export class AgentRuntime {
       requiredCapability: tool.requiredCapability,
       requiredCapabilities: tool.requiredCapabilities,
       args: policyArgs,
-      backend: "local" as const,
+      backend,
       regulatoryMode: params.settings.regulatory.enabled,
     };
 
@@ -738,7 +767,8 @@ export class AgentRuntime {
     params: RunTurnParams,
     agentId: string,
     tool: RegisteredTool,
-    approvalSatisfied: boolean
+    approvalSatisfied: boolean,
+    backend: ExecutionBackendName
   ): ToolVerificationContext {
     return {
       sessionId: params.sessionId,
@@ -746,7 +776,7 @@ export class AgentRuntime {
       origin: agentId,
       workspaceRoot: this.cfg.workspaceRoot,
       regulatoryMode: params.settings.regulatory.enabled,
-      backend: "local",
+      backend,
       requiredCapability: tool.requiredCapability,
       requiredCapabilities: tool.requiredCapabilities,
       signal: params.signal,
@@ -768,7 +798,7 @@ export class AgentRuntime {
       requiredCapability?: RegisteredTool["requiredCapability"];
       requiredCapabilities?: RegisteredTool["requiredCapabilities"];
       args: Record<string, unknown>;
-      backend: "local";
+      backend: ExecutionBackendName;
       regulatoryMode: boolean;
     };
     messages: ChatMessage[];
@@ -831,7 +861,8 @@ export class AgentRuntime {
           input.params,
           input.agentId,
           input.tool,
-          approvalSatisfied
+          approvalSatisfied,
+          input.policyCtx.backend
         )
       );
 
@@ -1046,7 +1077,13 @@ export class AgentRuntime {
       input.proposal,
       input.tool,
       input.result,
-      this.verificationContext(input.params, input.agentId, input.tool, true)
+      this.verificationContext(
+        input.params,
+        input.agentId,
+        input.tool,
+        true,
+        resolveExecutionBackend(input.tool, input.proposal.args, this.cfg.backend)
+      )
     );
     if (post.passed) return;
 

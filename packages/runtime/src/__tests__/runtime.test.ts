@@ -105,6 +105,56 @@ describe("AgentRuntime tool loop", () => {
     expect(result.output).toBe("Finished.");
   });
 
+  it("passes the declared execution backend to policy evaluation instead of hardcoding local", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { capabilities: { "filesystem.readWorkspace": { enabled: true, approval: "allow" } } },
+      dir
+    );
+    const { provider } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "fs_read", arguments: { path: "notes.txt" } }],
+      },
+      { content: "Finished.", toolCalls: [] },
+    ]);
+    const policy = new PolicyEngine(settings);
+    const evaluate = vi.spyOn(policy, "evaluate");
+    const redact = vi.spyOn(policy, "redactOutput");
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      provider,
+      policy,
+      backend: "docker",
+    });
+    runtime.registerTool({
+      name: "fs_read",
+      description: "Read a workspace file",
+      requiredCapability: "filesystem.readWorkspace",
+      backend: "docker",
+      parameters: { type: "object", properties: { path: { type: "string" } } },
+      execute: async () => "file contents",
+    });
+
+    await runtime.runTurn({
+      sessionId: "s-docker",
+      userPrompt: "read notes.txt",
+      settings,
+    });
+
+    expect(evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: "fs_read", backend: "docker" })
+    );
+    expect(redact).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: "fs_read", backend: "docker" }),
+      "file contents"
+    );
+    expect(
+      evaluate.mock.calls.every((call) => call[0]?.backend !== "local")
+    ).toBe(true);
+  });
+
   it("executes allowed tools and scrubs secrets from tool output before the model sees it", async () => {
     const settings = applySettingsPatch(
       loadDefaultSettings(dir),

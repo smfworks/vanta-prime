@@ -6,6 +6,8 @@ import type {
   ToolVerifyFn,
 } from "@vanta-prime/verify";
 
+export type ExecutionBackendName = "local" | "docker" | "ssh";
+
 export type {
   PropertyCheckResult,
   ToolPostVerifyFn,
@@ -50,6 +52,12 @@ export interface RegisteredTool {
   requiredCapability?: CapabilityKey;
   requiredCapabilities?: CapabilityKey[];
   parameters: Record<string, unknown>;
+  /** Execution backend this tool runs on. Defaults to the runtime backend, then `"local"`. */
+  backend?: ExecutionBackendName;
+  /** Resolve the active backend from call arguments (for example `subagent_spawn`). */
+  resolveBackend?: (
+    args: Record<string, unknown>
+  ) => ExecutionBackendName | undefined;
   /** Enrich policy and approval metadata without changing model-visible args. */
   policyArgs?: (
     args: Record<string, unknown>
