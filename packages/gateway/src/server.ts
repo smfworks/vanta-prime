@@ -22,6 +22,7 @@ import {
   SETTINGS_UPDATED_CODE,
   SettingsValidationError,
   createSelfModifyTicket,
+  hashSelfModifyArgs,
   type ApprovalMode,
   type CallerOrigin,
   type CapabilityKey,
@@ -79,14 +80,23 @@ import {
   createProposal,
   fallbackDirective,
   restoreSnapshot,
+  type FailureClass,
   type SnapshotRecord,
 } from "@vanta-prime/verify";
+import {
+  LessonsStore,
+  LessonStoreError,
+  type LessonEvidenceRef,
+  type LessonListFilter,
+  type LessonScope,
+  type LessonStatus,
+} from "@vanta-prime/improve";
 import {
   ApprovalBroker,
   approvalBackendForRequest,
 } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
-import { captureFailureEvidence } from "./evidenceCapture.js";
+import { captureFailureEvidence, createPolicyScrubber } from "./evidenceCapture.js";
 import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
 import { ApprovalStore } from "./approvalStore.js";
@@ -378,6 +388,29 @@ export async function createGateway(
   });
   const evidenceStore = new EvidenceStore({ workspaceRoot });
   const evidenceServices = { store: evidenceStore, policy, audit };
+  const lessonsStore = new LessonsStore({
+    workspaceRoot,
+    snapshots,
+    audit,
+    isLockdownActive: () => lockdown.active,
+    scrubFn: createPolicyScrubber(policy, {
+      sessionId: "gateway",
+      agentId: "operator",
+      toolName: "improve.lessons",
+    }),
+    verifyEvidence: (ref) => {
+      const row = evidenceStore.get(ref.evidenceId);
+      if (!row || !row.integrity.ok) return false;
+      if (row.record.evidenceSha256 !== ref.evidenceSha256) return false;
+      if (!evidenceStore.verifyIntegrity(row.record).ok) return false;
+      if (ref.auditHash) {
+        const inEvidence = row.record.auditRefs.some((auditRef) => auditRef.hash === ref.auditHash);
+        const inAudit = audit.tail(200).some((event) => event.entryHash === ref.auditHash);
+        if (!inEvidence && !inAudit) return false;
+      }
+      return true;
+    },
+  });
   const evidenceJobs: Array<Promise<unknown>> = [];
   const enqueueEvidence = (
     input: Parameters<typeof captureFailureEvidence>[1]
@@ -1221,6 +1254,7 @@ export async function createGateway(
     verifier,
     policy,
     evidenceStore,
+    lessonsStore,
     audit,
     skillValidator: (raw, folderName) => {
       const validated = validateSkillMarkdown(raw, folderName);
@@ -1552,6 +1586,113 @@ export async function createGateway(
     id: string | number | null | undefined,
     params: Record<string, unknown>
   ) => Promise<void> | void;
+
+  function isFailureClass(value: unknown): value is FailureClass {
+    return (
+      value === "bad_input" ||
+      value === "timeout" ||
+      value === "missing_capability" ||
+      value === "permission_denied" ||
+      value === "unread_output"
+    );
+  }
+
+  function isLessonScope(value: unknown): value is LessonScope {
+    return value === "skill" || value === "memory" || value === "prompt" || value === "workflow";
+  }
+
+  function isLessonStatus(value: unknown): value is LessonStatus {
+    return value === "active" || value === "archived" || value === "superseded";
+  }
+
+  function parseLessonFilter(params: Record<string, unknown>): LessonListFilter {
+    const filter: LessonListFilter = {};
+    if (isLessonScope(params.scope)) filter.scope = params.scope;
+    if (isFailureClass(params.failureClass)) filter.failureClass = params.failureClass;
+    if (isLessonStatus(params.status)) filter.status = params.status;
+    if (typeof params.limit === "number" && Number.isFinite(params.limit)) {
+      filter.limit = params.limit;
+    }
+    return filter;
+  }
+
+  function parseEvidenceRefs(value: unknown): LessonEvidenceRef[] {
+    if (!Array.isArray(value)) return [];
+    const refs: LessonEvidenceRef[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const row = item as Record<string, unknown>;
+      if (typeof row.evidenceId !== "string" || typeof row.evidenceSha256 !== "string") {
+        continue;
+      }
+      const ref: LessonEvidenceRef = {
+        evidenceId: row.evidenceId.trim(),
+        evidenceSha256: row.evidenceSha256.trim(),
+      };
+      if (typeof row.auditHash === "string" && row.auditHash.trim()) {
+        ref.auditHash = row.auditHash.trim();
+      }
+      refs.push(ref);
+    }
+    return refs;
+  }
+
+  function parseLessonRecordInput(params: Record<string, unknown>): {
+    scope: LessonScope;
+    failureClass: FailureClass;
+    title: string;
+    pattern: string;
+    guidance: string;
+    targetRef?: string;
+    evidenceRefs: LessonEvidenceRef[];
+  } {
+    if (!isLessonScope(params.scope)) {
+      throw new LessonStoreError("INVALID_LESSON", "scope must be skill, memory, prompt, or workflow.");
+    }
+    if (!isFailureClass(params.failureClass)) {
+      throw new LessonStoreError("INVALID_LESSON", "failureClass is required.");
+    }
+    if (typeof params.title !== "string" || typeof params.pattern !== "string" || typeof params.guidance !== "string") {
+      throw new LessonStoreError("INVALID_LESSON", "title, pattern, and guidance are required.");
+    }
+    const input: {
+      scope: LessonScope;
+      failureClass: FailureClass;
+      title: string;
+      pattern: string;
+      guidance: string;
+      targetRef?: string;
+      evidenceRefs: LessonEvidenceRef[];
+    } = {
+      scope: params.scope,
+      failureClass: params.failureClass,
+      title: params.title,
+      pattern: params.pattern,
+      guidance: params.guidance,
+      evidenceRefs: parseEvidenceRefs(params.evidenceRefs),
+    };
+    if (typeof params.targetRef === "string" && params.targetRef.trim()) {
+      input.targetRef = params.targetRef.trim();
+    }
+    return input;
+  }
+
+  function sendLessonError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown
+  ): void {
+    if (err instanceof LessonStoreError) {
+      sendError(ws, id, -32602, err.message);
+      return;
+    }
+    sendError(
+      ws,
+      id,
+      -32603,
+      err instanceof Error ? err.message : "Lesson operation failed."
+    );
+  }
 
   const handlers: Record<string, Handler> = {
     "system.status"(ws, id) {
@@ -1912,6 +2053,140 @@ export async function createGateway(
       const evidenceId =
         typeof params.evidenceId === "string" ? params.evidenceId.trim() : undefined;
       sendResult(ws, id, evidenceStore.verify(evidenceId || undefined));
+    },
+
+    "improve.lessons.list"(ws, id, params) {
+      const filter = parseLessonFilter(params);
+      const lessons = lessonsStore.list(filter);
+      sendResult(ws, id, {
+        lessons,
+        advisory: lessonsStore.formatSuggestionsAsUntrustedData(lessons),
+        suggestOnly: true,
+      });
+    },
+
+    "improve.lessons.get"(ws, id, params) {
+      const lessonId = typeof params.lessonId === "string" ? params.lessonId.trim() : "";
+      if (!lessonId) {
+        sendError(ws, id, -32602, "lessonId is required.");
+        return;
+      }
+      const lesson = lessonsStore.get(lessonId);
+      if (!lesson) {
+        sendError(ws, id, -32602, `Unknown lesson '${lessonId}'.`);
+        return;
+      }
+      sendResult(ws, id, {
+        lesson,
+        advisory: lessonsStore.formatSuggestionsAsUntrustedData([lesson]),
+        suggestOnly: true,
+      });
+    },
+
+    "improve.lessons.search"(ws, id, params) {
+      const query = typeof params.query === "string" ? params.query : "";
+      if (!query.trim()) {
+        sendError(ws, id, -32602, "query is required.");
+        return;
+      }
+      const lessons = lessonsStore.search(query, parseLessonFilter(params));
+      sendResult(ws, id, {
+        lessons,
+        advisory: lessonsStore.formatSuggestionsAsUntrustedData(lessons),
+        suggestOnly: true,
+      });
+    },
+
+    async "improve.lessons.record"(ws, id, params) {
+      try {
+        const input = parseLessonRecordInput(params);
+        const proposalArgs = {
+          scope: input.scope,
+          failureClass: input.failureClass,
+          title: input.title,
+          pattern: input.pattern,
+          guidance: input.guidance,
+          targetRef: input.targetRef ?? null,
+          evidenceRefs: input.evidenceRefs,
+        };
+        const ticket = createSelfModifyTicket({
+          argsSha256: hashSelfModifyArgs(proposalArgs),
+          proposalId: `lsnprop_${crypto.randomBytes(8).toString("hex")}`,
+        });
+        const lesson = await lessonsStore.record(input, {
+          sessionId: "gateway",
+          agentId: originFor(ws),
+          toolName: "improve.lessons.record",
+          ticket,
+          proposalArgs,
+          proposalId: ticket.proposalId,
+        });
+        audit.append({
+          sessionId: "gateway",
+          agentId: originFor(ws),
+          toolName: "improve.lessons.record",
+          hookId: "improve",
+          outcome: "allow",
+          code: "LESSON_RECORDED",
+          reason: JSON.stringify({
+            lessonId: lesson.lessonId,
+            contentSha256: lesson.contentSha256,
+            evidenceSha256s: lesson.evidenceRefs.map((ref) => ref.evidenceSha256),
+            snapshotId: lesson.snapshotId ?? null,
+          }),
+          evidenceSha256: lesson.evidenceRefs[0]?.evidenceSha256,
+        });
+        sendResult(ws, id, {
+          lesson,
+          advisory: lessonsStore.formatSuggestionsAsUntrustedData([lesson]),
+          suggestOnly: true,
+        });
+      } catch (err: unknown) {
+        sendLessonError(ws, id, err);
+      }
+    },
+
+    async "improve.lessons.archive"(ws, id, params) {
+      const lessonId = typeof params.lessonId === "string" ? params.lessonId.trim() : "";
+      const reason =
+        typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "archived by operator";
+      if (!lessonId) {
+        sendError(ws, id, -32602, "lessonId is required.");
+        return;
+      }
+      try {
+        const proposalArgs = { lessonId, reason };
+        const ticket = createSelfModifyTicket({
+          argsSha256: hashSelfModifyArgs(proposalArgs),
+          proposalId: `lsnprop_${crypto.randomBytes(8).toString("hex")}`,
+        });
+        const lesson = await lessonsStore.archive(lessonId, reason, {
+          sessionId: "gateway",
+          agentId: originFor(ws),
+          toolName: "improve.lessons.archive",
+          ticket,
+          proposalArgs,
+          proposalId: ticket.proposalId,
+        });
+        audit.append({
+          sessionId: "gateway",
+          agentId: originFor(ws),
+          toolName: "improve.lessons.archive",
+          hookId: "improve",
+          outcome: "allow",
+          code: "LESSON_ARCHIVED",
+          reason: JSON.stringify({
+            lessonId: lesson.lessonId,
+            contentSha256: lesson.contentSha256,
+            snapshotId: lesson.snapshotId ?? null,
+          }),
+        });
+        sendResult(ws, id, { lesson, suggestOnly: true });
+      } catch (err: unknown) {
+        sendLessonError(ws, id, err);
+      }
     },
 
     "integrity.status"(ws, id) {
@@ -2945,6 +3220,7 @@ export async function createGateway(
     await plugins.shutdownAll();
     await subagents.teardownAll();
     memory.close();
+    lessonsStore.close();
     registry.close();
     await browserAutomation.close();
     await new Promise<void>((resolve) => {

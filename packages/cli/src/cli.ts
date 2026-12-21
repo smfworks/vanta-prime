@@ -47,6 +47,7 @@ import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { cmdPersistent } from "./persistent.js";
 import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
+import { cmdImproveLessons } from "./improve.js";
 import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
@@ -897,6 +898,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "evidence get":
       case "evidence verify":
         return await cmdEvidence(layout, flags, command[1] ?? "", rest);
+      case "improve lessons list":
+      case "improve lessons search":
+      case "improve lessons get":
+      case "improve lessons archive":
+        return await cmdImproveLessons(layout, flags, command[2] ?? "", rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -922,6 +928,12 @@ export async function runCli(argv: string[]): Promise<number> {
         );
       case "evidence":
         return fail("Usage: vanta evidence list | get <id> | verify [id]", flags.json);
+      case "improve":
+      case "improve lessons":
+        return fail(
+          "Usage: vanta improve lessons list | search <query> | get <id> | archive <id>",
+          flags.json
+        );
       default: {
         return fail(`Unknown command: ${key}\n\n${HELP_TEXT}`, flags.json);
       }
