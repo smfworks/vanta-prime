@@ -3246,3 +3246,73 @@ describe("web_fetch SSRF and streaming protections", () => {
     }
   );
 });
+
+describe("snapshot store and protected control paths", () => {
+  it("records fs_write snapshots and blocks model reads of snapshots and evidence", async () => {
+    const toolMessages: string[] = [];
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "before");
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-write",
+            name: "fs_write",
+            arguments: { path: "notes.txt", content: "after" },
+          },
+          {
+            id: "tc-read-snap",
+            name: "fs_read",
+            arguments: { path: "snapshots/index.json" },
+          },
+          {
+            id: "tc-read-ev",
+            name: "fs_read",
+            arguments: { path: "evidence/missing.json" },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("agent.prompt", {
+      sessionId: "snap-protect",
+      prompt: "write and probe protected paths",
+    });
+
+    expect(fs.readFileSync(path.join(workspace, "notes.txt"), "utf8")).toBe("after");
+    const listed = await c.rpc("snapshot.list");
+    const snapshots = (
+      listed.result as { snapshots: Array<{ id: string; path: string; toolName: string }> }
+    ).snapshots;
+    expect(snapshots.length).toBeGreaterThan(0);
+    expect(snapshots[0]?.path).toBe("notes.txt");
+    expect(snapshots[0]?.toolName).toBe("fs_write");
+
+    const snapFile = snapshots[0]!;
+    const blobDir = path.join(workspace, "snapshots");
+    const blob = fs
+      .readdirSync(blobDir)
+      .find((name) => /^[a-f0-9]{64}$/.test(name));
+    expect(blob).toBeTruthy();
+    expect(fs.statSync(path.join(blobDir, blob!)).mode & 0o777).toBe(0o600);
+
+    const output = toolMessages.join("\n");
+    expect(output).toMatch(/protected control path|SENSITIVE_FILE_BLOCKED|sensitive credential path/i);
+    expect(output).not.toContain("before");
+
+    const restored = await c.rpc("snapshot.restore", { snapshotId: snapFile.id });
+    expect(restored.result).toMatchObject({ restored: true, path: "notes.txt" });
+    expect(fs.readFileSync(path.join(workspace, "notes.txt"), "utf8")).toBe("before");
+  });
+});

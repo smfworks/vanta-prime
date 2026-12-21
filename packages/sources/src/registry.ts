@@ -21,6 +21,8 @@ export interface IngestTextParams {
   kind?: SourceRecord["kind"];
   /** Optional provenance hash of the original bytes (e.g. a file on disk). */
   contentSha256?: string;
+  /** Exact payload whose SHA-256 is stored as the source-level digest. */
+  hashedContent?: string;
 }
 
 export interface IngestFileParams {
@@ -89,7 +91,8 @@ export class ValidatedSourceRegistry {
         sha256 TEXT NOT NULL,
         approved_by TEXT NOT NULL,
         approved_at TEXT NOT NULL,
-        kind TEXT NOT NULL DEFAULT 'local_corpus'
+        kind TEXT NOT NULL DEFAULT 'local_corpus',
+        hashed_content TEXT
       );
 
       CREATE TABLE IF NOT EXISTS source_chunks (
@@ -110,6 +113,16 @@ export class ValidatedSourceRegistry {
         tokenize = 'porter unicode61'
       );
     `);
+    this.ensureHashedContentColumn();
+  }
+
+  private ensureHashedContentColumn(): void {
+    const columns = this.db
+      .prepare("PRAGMA table_info(sources)")
+      .all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "hashed_content")) {
+      this.db.exec("ALTER TABLE sources ADD COLUMN hashed_content TEXT");
+    }
   }
 
   ingestText(params: IngestTextParams): { source: SourceRecord; chunkCount: number } {
@@ -145,8 +158,8 @@ export class ValidatedSourceRegistry {
 
       this.db
         .prepare(
-          `INSERT INTO sources (id, title, uri, version, effective_date, sha256, approved_by, approved_at, kind)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO sources (id, title, uri, version, effective_date, sha256, approved_by, approved_at, kind, hashed_content)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              uri = excluded.uri,
@@ -155,7 +168,8 @@ export class ValidatedSourceRegistry {
              sha256 = excluded.sha256,
              approved_by = excluded.approved_by,
              approved_at = excluded.approved_at,
-             kind = excluded.kind`
+             kind = excluded.kind,
+             hashed_content = excluded.hashed_content`
         )
         .run(
           record.id,
@@ -166,7 +180,8 @@ export class ValidatedSourceRegistry {
           record.sha256,
           record.approvedBy,
           record.approvedAt,
-          record.kind
+          record.kind,
+          params.hashedContent ?? params.text
         );
 
       const insertChunk = this.db.prepare(
@@ -208,6 +223,7 @@ export class ValidatedSourceRegistry {
       text,
       uri,
       contentSha256: sha256Hex(raw),
+      hashedContent: raw,
     });
   }
 
@@ -309,9 +325,15 @@ export class ValidatedSourceRegistry {
   }
 
   /**
-   * Recomputes every stored chunk hash to confirm the index was not altered.
+   * Recomputes chunk hashes and source-level SHA-256 digests to confirm the
+   * index was not altered.
    */
-  verifyIntegrity(sourceId?: string): { ok: boolean; checked: number; badChunkIds: number[] } {
+  verifyIntegrity(sourceId?: string): {
+    ok: boolean;
+    checked: number;
+    badChunkIds: number[];
+    badSourceIds: string[];
+  } {
     const rows = sourceId
       ? (this.db
           .prepare("SELECT id, text, sha256 FROM source_chunks WHERE source_id = ?")
@@ -326,7 +348,39 @@ export class ValidatedSourceRegistry {
     for (const row of rows) {
       if (sha256Hex(row.text) !== row.sha256) badChunkIds.push(row.id);
     }
-    return { ok: badChunkIds.length === 0, checked: rows.length, badChunkIds };
+
+    const sourceRows = sourceId
+      ? (this.db
+          .prepare("SELECT id, sha256, hashed_content FROM sources WHERE id = ?")
+          .all(sourceId) as Array<{
+          id: string;
+          sha256: string;
+          hashed_content: string | null;
+        }>)
+      : (this.db
+          .prepare("SELECT id, sha256, hashed_content FROM sources")
+          .all() as Array<{
+          id: string;
+          sha256: string;
+          hashed_content: string | null;
+        }>);
+
+    const badSourceIds: string[] = [];
+    for (const source of sourceRows) {
+      if (
+        typeof source.hashed_content !== "string" ||
+        sha256Hex(source.hashed_content) !== source.sha256
+      ) {
+        badSourceIds.push(source.id);
+      }
+    }
+
+    return {
+      ok: badChunkIds.length === 0 && badSourceIds.length === 0,
+      checked: rows.length,
+      badChunkIds,
+      badSourceIds,
+    };
   }
 
   close(): void {

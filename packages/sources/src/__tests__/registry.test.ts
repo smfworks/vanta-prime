@@ -201,4 +201,27 @@ describe("ValidatedSourceRegistry", () => {
     expect(check.badChunkIds.length).toBeGreaterThan(0);
     expect(crypto.createHash("sha256").update("x").digest("hex")).toHaveLength(64);
   });
+
+  it("detects source-level SHA-256 tampering through verifyIntegrity", () => {
+    registry.ingestText({
+      id: "SRC-005",
+      title: "Source hash",
+      text: SAMPLE,
+      uri: "file:///s.md",
+      approvedBy: "ops",
+    });
+    expect(registry.verifyIntegrity("SRC-005")).toMatchObject({
+      ok: true,
+      badSourceIds: [],
+    });
+
+    const dbFile = path.join(dir, "sources.db");
+    const raw = new Database(dbFile);
+    raw.prepare("UPDATE sources SET sha256 = ? WHERE id = 'SRC-005'").run("0".repeat(64));
+    raw.close();
+
+    const check = registry.verifyIntegrity("SRC-005");
+    expect(check.ok).toBe(false);
+    expect(check.badSourceIds).toContain("SRC-005");
+  });
 });

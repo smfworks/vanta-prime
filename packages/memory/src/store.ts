@@ -1,7 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { writeFileWithinRoot, type PolicyEngine } from "@vanta-prime/policy";
+import {
+  enforceSelfModifyGate,
+  hashSelfModifyArgs,
+  readFileWithinRoot,
+  stageAndCommitWithinRoot,
+  type PolicyEngine,
+  type SelfModifyTicket,
+} from "@vanta-prime/policy";
+import {
+  SnapshotStore,
+  readWorkspaceFileBytes,
+} from "@vanta-prime/verify";
+import {
+  formatMemoryProvenanceHeader,
+  verifyMemoryNoteContent,
+} from "./content.js";
 
 export interface SessionTurnRecord {
   sessionId: string;
@@ -22,6 +37,7 @@ export interface SearchHit {
 export interface MemoryStoreOptions {
   /** Override the SQLite path (defaults to <workspaceRoot>/vanta.db). */
   dbPath?: string;
+  snapshots?: SnapshotStore;
 }
 
 const QUERY_STOP_WORDS = new Set([
@@ -63,6 +79,7 @@ export class MemoryStore {
   private readonly sessionsDir: string;
   private readonly notesDir: string;
   private readonly memoryFile: string;
+  private readonly snapshots: SnapshotStore;
 
   constructor(
     private readonly workspaceRoot: string,
@@ -72,6 +89,12 @@ export class MemoryStore {
     this.sessionsDir = path.resolve(workspaceRoot, "sessions");
     this.notesDir = path.resolve(workspaceRoot, "notes");
     this.memoryFile = path.resolve(workspaceRoot, "MEMORY.md");
+    this.snapshots =
+      options.snapshots ??
+      new SnapshotStore({
+        workspaceRoot: path.resolve(workspaceRoot),
+        auditLog: policy.getAuditLog(),
+      });
 
     const dbPath = options.dbPath ?? path.resolve(workspaceRoot, "vanta.db");
     this.db = new Database(dbPath);
@@ -175,7 +198,16 @@ export class MemoryStore {
     regulatoryMode: boolean;
     /** Runtime already evaluated memory_write and any operator approval. */
     skipPolicy?: boolean;
-  }): Promise<{ written: boolean; path?: string; blockedReason?: string }> {
+    verificationTicket?: SelfModifyTicket;
+    proposalArgs?: Record<string, unknown>;
+    proposalId?: string;
+  }): Promise<{
+    written: boolean;
+    path?: string;
+    blockedReason?: string;
+    code?: string;
+    snapshotId?: string;
+  }> {
     const today = new Date().toISOString().slice(0, 10);
     const relPath =
       params.target === "curated"
@@ -209,17 +241,64 @@ export class MemoryStore {
       }
     }
 
-    const entry = `\n## ${params.heading} (${new Date().toISOString()})\n${params.content.trim()}\n`;
-    const writeResult = await writeFileWithinRoot(
+    const contentCheck = verifyMemoryNoteContent(params.heading, params.content);
+    if (!contentCheck.passed) {
+      return {
+        written: false,
+        blockedReason: contentCheck.reason ?? "Memory note failed content checks.",
+      };
+    }
+
+    const proposalArgs = params.proposalArgs ?? {
+      target: params.target,
+      heading: params.heading,
+      content: params.content,
+    };
+    const gate = enforceSelfModifyGate({
+      ticket: params.verificationTicket,
+      argsSha256: hashSelfModifyArgs(proposalArgs),
+      audit: this.policy.getAuditLog(),
+      sessionId: params.sessionId,
+      agentId: params.agentId,
+      toolName: "memory_write",
+    });
+    if (!gate.ok) {
+      return { written: false, blockedReason: gate.reason, code: gate.code };
+    }
+
+    const timestamp = new Date().toISOString();
+    const provenance = formatMemoryProvenanceHeader({
+      sessionId: params.sessionId,
+      proposalId: params.proposalId ?? gate.ticket.proposalId,
+      timestamp,
+    });
+    const entry = `\n## ${params.heading} (${timestamp})\n${provenance}\n${params.content.trim()}\n`;
+
+    const existing = await readFileWithinRoot(this.workspaceRoot, relPath);
+    if (!existing.ok) {
+      return { written: false, blockedReason: existing.reason };
+    }
+    const nextContent = `${existing.content ?? ""}${entry}`;
+    const beforeBytes = readWorkspaceFileBytes(this.workspaceRoot, relPath);
+    const writeResult = await stageAndCommitWithinRoot(
       this.workspaceRoot,
       relPath,
-      entry,
-      "append"
+      nextContent
     );
     if (!writeResult.ok) {
       return { written: false, blockedReason: writeResult.reason };
     }
-    return { written: true, path: relPath };
+
+    const snapshot = this.snapshots.takeSnapshot({
+      path: relPath,
+      beforeContent: beforeBytes,
+      afterContent: nextContent,
+      sessionId: params.sessionId,
+      agentId: params.agentId,
+      toolName: "memory_write",
+      proposalId: params.proposalId ?? gate.ticket.proposalId,
+    });
+    return { written: true, path: relPath, snapshotId: snapshot.id };
   }
 
   async readDatedNotes(date: string): Promise<string> {

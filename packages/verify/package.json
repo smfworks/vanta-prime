@@ -13,6 +13,8 @@
     "@vanta-prime/policy": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0"
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.0",
+    "better-sqlite3": "^13.2.0"
   }
 }

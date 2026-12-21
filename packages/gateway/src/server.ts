@@ -40,7 +40,12 @@ import {
   type SubagentManagerOptions,
 } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
-import { Verifier } from "@vanta-prime/verify";
+import {
+  SnapshotStore,
+  Verifier,
+  restoreSnapshot,
+  type SnapshotRecord,
+} from "@vanta-prime/verify";
 import {
   ApprovalBroker,
   approvalBackendForRequest,
@@ -192,10 +197,17 @@ export async function createGateway(
   const registry = new ValidatedSourceRegistry(
     path.join(workspaceRoot, "sources.db")
   );
-  const skills = new SkillRegistry(workspaceRoot, policy);
+  let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
+  const snapshots = new SnapshotStore({
+    workspaceRoot,
+    auditLog: audit,
+    onTaken: (snapshot) => snapshotTakenHook?.(snapshot),
+  });
+  const skills = new SkillRegistry(workspaceRoot, policy, snapshots);
   await skills.reloadIndex();
   const memory = new MemoryStore(workspaceRoot, policy, {
     dbPath: path.join(workspaceRoot, "vanta.db"),
+    snapshots,
   });
   const provider =
     options.provider ??
@@ -223,6 +235,7 @@ export async function createGateway(
     memory,
     registry,
     verifier,
+    snapshots,
     onVerificationEvent: (event: VerificationEvent) => {
       broadcast("agent.verdict", { ...event });
     },
@@ -521,7 +534,13 @@ export async function createGateway(
     onCronChanged: () => broadcast("cronChanged", { jobs: scheduler.listJobs() }),
     getNetworkAllowlist: () => settings.network.allowlist,
     webFetch: options.webFetch,
+    snapshots,
+    workspaceRoot,
   });
+
+  snapshotTakenHook = (snapshot) => {
+    broadcast("snapshot.taken", { snapshot });
+  };
 
   function nextSourceId(): string {
     let max = 100;
@@ -784,6 +803,33 @@ export async function createGateway(
 
     "audit.verify"(ws, id) {
       sendResult(ws, id, audit.verifyChain());
+    },
+
+    "snapshot.list"(ws, id) {
+      sendResult(ws, id, { snapshots: snapshots.listSnapshots() });
+    },
+
+    async "snapshot.restore"(ws, id, params) {
+      const snapshotId =
+        typeof params.snapshotId === "string" ? params.snapshotId.trim() : "";
+      if (!snapshotId) {
+        sendError(ws, id, -32602, "snapshotId is required.");
+        return;
+      }
+      const result = await restoreSnapshot(snapshotId, {
+        workspaceRoot,
+        auditLog: audit,
+        sessionId: "gateway",
+        agentId: originFor(ws),
+      });
+      if (result.restored) {
+        broadcast("snapshot.restored", {
+          snapshotId: result.snapshotId,
+          path: result.path,
+          evidenceSha256: result.evidenceSha256,
+        });
+      }
+      sendResult(ws, id, result);
     },
 
     "approval.list"(ws, id) {
