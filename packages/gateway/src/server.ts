@@ -65,6 +65,18 @@ import {
 import { registerCoreTools } from "./tools.js";
 import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
+import { ApprovalStore } from "./approvalStore.js";
+import {
+  corsHeadersForOrigin,
+  evaluateOrigin,
+  parseAllowedOrigins,
+  readOriginHeader,
+} from "./originAllowlist.js";
+import {
+  DEFAULT_TICKET_TTL_MS,
+  SessionTicketStore,
+  extractTicket,
+} from "./sessionTickets.js";
 import {
   DEFAULT_INTEGRITY_CHECK_INTERVAL_MS,
   inactiveLockdown,
@@ -117,6 +129,14 @@ export interface GatewayOptions {
   settingsPath?: string;
   /** Override for the memory/session database. Defaults to `<workspace>/vanta.db`. */
   memoryDbPath?: string;
+  /**
+   * Extra browser Origins allowed to open the Operator Console against this
+   * gateway. Loopback Origins are always allowed. Combined with
+   * `VANTA_ALLOWED_ORIGINS` (comma-separated).
+   */
+  allowedOrigins?: string[];
+  /** Lifetime of a single-use WebSocket session ticket. Defaults to 45 seconds. */
+  ticketTtlMs?: number;
 }
 
 export interface GatewayHandle {
@@ -150,21 +170,41 @@ function tokenMatches(provided: string | undefined, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function extractToken(req: { headers?: Record<string, unknown>; url?: string }): string | undefined {
+function extractBearerToken(req: {
+  headers?: Record<string, unknown>;
+}): string | undefined {
   const header = req.headers?.authorization;
   if (typeof header === "string" && header.startsWith("Bearer ")) {
-    return header.slice("Bearer ".length).trim();
-  }
-  if (typeof req.url === "string") {
-    try {
-      const url = new URL(req.url, "http://127.0.0.1");
-      const queryToken = url.searchParams.get("token");
-      if (queryToken) return queryToken;
-    } catch {
-      // ignore malformed URL
-    }
+    const token = header.slice("Bearer ".length).trim();
+    return token.length > 0 ? token : undefined;
   }
   return undefined;
+}
+
+function extractQueryToken(req: { url?: string }): string | undefined {
+  if (typeof req.url !== "string") return undefined;
+  try {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const queryToken = url.searchParams.get("token");
+    if (queryToken) return queryToken;
+  } catch {
+    // ignore malformed URL
+  }
+  return undefined;
+}
+
+function extractToken(req: { headers?: Record<string, unknown>; url?: string }): string | undefined {
+  return extractBearerToken(req) ?? extractQueryToken(req);
+}
+
+let warnedLegacyQueryToken = false;
+
+function warnLegacyQueryToken(): void {
+  if (warnedLegacyQueryToken) return;
+  warnedLegacyQueryToken = true;
+  console.warn(
+    "[Vanta Prime] WebSocket query-token authentication is deprecated; prefer Authorization Bearer or a single-use session ticket."
+  );
 }
 
 function isCapabilityKey(value: unknown): value is CapabilityKey {
@@ -242,6 +282,9 @@ export async function createGateway(
     : path.join(workspaceRoot, "vanta.db");
   fs.mkdirSync(path.dirname(auditDbPath), { recursive: true });
   const audit = new AuditLog(auditDbPath);
+  const approvalStore = new ApprovalStore(auditDbPath);
+  const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+  const tickets = new SessionTicketStore(options.ticketTtlMs ?? DEFAULT_TICKET_TTL_MS);
   const homeDir =
     options.homeDir ??
     (options.settingsPath ? path.dirname(path.resolve(options.settingsPath)) : workspaceRoot);
@@ -393,6 +436,18 @@ export async function createGateway(
     timeoutMs: options.approvalTimeoutMs ?? 300_000,
     blockedPathPatterns: () => policy.getSettings().blockedPathPatterns,
     redactionSecrets: () => redactionSecrets,
+    store: approvalStore,
+    onRestartExpired: (record) => {
+      audit.append({
+        sessionId: record.sessionId,
+        agentId: record.origin ?? "gateway",
+        toolName: record.toolName,
+        hookId: "approval",
+        outcome: "block",
+        code: "APPROVAL_EXPIRED",
+        reason: "gateway_restarted",
+      });
+    },
     onRequest: (record) => {
       broadcast("approval.requested", { approval: record });
     },
@@ -520,6 +575,50 @@ export async function createGateway(
     timestamp: new Date().toISOString(),
   });
 
+  const authorizedUpgrades = new WeakSet<http.IncomingMessage>();
+
+  function originDecisionFor(req: http.IncomingMessage) {
+    return evaluateOrigin(readOriginHeader(req.headers), allowedOrigins);
+  }
+
+  function rejectOrigin(
+    req: http.IncomingMessage,
+    surface: "websocket" | "ticket"
+  ): void {
+    const origin = readOriginHeader(req.headers) ?? "";
+    try {
+      audit.append({
+        sessionId: "gateway",
+        agentId: "gateway",
+        toolName: surface === "ticket" ? "auth.ticket" : "websocket.upgrade",
+        hookId: "origin",
+        outcome: "block",
+        code: "ORIGIN_REJECTED",
+        reason: `Rejected Origin '${origin}'`,
+      });
+    } catch {
+      // Best-effort audit; the request is still rejected.
+    }
+    console.error(
+      `[Vanta Prime] Rejected ${surface} request from disallowed Origin '${origin}'`
+    );
+  }
+
+  function writeJson(
+    res: http.ServerResponse,
+    status: number,
+    payload: object,
+    extraHeaders: Record<string, string> = {}
+  ): void {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...extraHeaders,
+    });
+    res.end(body);
+  }
+
   const httpServer = http.createServer((req, res) => {
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];
@@ -533,6 +632,37 @@ export async function createGateway(
       res.end(body);
       return;
     }
+
+    if (pathname === "/auth/ticket") {
+      const origin = readOriginHeader(req.headers);
+      const cors = corsHeadersForOrigin(origin, allowedOrigins);
+      const decision = originDecisionFor(req);
+      if (!decision.allowed) {
+        rejectOrigin(req, "ticket");
+        writeJson(res, 403, { error: "Forbidden" }, { vary: "Origin" });
+        return;
+      }
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, cors);
+        res.end();
+        return;
+      }
+      if (req.method !== "POST") {
+        writeJson(res, 405, { error: "Method not allowed" }, cors);
+        return;
+      }
+      const provided = extractBearerToken({
+        headers: req.headers as Record<string, unknown>,
+      });
+      if (!tokenMatches(provided, token)) {
+        writeJson(res, 401, { error: "Unauthorized" }, cors);
+        return;
+      }
+      const issued = tickets.issue();
+      writeJson(res, 200, issued, cors);
+      return;
+    }
+
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     res.end("Not found");
   });
@@ -543,6 +673,56 @@ export async function createGateway(
     handleProtocols(protocols) {
       if (protocols.has(ACP_WS_PROTOCOL)) return ACP_WS_PROTOCOL;
       return false;
+    },
+    verifyClient(info, done) {
+      const req = info.req;
+      const decision = originDecisionFor(req);
+      if (!decision.allowed) {
+        rejectOrigin(req, "websocket");
+        done(false, 403, "Forbidden");
+        return;
+      }
+
+      const ticket = extractTicket({
+        headers: req.headers as Record<string, unknown>,
+        url: req.url,
+      });
+      if (ticket !== undefined) {
+        if (!tickets.consume(ticket)) {
+          done(false, 401, "Unauthorized");
+          return;
+        }
+        authorizedUpgrades.add(req);
+        done(true);
+        return;
+      }
+
+      const bearer = extractBearerToken({
+        headers: req.headers as Record<string, unknown>,
+      });
+      if (bearer !== undefined) {
+        if (!tokenMatches(bearer, token)) {
+          done(false, 401, "Unauthorized");
+          return;
+        }
+        authorizedUpgrades.add(req);
+        done(true);
+        return;
+      }
+
+      const queryToken = extractQueryToken(req);
+      if (queryToken !== undefined) {
+        warnLegacyQueryToken();
+        if (!tokenMatches(queryToken, token)) {
+          done(false, 401, "Unauthorized");
+          return;
+        }
+        authorizedUpgrades.add(req);
+        done(true);
+        return;
+      }
+
+      done(false, 401, "Unauthorized");
     },
   });
   const connectionOrigins = new WeakMap<WebSocket, CallerOrigin>();
@@ -1625,10 +1805,15 @@ export async function createGateway(
   };
 
   wss.on("connection", (ws, req) => {
-    const provided = extractToken({ headers: req.headers as Record<string, unknown>, url: req.url });
-    if (!tokenMatches(provided, token)) {
-      ws.close(4001, "Unauthorized");
-      return;
+    if (!authorizedUpgrades.has(req)) {
+      const provided = extractToken({
+        headers: req.headers as Record<string, unknown>,
+        url: req.url,
+      });
+      if (!tokenMatches(provided, token)) {
+        ws.close(4001, "Unauthorized");
+        return;
+      }
     }
 
     connectionOrigins.set(
@@ -1735,6 +1920,8 @@ export async function createGateway(
     }
     activeTurns.clear();
     approvals.close();
+    approvalStore.close();
+    tickets.close();
     scheduler.close();
     await subagents.teardownAll();
     memory.close();

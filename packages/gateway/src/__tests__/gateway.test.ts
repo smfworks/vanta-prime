@@ -318,17 +318,43 @@ async function answerNextApproval(
   return approval;
 }
 
+async function websocketUpgradeStatus(
+  port: number,
+  options?: { token?: string; headers?: Record<string, string> }
+): Promise<number> {
+  const url = `ws://127.0.0.1:${port}/${options?.token ? `?token=${options.token}` : ""}`;
+  const ws = new WebSocket(url, { headers: options?.headers });
+  return await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.terminate();
+      reject(new Error("timed out waiting for websocket upgrade result"));
+    }, 2000);
+    ws.once("unexpected-response", (_req, res) => {
+      clearTimeout(timer);
+      resolve(res.statusCode ?? 0);
+      res.resume();
+    });
+    ws.once("open", () => {
+      clearTimeout(timer);
+      ws.close();
+      reject(new Error("websocket upgrade succeeded"));
+    });
+    ws.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
 describe("gateway authentication", () => {
-  it("closes connections with a bad token using code 4001", async () => {
-    const c = await TestClient.connect(handle.port, "wrong-token-0000000000");
-    const { code } = await c.closed;
-    expect(code).toBe(4001);
+  it("rejects a bad token before the websocket upgrade completes", async () => {
+    expect(await websocketUpgradeStatus(handle.port, { token: "wrong-token-0000000000" })).toBe(
+      401
+    );
   });
 
   it("rejects a missing token", async () => {
-    const c = await TestClient.connect(handle.port);
-    const { code } = await c.closed;
-    expect(code).toBe(4001);
+    expect(await websocketUpgradeStatus(handle.port)).toBe(401);
   });
 
   it("accepts a valid token and emits a ready event with default-off posture", async () => {

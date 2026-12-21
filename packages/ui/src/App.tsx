@@ -18,6 +18,14 @@ import {
   type SessionSummary,
 } from "./SessionsPanel.js";
 import { persistSessionId, readStoredSessionId } from "./sessionMemory.js";
+import {
+  browserTokenStorage,
+  clearLegacyLocalStorageToken,
+  clearOperatorToken,
+  readOperatorToken,
+  writeOperatorToken,
+} from "./tokenStorage.js";
+import { resolveGatewayHttpBase } from "./gateway.js";
 import type {
   ApprovalRecord,
   AuditShape,
@@ -58,12 +66,11 @@ let streamSeq = 1;
 
 export function App() {
   const [token, setToken] = useState<string>(() => {
-    const fromUrl = new URLSearchParams(window.location.search).get("token");
-    if (fromUrl) {
-      window.localStorage.setItem("vp_gateway_token", fromUrl);
-      return fromUrl;
-    }
-    return window.localStorage.getItem("vp_gateway_token") ?? "";
+    const storage = browserTokenStorage();
+    return readOperatorToken({
+      ...storage,
+      search: window.location.search,
+    });
   });
   const [tokenInput, setTokenInput] = useState(token);
   const [status, setStatus] = useState<ConsoleStatus>("idle");
@@ -192,12 +199,13 @@ export function App() {
       injectedPort < 65536
         ? injectedPort
         : null;
-    const base = `ws://${window.location.hostname || "127.0.0.1"}`;
-    const url =
-      gatewayPort !== null
-        ? `${base}:${gatewayPort}/?token=${encodeURIComponent(token)}`
-        : configured ?? `${base}:4110/?token=${encodeURIComponent(token)}`;
-    const client = new GatewayClient(url);
+    const hostname = window.location.hostname || "127.0.0.1";
+    const httpBase = resolveGatewayHttpBase({
+      hostname,
+      injectedPort: gatewayPort,
+      configured,
+    });
+    const client = new GatewayClient(httpBase, token);
     clientRef.current = client;
     setStatus("connecting");
 
@@ -725,7 +733,9 @@ export function App() {
         tokenInput={tokenInput}
         onTokenInput={setTokenInput}
         onSubmit={(value) => {
-          window.localStorage.setItem("vp_gateway_token", value);
+          const storage = browserTokenStorage();
+          writeOperatorToken(storage.session, value);
+          clearLegacyLocalStorageToken(storage.local);
           setToken(value);
         }}
       />
@@ -763,7 +773,9 @@ export function App() {
             onToggleRegulatory={() => void toggleRegulatory()}
             onOpenWizard={() => setWizardOpen(true)}
             onSignOut={() => {
-              window.localStorage.removeItem("vp_gateway_token");
+              clearOperatorToken(browserTokenStorage());
+              clientRef.current?.close();
+              clientRef.current = null;
               setToken("");
               setTokenInput("");
             }}

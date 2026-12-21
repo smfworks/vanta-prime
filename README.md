@@ -122,7 +122,7 @@ VANTA_LLM_MODEL=your-model \
 pnpm dev:gateway
 ```
 
-If `VANTA_GATEWAY_TOKEN` is unset, an ephemeral token is generated and written to `<workspace>/.gateway-token` (mode `0600`). Every connection must present `Authorization: Bearer <token>` or `?token=<token>`.
+If `VANTA_GATEWAY_TOKEN` is unset, an ephemeral token is generated and written to `<workspace>/.gateway-token` (mode `0600`). CLI and ACP clients authenticate with `Authorization: Bearer <token>`. Legacy `?token=<token>` query authentication is still accepted for those clients and is deprecated. The Operator Console never puts the long-lived token on the WebSocket URL: it exchanges the token at `POST /auth/ticket` for a short-lived single-use ticket and connects with `?ticket=...`.
 
 Open the Operator Console (dev server on port 4111, or `pnpm --filter @vanta-prime/ui preview` for the built bundle) and enter the gateway token:
 
@@ -140,7 +140,7 @@ RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCap
 
 ## Security posture
 
-Security is enforced at runtime, never only by prompting the model. No capability is enabled until an operator explicitly turns it on. Changes persist to `<workspace>/settings.json` and append a redacted `SETTINGS_CHANGED` event to the hash-chained audit log. Caller origin on `agent.prompt` and `policy.testToolCall` is stamped by the gateway (`operator`, `acp`, or `cron`); a client-supplied `agentId` is ignored. WebSocket messages are capped at 2 MiB by default. Operator events are broadcast to connected clients as `settingsChanged` notifications.
+Security is enforced at runtime, never only by prompting the model. No capability is enabled until an operator explicitly turns it on. Changes persist to `<workspace>/settings.json` and append a redacted `SETTINGS_CHANGED` event to the hash-chained audit log. Caller origin on `agent.prompt` and `policy.testToolCall` is stamped by the gateway (`operator`, `acp`, or `cron`); a client-supplied `agentId` is ignored. WebSocket messages are capped at 2 MiB by default. Browser WebSocket upgrades and `POST /auth/ticket` accept loopback Origins (`localhost`, `127.0.0.1`, `::1`) and any Origins listed in `VANTA_ALLOWED_ORIGINS`; other Origins are rejected with HTTP 403. Non-browser clients that omit `Origin` remain allowed after token or ticket authentication. HITL approvals persist in SQLite; pending rows left by a previous process are marked `expired` with reason `gateway_restarted` and recorded as `APPROVAL_EXPIRED` in the hash-chained audit log. Operator events are broadcast to connected clients as `settingsChanged` notifications.
 
 ## Layout
 
