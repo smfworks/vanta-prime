@@ -56,12 +56,19 @@ export interface BlockedTool {
   reason: string;
 }
 
+export type TurnStopReason = "end_turn" | "cancelled" | "max_iterations";
+
 export interface RunTurnResult {
   output: string;
   regulatoryPassed?: boolean;
   blockedTools: BlockedTool[];
   manifest?: CitationsManifest;
+  /** True when the turn stopped because its AbortSignal fired. */
+  cancelled?: boolean;
+  stopReason?: TurnStopReason;
 }
+
+export const CANCELLED_TURN_OUTPUT = "Turn cancelled.";
 
 export interface RunTurnParams {
   sessionId: string;
@@ -80,7 +87,10 @@ export interface RunTurnParams {
     args: Record<string, unknown>;
     summary: string;
     riskLevel: "medium" | "high";
+    signal?: AbortSignal;
   }) => Promise<boolean>;
+  /** AbortSignal for this turn. Aborting it stops provider, tool, and approval waits. */
+  signal?: AbortSignal;
 }
 
 export class AgentRuntime {
@@ -129,6 +139,35 @@ export class AgentRuntime {
     return sections.join("\n\n");
   }
 
+  private cancelledResult(blockedTools: BlockedTool[] = []): RunTurnResult {
+    return {
+      output: CANCELLED_TURN_OUTPUT,
+      cancelled: true,
+      stopReason: "cancelled",
+      blockedTools,
+    };
+  }
+
+  private async finishCancelled(
+    params: RunTurnParams,
+    agentId: string,
+    blockedTools: BlockedTool[] = []
+  ): Promise<RunTurnResult> {
+    const result = this.cancelledResult(blockedTools);
+    await this.cfg.memory?.appendTurn?.({
+      sessionId: params.sessionId,
+      agentId,
+      role: "assistant",
+      content: result.output,
+      timestamp: new Date().toISOString(),
+    });
+    return result;
+  }
+
+  private isTurnAborted(params: RunTurnParams): boolean {
+    return Boolean(params.signal?.aborted);
+  }
+
   async runTurn(params: RunTurnParams): Promise<RunTurnResult> {
     const agentId = params.agentId ?? "primary";
     const timestamp = () => new Date().toISOString();
@@ -140,6 +179,10 @@ export class AgentRuntime {
       content: params.userPrompt,
       timestamp: timestamp(),
     });
+
+    if (params.signal?.aborted) {
+      return this.finishCancelled(params, agentId);
+    }
 
     // Regulatory Mode: isolated registry retrieval + verification pipeline.
     if (params.settings.regulatory.enabled) {
@@ -154,7 +197,12 @@ export class AgentRuntime {
           content: output,
           timestamp: timestamp(),
         });
-        return { output, regulatoryPassed: false, blockedTools: [] };
+        return {
+          output,
+          regulatoryPassed: false,
+          blockedTools: [],
+          stopReason: "end_turn",
+        };
       }
 
       const pipeline = new RegulatoryPipeline({
@@ -163,22 +211,37 @@ export class AgentRuntime {
         model: this.cfg.model,
         ...this.cfg.regulatory,
       });
-      const result = await pipeline.run({ query: params.userPrompt });
+      try {
+        const result = await pipeline.run({
+          query: params.userPrompt,
+          signal: params.signal,
+        });
 
-      await this.cfg.memory?.appendTurn?.({
-        sessionId: params.sessionId,
-        agentId,
-        role: "assistant",
-        content: result.output,
-        timestamp: timestamp(),
-      });
+        if (params.signal?.aborted) {
+          return this.finishCancelled(params, agentId);
+        }
 
-      return {
-        output: result.output,
-        regulatoryPassed: result.status === "answered",
-        blockedTools: [],
-        manifest: result.manifest,
-      };
+        await this.cfg.memory?.appendTurn?.({
+          sessionId: params.sessionId,
+          agentId,
+          role: "assistant",
+          content: result.output,
+          timestamp: timestamp(),
+        });
+
+        return {
+          output: result.output,
+          regulatoryPassed: result.status === "answered",
+          blockedTools: [],
+          manifest: result.manifest,
+          stopReason: "end_turn",
+        };
+      } catch (err: unknown) {
+        if (this.isTurnAborted(params)) {
+          return this.finishCancelled(params, agentId);
+        }
+        throw err;
+      }
     }
 
     const blockedTools: BlockedTool[] = [];
@@ -195,14 +258,32 @@ export class AgentRuntime {
     }));
 
     let finalOutput = "";
+    let stopReason: TurnStopReason = "max_iterations";
 
     for (let step = 0; step < this.maxIterations; step++) {
-      const response = await this.cfg.provider.complete({
-        model: this.cfg.model,
-        messages,
-        tools: toolSpecs,
-        temperature: 0.2,
-      });
+      if (params.signal?.aborted) {
+        return this.finishCancelled(params, agentId, blockedTools);
+      }
+
+      let response;
+      try {
+        response = await this.cfg.provider.complete({
+          model: this.cfg.model,
+          messages,
+          tools: toolSpecs,
+          temperature: 0.2,
+          signal: params.signal,
+        });
+      } catch (err: unknown) {
+        if (this.isTurnAborted(params)) {
+          return this.finishCancelled(params, agentId, blockedTools);
+        }
+        throw err;
+      }
+
+      if (params.signal?.aborted) {
+        return this.finishCancelled(params, agentId, blockedTools);
+      }
 
       messages.push({
         role: "assistant",
@@ -212,11 +293,25 @@ export class AgentRuntime {
 
       if (response.toolCalls.length === 0) {
         finalOutput = response.content;
+        stopReason = "end_turn";
         break;
       }
 
       for (const call of response.toolCalls) {
-        await this.handleToolCall(call, params, agentId, messages, blockedTools);
+        if (params.signal?.aborted) {
+          return this.finishCancelled(params, agentId, blockedTools);
+        }
+        try {
+          await this.handleToolCall(call, params, agentId, messages, blockedTools);
+        } catch (err: unknown) {
+          if (this.isTurnAborted(params)) {
+            return this.finishCancelled(params, agentId, blockedTools);
+          }
+          throw err;
+        }
+        if (params.signal?.aborted) {
+          return this.finishCancelled(params, agentId, blockedTools);
+        }
       }
     }
 
@@ -228,7 +323,7 @@ export class AgentRuntime {
       timestamp: timestamp(),
     });
 
-    return { output: finalOutput, blockedTools };
+    return { output: finalOutput, blockedTools, stopReason };
   }
 
   private async handleToolCall(
@@ -285,7 +380,13 @@ export class AgentRuntime {
           args: verdict.args,
           summary: approval.summary,
           riskLevel: approval.riskLevel,
+          signal: params.signal,
         });
+      }
+      if (params.signal?.aborted) {
+        const err = new Error("This operation was aborted");
+        err.name = "AbortError";
+        throw err;
       }
       if (!approved) {
         blockedTools.push({
@@ -311,6 +412,7 @@ export class AgentRuntime {
         sessionId: params.sessionId,
         agentId,
         approvalSource: params.approvalSource,
+        signal: params.signal,
       });
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       messages.push({
@@ -319,6 +421,9 @@ export class AgentRuntime {
         content: redacted.output,
       });
     } catch (err: unknown) {
+      if (params.signal?.aborted) {
+        throw err;
+      }
       messages.push({
         role: "tool",
         toolCallId: call.id,

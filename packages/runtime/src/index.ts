@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./abort.js";
 export * from "./providers/openai-compatible.js";
 export * from "./regulatory/grounding.js";
 export * from "./regulatory/pipeline.js";

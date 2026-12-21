@@ -105,7 +105,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.verify`, `agent.prompt`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.verify`, `agent.prompt`, `agent.cancel`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 

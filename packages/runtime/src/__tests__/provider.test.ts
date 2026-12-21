@@ -103,6 +103,38 @@ describe("OpenAiCompatibleProvider", () => {
     ).rejects.toThrow(/HTTP 500.*model crashed/);
   });
 
+  it("aborts the in-flight fetch when the caller signal fires", async () => {
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      return new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        const abort = (): void => {
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+        };
+        if (signal?.aborted) {
+          abort();
+          return;
+        }
+        signal?.addEventListener("abort", abort, { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: "http://local/v1",
+      timeoutMs: 30_000,
+    });
+    const controller = new AbortController();
+    const pending = provider.complete({
+      model: "m",
+      messages: [{ role: "user", content: "x" }],
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("omits tools field when no tools are supplied", async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,

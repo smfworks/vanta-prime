@@ -129,7 +129,11 @@ export class RegulatoryPipeline {
     this.now = cfg.now ?? (() => new Date());
   }
 
-  async run(params: { query: string; context?: string }): Promise<RegulatoryPipelineResult> {
+  async run(params: {
+    query: string;
+    context?: string;
+    signal?: AbortSignal;
+  }): Promise<RegulatoryPipelineResult> {
     const retrievedAt = this.now().toISOString();
 
     // Stage 1 — constrained retrieval, isolated to the validated registry.
@@ -167,12 +171,18 @@ export class RegulatoryPipeline {
     let attempts = 0;
 
     for (let attempt = 0; attempt <= this.maxRepairLoops; attempt++) {
+      if (params.signal?.aborted) {
+        const err = new Error("This operation was aborted");
+        err.name = "AbortError";
+        throw err;
+      }
       attempts = attempt + 1;
       const response = await this.cfg.provider.complete({
         model: this.cfg.model,
         messages,
         temperature: 0,
         maxTokens: this.cfg.maxTokens ?? 1024,
+        signal: params.signal,
       });
       const draft = response.content ?? "";
       lastDraft = draft;

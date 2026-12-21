@@ -19,6 +19,8 @@ export interface ToolExecutionContext {
   sessionId: string;
   agentId: string;
   approvalSource?: string;
+  /** AbortSignal for the active turn; tools should stop work when it fires. */
+  signal?: AbortSignal;
 }
 
 export interface RegisteredTool {
@@ -47,6 +49,8 @@ export interface LlmCompletionRequest {
   }>;
   temperature?: number;
   maxTokens?: number;
+  /** Optional abort signal for the in-flight completion request. */
+  signal?: AbortSignal;
 }
 
 export interface LlmCompletionResponse {

@@ -197,7 +197,7 @@ export function registerCoreTools(
       },
       required: ["command"],
     },
-    async execute(args) {
+    async execute(args, ctx) {
       const command = requireString(args, "command");
       const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
       const requested =
@@ -205,7 +205,11 @@ export function registerCoreTools(
           ? args.timeoutMs
           : 30_000;
       const timeoutMs = Math.min(60_000, Math.max(100, Math.trunc(requested)));
-      const result = await localBackend.exec(command, { cwd, timeoutMs });
+      const result = await localBackend.exec(command, {
+        cwd,
+        timeoutMs,
+        signal: ctx.signal,
+      });
       return JSON.stringify(result);
     },
   });
@@ -321,13 +325,14 @@ export function registerCoreTools(
       },
       required: ["url"],
     },
-    async execute(args) {
+    async execute(args, ctx) {
       const rawUrl = requireString(args, "url");
       return executeWebFetch(rawUrl, {
         ...services.webFetch,
         getAllowlist: services.getNetworkAllowlist,
         maxOutputChars:
           services.webFetch?.maxOutputChars ?? MAX_OUTPUT_CHARS,
+        signal: ctx.signal,
       });
     },
   });

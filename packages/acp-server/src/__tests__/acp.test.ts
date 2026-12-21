@@ -92,12 +92,14 @@ describe("ACP stdio server", () => {
 
   it("returns cancelled without a chunk when session/cancel arrives mid-prompt", async () => {
     let resolveRequest: ((value: unknown) => void) | undefined;
-    const request = vi.fn(
-      () =>
-        new Promise<unknown>((resolve) => {
-          resolveRequest = resolve;
-        })
-    );
+    const request = vi.fn((method: string) => {
+      if (method === "agent.cancel") {
+        return Promise.resolve({ cancelled: true, sessionId: "ignored" });
+      }
+      return new Promise<unknown>((resolve) => {
+        resolveRequest = resolve;
+      });
+    });
     const { server, parsed } = makeServer({ request, close: vi.fn() });
 
     await server.handleLine(
@@ -119,9 +121,29 @@ describe("ACP stdio server", () => {
     resolveRequest?.({ output: "late answer" });
     await promptPromise;
 
+    expect(request).toHaveBeenCalledWith("agent.cancel", { sessionId });
     const out = parsed();
     expect(out.some((m) => m.method === "session/update")).toBe(false);
     expect(out.find((m) => m.id === 2)?.result).toEqual({ stopReason: "cancelled" });
+  });
+
+  it("forwards session/cancel to gateway agent.cancel", async () => {
+    const { gateway, request } = fakeGateway({ cancelled: true, sessionId: "s" });
+    const { server, parsed } = makeServer(gateway);
+    await server.handleLine(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: {} })
+    );
+    const sessionId = (parsed()[0].result as { sessionId: string }).sessionId;
+    await server.handleLine(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "session/cancel",
+        params: { sessionId },
+      })
+    );
+    expect(request).toHaveBeenCalledWith("agent.cancel", { sessionId });
+    expect(parsed().find((m) => m.id === 3)?.result).toEqual({});
   });
 
   it("returns JSON-RPC errors for bad JSON, unknown methods and unknown sessions", async () => {
@@ -257,6 +279,11 @@ describe("WebSocketGatewayClient", () => {
       })) as { output?: string };
       expect(spoof.output).toBe("acp read complete");
 
+      const idleCancel = (await client.request("agent.cancel", {
+        sessionId,
+      })) as { cancelled: boolean; sessionId: string };
+      expect(idleCancel).toEqual({ cancelled: false, sessionId });
+
       const tail = (await client.request("audit.tail", { limit: 50 })) as {
         events: Array<{ sessionId: string; agentId: string }>;
       };
@@ -269,6 +296,78 @@ describe("WebSocketGatewayClient", () => {
 
       const verify = (await client.request("audit.verify")) as { ok: boolean };
       expect(verify.ok).toBe(true);
+    } finally {
+      client.close();
+      await handle.close();
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels an in-flight gateway turn when session/cancel is received", async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-acp-cancel-"));
+    const token = "acp-cancel-token-0123456789";
+    let started: (() => void) | undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const handle = await createGateway({
+      workspaceRoot: workspace,
+      token,
+      host: "127.0.0.1",
+      port: 0,
+      model: "mock-model",
+      provider: {
+        id: "mock",
+        complete(req) {
+          started?.();
+          return new Promise((_resolve, reject) => {
+            const abort = (): void => {
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              reject(err);
+            };
+            if (req.signal?.aborted) {
+              abort();
+              return;
+            }
+            req.signal?.addEventListener("abort", abort, { once: true });
+          });
+        },
+      },
+    });
+    const client = new WebSocketGatewayClient(
+      `ws://127.0.0.1:${handle.port}/?token=${token}`
+    );
+    const { server, parsed } = makeServer(client);
+    try {
+      await server.handleLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: {} })
+      );
+      const sessionId = (parsed()[0].result as { sessionId: string }).sessionId;
+      const promptPromise = server.handleLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "session/prompt",
+          params: { sessionId, prompt: [{ type: "text", text: "hang" }] },
+        })
+      );
+      await startedPromise;
+      await server.handleLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/cancel",
+          params: { sessionId },
+        })
+      );
+      await Promise.race([
+        promptPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("ACP prompt did not settle after cancel")), 2000)
+        ),
+      ]);
+      const final = parsed().find((m) => m.id === 2);
+      expect(final?.result).toEqual({ stopReason: "cancelled" });
     } finally {
       client.close();
       await handle.close();

@@ -1408,6 +1408,139 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     expect(resolved.status).toBe("expired");
   });
 
+  it("returns cancelled:false from agent.cancel when the session is idle", async () => {
+    const c = await connect();
+    const res = await c.rpc("agent.cancel", { sessionId: "web-idle" });
+    expect(res.result).toEqual({ cancelled: false, sessionId: "web-idle" });
+  });
+
+  it("aborts an in-flight agent.prompt via agent.cancel and settles the turn", async () => {
+    let started: (() => void) | undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "mock",
+      complete(req) {
+        started?.();
+        return new Promise((_resolve, reject) => {
+          const abort = (): void => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (req.signal?.aborted) {
+            abort();
+            return;
+          }
+          req.signal?.addEventListener("abort", abort, { once: true });
+        });
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-cancel",
+      prompt: "hang until cancelled",
+    });
+    await startedPromise;
+    const cancel = await c.rpc("agent.cancel", { sessionId: "web-cancel" });
+    expect(cancel.result).toEqual({ cancelled: true, sessionId: "web-cancel" });
+    const prompt = await Promise.race([
+      promptPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("cancelled prompt did not settle")), 2000)
+      ),
+    ]);
+    const body = prompt.result as {
+      output: string;
+      cancelled?: boolean;
+      stopReason?: string;
+    };
+    expect(body.cancelled).toBe(true);
+    expect(body.stopReason).toBe("cancelled");
+    expect(body.output).toMatch(/cancelled/i);
+
+    const idle = await c.rpc("agent.cancel", { sessionId: "web-cancel" });
+    expect(idle.result).toEqual({ cancelled: false, sessionId: "web-cancel" });
+  });
+
+  it("cancels a pending approval when agent.cancel aborts the waiting turn", async () => {
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "alpha\n");
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete() {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              { id: "tc-cancel", name: "fs_read", arguments: { path: "notes.txt" } },
+            ],
+          };
+        }
+        return { content: "should not finish", toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model", approvalTimeoutMs: 10_000 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "ask",
+    });
+
+    const promptPromise = c.rpc("agent.prompt", {
+      sessionId: "web-approval-cancel",
+      prompt: "read notes",
+    });
+    const requested = await waitForEvent(
+      c,
+      "approval.requested",
+      (p) => (p.approval as { sessionId?: string }).sessionId === "web-approval-cancel",
+      2000
+    );
+    const approval = requested.approval as { id: string };
+    const listed = await c.rpc("approval.list");
+    expect(
+      (listed.result as { approvals: Array<{ id: string }> }).approvals.some(
+        (item) => item.id === approval.id
+      )
+    ).toBe(true);
+
+    const cancel = await c.rpc("agent.cancel", { sessionId: "web-approval-cancel" });
+    expect(cancel.result).toEqual({
+      cancelled: true,
+      sessionId: "web-approval-cancel",
+    });
+
+    const resolved = await waitForEvent(
+      c,
+      "approval.resolved",
+      (p) => p.approvalId === approval.id,
+      2000
+    );
+    expect(resolved.status).toBe("cancelled");
+
+    const prompt = await Promise.race([
+      promptPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("approval cancel did not unblock the turn")),
+          2000
+        )
+      ),
+    ]);
+    expect((prompt.result as { cancelled?: boolean }).cancelled).toBe(true);
+
+    const after = await c.rpc("approval.list");
+    expect(
+      (after.result as { approvals: Array<{ id: string }> }).approvals.some(
+        (item) => item.id === approval.id
+      )
+    ).toBe(false);
+  });
+
   it("scrubs fs_delete previews before the 8,000-character truncation", async () => {
     const filler = "x".repeat(7925);
     fs.writeFileSync(path.join(workspace, "long-secret.txt"), `${filler}${TOKEN}\n`);
