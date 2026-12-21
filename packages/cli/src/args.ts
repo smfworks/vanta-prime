@@ -185,6 +185,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "improve" && positional[1] === "lessons" && positional[2]) {
     command.push(positional[2]);
   }
+  if (positional[0] === "improve" && positional[1] === "probes" && positional[2]) {
+    command.push(positional[2]);
+  }
 
   const consumed = command.length;
   return {
@@ -272,6 +275,13 @@ Commands:
                        Show one lesson as untrusted advisory data
   improve lessons archive <id>
                        Archive one lesson
+  improve probes list  List sandboxed probe runs
+  improve probes status <id>
+                       Show one probe run
+  improve probes kill <id>
+                       Kill one running probe
+  improve probes kill-all
+                       Kill every active probe
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

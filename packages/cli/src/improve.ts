@@ -58,6 +58,54 @@ async function gatewayRpc(
   }
 }
 
+export async function cmdImproveProbes(
+  layout: HomeLayout,
+  flags: CliFlags,
+  action: string,
+  rest: string[]
+): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const probeId = rest[0]?.trim();
+  try {
+    let result: unknown;
+    switch (action) {
+      case "list":
+        result = await gatewayRpc(layout, flags, "improve.probe.list");
+        break;
+      case "status":
+        if (!probeId) return fail("Usage: vanta improve probes status <id>", flags.json);
+        result = await gatewayRpc(layout, flags, "improve.probe.status", { probeId });
+        break;
+      case "kill":
+        if (!probeId) return fail("Usage: vanta improve probes kill <id>", flags.json);
+        result = await gatewayRpc(layout, flags, "improve.probe.kill", {
+          probeId,
+          reason: "operator kill switch",
+        });
+        break;
+      case "kill-all":
+        result = await gatewayRpc(layout, flags, "improve.probe.killAll", {
+          reason: "operator kill switch",
+        });
+        break;
+      default:
+        return fail(
+          "Usage: vanta improve probes list | status <id> | kill <id> | kill-all",
+          flags.json
+        );
+    }
+    if (flags.json) {
+      printJson(result);
+      return 0;
+    }
+    printLine(JSON.stringify(result, null, 2));
+    return 0;
+  } catch (err: unknown) {
+    return fail(err instanceof Error ? err.message : String(err), flags.json);
+  }
+}
+
 export async function cmdImproveLessons(
   layout: HomeLayout,
   flags: CliFlags,
