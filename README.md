@@ -58,7 +58,7 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/gateway` — a loopback-only (`127.0.0.1:4110`) WebSocket JSON-RPC 2.0 control plane with bearer-token auth, persisted settings (`<workspace>/settings.json`, mode `0600`), policy test calls, regulatory verification and audit inspection.
 - `@vanta-prime/sources` — the Validated Source Registry (`<workspace>/sources.db`). Ingests approved text/JSON files with SHA-256 provenance, chunks them with Markdown heading paths and line ranges, indexes them in SQLite FTS5 (bm25 ranking, sanitized queries) and verifies stored-chunk integrity.
 - `@vanta-prime/runtime` — provider-agnostic inference (OpenAI-compatible provider), a policy-gated tool loop with secret redaction and HITL approval hooks, and the 4-stage **Regulatory Mode** pipeline: constrained registry retrieval → grounded generation at temperature 0 → deterministic citation/coverage/entailment verification with repair loops → appended citation manifest plus an exportable `<filename>.citations.json`.
-- `@vanta-prime/skills` — disk-backed skill registry in the agentskills.io layout (`workspace/skills/<name>/SKILL.md` plus optional `references/`, `scripts/`, and `assets/`), progressive disclosure (name/description indexed at startup, body loaded on demand), schema validation, confined skill-resource reads, and policy-gated `saveSkill` (`skills.selfModify`, OFF by default). Runtime tools `skill_list`, `skill_load`, and `skill_resource_read` load skills on demand. An active skill's `allowed-tools` list can only narrow the tools available to the model; policy, verification, HITL, and Regulatory Mode still apply.
+- `@vanta-prime/skills` — disk-backed skill registry in the agentskills.io layout (`<root>/<name>/SKILL.md` plus optional `references/`, `scripts/`, and `assets/`), progressive disclosure (name/description indexed at startup, body loaded on demand), schema validation, confined skill-resource reads, and policy-gated `saveSkill` (`skills.selfModify`, OFF by default). Discovery walks four roots from lowest to highest precedence: `bundled` < `user` < `workspace` < `agent`. A valid higher-precedence skill shadows lower copies and records the hidden definitions. Invalid skills are listed with structured errors and never loaded; if a higher layer is invalid, a valid lower-precedence skill of the same name stays active. The registry can watch existing roots with `fs.watch`, debounce reloads, and tear watchers down on close. Runtime tools `skill_list`, `skill_load`, and `skill_resource_read` load skills on demand. An active skill's `allowed-tools` list can only narrow the tools available to the model; policy, verification, HITL, and Regulatory Mode still apply. `vanta skills validate [path]` checks frontmatter, folder-name match, size caps, relative Markdown links, and secret patterns.
 - `@vanta-prime/memory` — append-only JSONL transcripts (`workspace/sessions/<id>.jsonl`), `MEMORY.md`, dated notes, and a SQLite FTS5 index with sanitized queries. Session ids are validated as safe slugs, secrets are redacted before persistence, and later turns reload a bounded history window. Durable note writes are gated by `memory.autoPersist`.
 - `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps; hardened defender mode adds a read-only workspace, non-root user, PID limit, and `no-new-privileges`), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability intersection at spawn, defender read-only role, and a kill switch that drops capabilities and verifies teardown).
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
@@ -92,6 +92,7 @@ vanta audit verify
 vanta providers list
 vanta providers test
 vanta rollback --list
+vanta skills validate
 ```
 
 `vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. Pass `--show-token` only when you need the raw token on stdout.
@@ -146,7 +147,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `skills.validate`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
@@ -166,7 +167,7 @@ packages/
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
   verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots
-  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers
+  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 

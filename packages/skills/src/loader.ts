@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import fsSync, { type FSWatcher } from "node:fs";
 import path from "node:path";
 import {
   enforceSelfModifyGate,
@@ -14,17 +15,23 @@ import {
 import {
   extractVantaMetadata,
   normalizeAllowedTools,
-  parseSkillMarkdown,
   serializeSkillMarkdown,
+  SKILL_LAYERS,
+  type InvalidSkill,
   type LoadedSkill,
+  type ShadowedSkill,
+  type SkillDiscoverySnapshot,
   type SkillFrontmatter,
+  type SkillLayer,
   type SkillMetadataValue,
+  type SkillRootInfo,
   type SkillSummary,
 } from "./schema.js";
 import {
   readConfinedSkillResource,
   type SkillResourceReadResult,
 } from "./resources.js";
+import { validateSkillDirectory } from "./validate.js";
 
 export interface SaveSkillResult {
   saved: boolean;
@@ -34,26 +41,124 @@ export interface SaveSkillResult {
   snapshotId?: string;
 }
 
+export interface SkillRegistryRoots {
+  bundled?: string;
+  user?: string;
+  workspace?: string;
+  agent?: string;
+}
+
+export interface SkillRegistryConfig {
+  workspaceRoot: string;
+  roots?: SkillRegistryRoots;
+  /** Debounce window for filesystem reload events. Defaults to 125ms. */
+  watchDebounceMs?: number;
+}
+
+export type SkillReloadListener = (
+  snapshot: SkillDiscoverySnapshot
+) => void;
+
+const DEFAULT_WATCH_DEBOUNCE_MS = 125;
+
+export function resolveLayeredSkillRoots(input: {
+  workspaceRoot: string;
+  homeDir?: string;
+  bundledSkillsDir?: string;
+  userSkillsDir?: string;
+  agentSkillsDir?: string;
+}): SkillRegistryRoots {
+  const roots: SkillRegistryRoots = {
+    workspace: path.resolve(input.workspaceRoot, "skills"),
+  };
+  const bundled = input.bundledSkillsDir?.trim();
+  if (bundled) roots.bundled = path.resolve(bundled);
+  const user =
+    input.userSkillsDir?.trim() ||
+    (input.homeDir?.trim() ? path.join(path.resolve(input.homeDir), "skills") : "");
+  if (user) roots.user = path.resolve(user);
+  const agent = input.agentSkillsDir?.trim();
+  if (agent) roots.agent = path.resolve(agent);
+  return roots;
+}
+
+interface ResolvedRoot {
+  layer: SkillLayer;
+  path: string;
+}
+
+interface DiscoveredValidSkill {
+  summary: SkillSummary;
+}
+
 /**
  * Disk-backed skill registry in the agentskills.io directory layout:
- * workspace/skills/<name>/SKILL.md plus optional scripts/, references/, assets/.
+ * `<root>/<name>/SKILL.md` plus optional scripts/, references/, assets/.
  * Only name + description are indexed at startup (progressive disclosure);
  * the full body loads on demand.
+ *
+ * Layer precedence, lowest to highest: bundled < user < workspace < agent.
+ * Constructing the registry with a workspace directory keeps the historical
+ * single-root behavior and treats `<workspace>/skills` as the workspace layer.
+ *
+ * Invalid higher-precedence skills never replace a valid lower-precedence
+ * skill of the same name. The invalid entry is listed in `invalidSkills`
+ * and the valid lower-precedence skill stays active.
  */
 export class SkillRegistry {
   private readonly workspaceRoot: string;
   private readonly skillsRoot: string;
+  private readonly roots: ResolvedRoot[];
+  private readonly watchDebounceMs: number;
   private summaries = new Map<string, SkillSummary>();
+  private invalidSkills: InvalidSkill[] = [];
+  private rootInfos: SkillRootInfo[] = [];
 
   private readonly snapshots: SnapshotStore;
+  private watchers: FSWatcher[] = [];
+  private watchedPaths = new Set<string>();
+  private debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private reloadListeners = new Set<SkillReloadListener>();
+  private watching = false;
+  private reloadChain: Promise<void> = Promise.resolve();
 
   constructor(
-    workspaceRoot: string,
+    workspaceRootOrConfig: string | SkillRegistryConfig,
     private readonly policy: PolicyEngine,
     snapshots?: SnapshotStore
   ) {
-    this.workspaceRoot = path.resolve(workspaceRoot);
-    this.skillsRoot = path.resolve(this.workspaceRoot, "skills");
+    const config =
+      typeof workspaceRootOrConfig === "string"
+        ? { workspaceRoot: workspaceRootOrConfig }
+        : workspaceRootOrConfig;
+    this.workspaceRoot = path.resolve(config.workspaceRoot);
+    const workspaceSkills = path.resolve(
+      config.roots?.workspace ?? path.join(this.workspaceRoot, "skills")
+    );
+    this.skillsRoot = workspaceSkills;
+    this.watchDebounceMs =
+      typeof config.watchDebounceMs === "number" &&
+      Number.isFinite(config.watchDebounceMs) &&
+      config.watchDebounceMs >= 0
+        ? config.watchDebounceMs
+        : DEFAULT_WATCH_DEBOUNCE_MS;
+
+    const configured: SkillRegistryRoots =
+      typeof workspaceRootOrConfig === "string"
+        ? { workspace: workspaceSkills }
+        : {
+            bundled: config.roots?.bundled,
+            user: config.roots?.user,
+            workspace: workspaceSkills,
+            agent: config.roots?.agent,
+          };
+
+    this.roots = SKILL_LAYERS.flatMap((layer) => {
+      const raw = configured[layer];
+      if (!raw || !raw.trim()) return [];
+      return [{ layer, path: path.resolve(raw) }];
+    });
+
     this.snapshots =
       snapshots ??
       new SnapshotStore({
@@ -66,42 +171,152 @@ export class SkillRegistry {
     return this.skillsRoot;
   }
 
+  getRoots(): SkillRootInfo[] {
+    return this.rootInfos.map((root) => ({ ...root }));
+  }
+
   async reloadIndex(): Promise<SkillSummary[]> {
-    this.summaries.clear();
-    await fs.mkdir(this.skillsRoot, { recursive: true });
+    const discovered = new Map<string, DiscoveredValidSkill>();
+    const invalid: InvalidSkill[] = [];
+    const roots: SkillRootInfo[] = [];
 
-    const entries = await fs.readdir(this.skillsRoot, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const skillFile = path.join(this.skillsRoot, entry.name, "SKILL.md");
-      try {
-        const raw = await fs.readFile(skillFile, "utf8");
-        const { frontmatter } = parseSkillMarkdown(raw);
-        if (frontmatter.name !== entry.name) continue;
-
-        this.summaries.set(frontmatter.name, {
-          name: frontmatter.name,
-          description: frontmatter.description,
-          compatibility: frontmatter.compatibility,
-          allowedTools: normalizeAllowedTools(frontmatter["allowed-tools"]),
-          metadata: frontmatter.metadata as
-            | Record<string, SkillMetadataValue>
-            | undefined,
-          vanta: extractVantaMetadata(
-            frontmatter.metadata as Record<string, SkillMetadataValue> | undefined
-          ),
-          dirPath: path.join(this.skillsRoot, entry.name),
-        });
-      } catch {
-        // Ignore malformed or incomplete skill directories.
+    for (const root of this.roots) {
+      if (root.layer === "workspace") {
+        await fs.mkdir(root.path, { recursive: true });
       }
+
+      let present = false;
+      try {
+        const stats = await fs.stat(root.path);
+        present = stats.isDirectory();
+      } catch {
+        present = false;
+      }
+      roots.push({ layer: root.layer, path: root.path, present });
+      if (!present) continue;
+
+      let entries;
+      try {
+        entries = await fs.readdir(root.path, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      const directories = entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort((a, b) => a.localeCompare(b));
+
+      for (const folderName of directories) {
+        const skillDir = path.join(root.path, folderName);
+        const skillFile = path.join(skillDir, "SKILL.md");
+        try {
+          await fs.access(skillFile);
+        } catch {
+          continue;
+        }
+
+        const validated = await validateSkillDirectory(skillDir);
+        if (!validated.ok) {
+          invalid.push({
+            name: folderName,
+            layer: root.layer,
+            path: skillFile,
+            errors: validated.errors,
+          });
+          continue;
+        }
+
+        const previous = discovered.get(validated.frontmatter.name);
+        const shadowed: ShadowedSkill[] = previous
+          ? [
+              ...previous.summary.shadowed,
+              {
+                layer: previous.summary.layer,
+                path: path.join(previous.summary.dirPath, "SKILL.md"),
+                description: previous.summary.description,
+              },
+            ]
+          : [];
+
+        discovered.set(validated.frontmatter.name, {
+          summary: {
+            name: validated.frontmatter.name,
+            description: validated.frontmatter.description,
+            compatibility: validated.frontmatter.compatibility,
+            allowedTools: normalizeAllowedTools(
+              validated.frontmatter["allowed-tools"]
+            ),
+            metadata: validated.frontmatter.metadata as
+              | Record<string, SkillMetadataValue>
+              | undefined,
+            vanta: extractVantaMetadata(
+              validated.frontmatter.metadata as
+                | Record<string, SkillMetadataValue>
+                | undefined
+            ),
+            dirPath: skillDir,
+            layer: root.layer,
+            rootDir: root.path,
+            shadowed,
+          },
+        });
+      }
+    }
+
+    this.summaries = new Map(
+      [...discovered.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, value]) => [name, value.summary])
+    );
+    this.invalidSkills = invalid.sort((a, b) => {
+      const layerDelta =
+        SKILL_LAYERS.indexOf(a.layer) - SKILL_LAYERS.indexOf(b.layer);
+      if (layerDelta !== 0) return layerDelta;
+      return a.name.localeCompare(b.name);
+    });
+    this.rootInfos = roots;
+
+    if (this.watching) {
+      this.attachWatchers();
     }
 
     return this.listSummaries();
   }
 
   listSummaries(): SkillSummary[] {
-    return [...this.summaries.values()];
+    return [...this.summaries.values()].map((summary) => ({
+      ...summary,
+      shadowed: summary.shadowed.map((entry) => ({ ...entry })),
+    }));
+  }
+
+  listSkills(): SkillSummary[] {
+    return this.listSummaries();
+  }
+
+  listInvalidSkills(): InvalidSkill[] {
+    return this.invalidSkills.map((entry) => ({
+      ...entry,
+      errors: [...entry.errors],
+    }));
+  }
+
+  getShadowedSkills(name?: string): ShadowedSkill[] {
+    if (name) {
+      return (this.summaries.get(name)?.shadowed ?? []).map((entry) => ({
+        ...entry,
+      }));
+    }
+    return this.listSummaries().flatMap((summary) => summary.shadowed);
+  }
+
+  getDiscoverySnapshot(): SkillDiscoverySnapshot {
+    return {
+      skills: this.listSkills(),
+      invalidSkills: this.listInvalidSkills(),
+      roots: this.getRoots(),
+    };
   }
 
   async loadSkill(name: string): Promise<LoadedSkill> {
@@ -110,8 +325,11 @@ export class SkillRegistry {
       throw new Error(`Skill not found: '${name}'`);
     }
     const raw = await fs.readFile(path.join(summary.dirPath, "SKILL.md"), "utf8");
-    const { body } = parseSkillMarkdown(raw);
-    return { ...summary, body, raw };
+    const validated = await validateSkillDirectory(summary.dirPath);
+    if (!validated.ok) {
+      throw new Error(`Skill not found: '${name}'`);
+    }
+    return { ...summary, body: validated.body, raw };
   }
 
   /**
@@ -137,6 +355,34 @@ export class SkillRegistry {
       skillDir: summary.dirPath,
       relativePath,
     });
+  }
+
+  startWatching(onReload?: SkillReloadListener): void {
+    if (onReload) this.reloadListeners.add(onReload);
+    if (this.watching) {
+      this.attachWatchers();
+      return;
+    }
+    this.watching = true;
+    this.attachWatchers();
+  }
+
+  stopWatching(): void {
+    this.watching = false;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = undefined;
+    }
+    this.closeWatchers();
+  }
+
+  close(): void {
+    this.stopWatching();
+    this.reloadListeners.clear();
+  }
+
+  isWatching(): boolean {
+    return this.watching;
   }
 
   /**
@@ -220,6 +466,84 @@ export class SkillRegistry {
     await this.reloadIndex();
 
     return { saved: true, path: relPath, snapshotId: snapshot.id };
+  }
+
+  private attachWatchers(): void {
+    const nextPaths = new Set<string>();
+    for (const root of this.roots) {
+      if (fsSync.existsSync(root.path)) {
+        nextPaths.add(root.path);
+        continue;
+      }
+      const parent = path.dirname(root.path);
+      if (fsSync.existsSync(parent)) {
+        nextPaths.add(parent);
+      }
+    }
+
+    for (const watched of [...this.watchedPaths]) {
+      if (!nextPaths.has(watched)) {
+        this.watchedPaths.delete(watched);
+      }
+    }
+
+    this.closeWatchers();
+    for (const target of nextPaths) {
+      this.watchPath(target);
+    }
+  }
+
+  private watchPath(target: string): void {
+    try {
+      const watcher = fsSync.watch(
+        target,
+        { recursive: true },
+        () => {
+          this.scheduleReload();
+        }
+      );
+      watcher.on("error", () => {
+        // Keep discovery running if a watcher fails.
+      });
+      watcher.unref();
+      this.watchers.push(watcher);
+      this.watchedPaths.add(target);
+    } catch {
+      // Missing or unwatchable optional roots must not throw.
+    }
+  }
+
+  private scheduleReload(): void {
+    if (!this.watching) return;
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = undefined;
+      this.reloadChain = this.reloadChain
+        .then(async () => {
+          if (!this.watching) return;
+          await this.reloadIndex();
+          const snapshot = this.getDiscoverySnapshot();
+          for (const listener of this.reloadListeners) {
+            listener(snapshot);
+          }
+        })
+        .catch(() => {
+          // Discovery errors must not crash the watcher loop.
+        });
+    }, this.watchDebounceMs);
+    this.debounceTimer.unref?.();
+  }
+
+  private closeWatchers(): void {
+    for (const watcher of this.watchers) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.watchers = [];
+    this.watchedPaths.clear();
   }
 }
 
