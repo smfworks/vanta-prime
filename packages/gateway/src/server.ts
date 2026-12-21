@@ -382,6 +382,9 @@ export async function createGateway(
               source: "cron.execute",
               signal: controller.signal,
             }),
+          onTextDelta: (delta) => {
+            broadcast("agent.delta", { sessionId, delta });
+          },
         });
         return result.output;
       } finally {
@@ -742,6 +745,9 @@ export async function createGateway(
               source: "agent.prompt",
               signal: controller.signal,
             }),
+          onTextDelta: (delta) => {
+            broadcast("agent.delta", { sessionId, delta });
+          },
         });
         sendResult(ws, id, result);
       } finally {

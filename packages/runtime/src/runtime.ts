@@ -4,8 +4,10 @@ import type { PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
 import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import type {
   ChatMessage,
+  LlmCompletionResponse,
   LlmProvider,
   RegisteredTool,
+  TokenUsage,
   ToolCall,
 } from "./types.js";
 import {
@@ -48,6 +50,8 @@ export interface RuntimeConfig {
     RegulatoryPipelineConfig,
     "registry" | "provider" | "model"
   >;
+  /** Default `max_tokens` forwarded to the provider when a request omits it. */
+  maxTokens?: number;
 }
 
 export interface BlockedTool {
@@ -66,6 +70,10 @@ export interface RunTurnResult {
   /** True when the turn stopped because its AbortSignal fired. */
   cancelled?: boolean;
   stopReason?: TurnStopReason;
+  /** Aggregated provider token usage across every completion in the turn. */
+  usage?: TokenUsage;
+  /** Wall-clock duration of the turn in milliseconds. */
+  durationMs?: number;
 }
 
 export const CANCELLED_TURN_OUTPUT = "Turn cancelled.";
@@ -91,6 +99,8 @@ export interface RunTurnParams {
   }) => Promise<boolean>;
   /** AbortSignal for this turn. Aborting it stops provider, tool, and approval waits. */
   signal?: AbortSignal;
+  /** Optional live text callback invoked as the provider streams content deltas. */
+  onTextDelta?: (delta: string) => void;
 }
 
 export class AgentRuntime {
@@ -139,21 +149,52 @@ export class AgentRuntime {
     return sections.join("\n\n");
   }
 
-  private cancelledResult(blockedTools: BlockedTool[] = []): RunTurnResult {
+  private cancelledResult(
+    blockedTools: BlockedTool[] = [],
+    extras: Pick<RunTurnResult, "usage" | "durationMs"> = {}
+  ): RunTurnResult {
     return {
       output: CANCELLED_TURN_OUTPUT,
       cancelled: true,
       stopReason: "cancelled",
       blockedTools,
+      ...extras,
+    };
+  }
+
+  private addUsage(
+    total: TokenUsage,
+    usage: LlmCompletionResponse["usage"]
+  ): void {
+    if (!usage) return;
+    total.promptTokens += usage.promptTokens;
+    total.completionTokens += usage.completionTokens;
+    total.totalTokens +=
+      usage.totalTokens ?? usage.promptTokens + usage.completionTokens;
+  }
+
+  private usageIfPresent(total: TokenUsage, seen: boolean): TokenUsage | undefined {
+    return seen ? { ...total } : undefined;
+  }
+
+  private turnExtras(
+    startedAt: number,
+    usage: TokenUsage,
+    seenUsage: boolean
+  ): Pick<RunTurnResult, "usage" | "durationMs"> {
+    return {
+      usage: this.usageIfPresent(usage, seenUsage),
+      durationMs: Date.now() - startedAt,
     };
   }
 
   private async finishCancelled(
     params: RunTurnParams,
     agentId: string,
-    blockedTools: BlockedTool[] = []
+    blockedTools: BlockedTool[] = [],
+    extras: Pick<RunTurnResult, "usage" | "durationMs"> = {}
   ): Promise<RunTurnResult> {
-    const result = this.cancelledResult(blockedTools);
+    const result = this.cancelledResult(blockedTools, extras);
     await this.cfg.memory?.appendTurn?.({
       sessionId: params.sessionId,
       agentId,
@@ -171,6 +212,13 @@ export class AgentRuntime {
   async runTurn(params: RunTurnParams): Promise<RunTurnResult> {
     const agentId = params.agentId ?? "primary";
     const timestamp = () => new Date().toISOString();
+    const startedAt = Date.now();
+    const usageTotal: TokenUsage = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+    };
+    let seenUsage = false;
 
     await this.cfg.memory?.appendTurn?.({
       sessionId: params.sessionId,
@@ -181,7 +229,12 @@ export class AgentRuntime {
     });
 
     if (params.signal?.aborted) {
-      return this.finishCancelled(params, agentId);
+      return this.finishCancelled(
+        params,
+        agentId,
+        [],
+        this.turnExtras(startedAt, usageTotal, seenUsage)
+      );
     }
 
     // Regulatory Mode: isolated registry retrieval + verification pipeline.
@@ -202,23 +255,34 @@ export class AgentRuntime {
           regulatoryPassed: false,
           blockedTools: [],
           stopReason: "end_turn",
+          ...this.turnExtras(startedAt, usageTotal, seenUsage),
         };
       }
 
       const pipeline = new RegulatoryPipeline({
-        registry: this.cfg.registry,
-        provider: this.cfg.provider,
-        model: this.cfg.model,
         ...this.cfg.regulatory,
+        registry: this.cfg.registry,
+        provider: this.accountingProvider(params, usageTotal, () => {
+          seenUsage = true;
+        }),
+        model: this.cfg.model,
+        maxTokens:
+          this.cfg.regulatory?.maxTokens ?? this.cfg.maxTokens ?? 1024,
       });
       try {
         const result = await pipeline.run({
           query: params.userPrompt,
           signal: params.signal,
+          onTextDelta: params.onTextDelta,
         });
 
         if (params.signal?.aborted) {
-          return this.finishCancelled(params, agentId);
+          return this.finishCancelled(
+            params,
+            agentId,
+            [],
+            this.turnExtras(startedAt, usageTotal, seenUsage)
+          );
         }
 
         await this.cfg.memory?.appendTurn?.({
@@ -235,10 +299,16 @@ export class AgentRuntime {
           blockedTools: [],
           manifest: result.manifest,
           stopReason: "end_turn",
+          ...this.turnExtras(startedAt, usageTotal, seenUsage),
         };
       } catch (err: unknown) {
         if (this.isTurnAborted(params)) {
-          return this.finishCancelled(params, agentId);
+          return this.finishCancelled(
+            params,
+            agentId,
+            [],
+            this.turnExtras(startedAt, usageTotal, seenUsage)
+          );
         }
         throw err;
       }
@@ -262,7 +332,12 @@ export class AgentRuntime {
 
     for (let step = 0; step < this.maxIterations; step++) {
       if (params.signal?.aborted) {
-        return this.finishCancelled(params, agentId, blockedTools);
+        return this.finishCancelled(
+          params,
+          agentId,
+          blockedTools,
+          this.turnExtras(startedAt, usageTotal, seenUsage)
+        );
       }
 
       let response;
@@ -272,17 +347,33 @@ export class AgentRuntime {
           messages,
           tools: toolSpecs,
           temperature: 0.2,
+          maxTokens: this.cfg.maxTokens,
           signal: params.signal,
+          onTextDelta: params.onTextDelta,
         });
+        if (response.usage) {
+          seenUsage = true;
+          this.addUsage(usageTotal, response.usage);
+        }
       } catch (err: unknown) {
         if (this.isTurnAborted(params)) {
-          return this.finishCancelled(params, agentId, blockedTools);
+          return this.finishCancelled(
+            params,
+            agentId,
+            blockedTools,
+            this.turnExtras(startedAt, usageTotal, seenUsage)
+          );
         }
         throw err;
       }
 
       if (params.signal?.aborted) {
-        return this.finishCancelled(params, agentId, blockedTools);
+        return this.finishCancelled(
+          params,
+          agentId,
+          blockedTools,
+          this.turnExtras(startedAt, usageTotal, seenUsage)
+        );
       }
 
       messages.push({
@@ -299,18 +390,33 @@ export class AgentRuntime {
 
       for (const call of response.toolCalls) {
         if (params.signal?.aborted) {
-          return this.finishCancelled(params, agentId, blockedTools);
+          return this.finishCancelled(
+            params,
+            agentId,
+            blockedTools,
+            this.turnExtras(startedAt, usageTotal, seenUsage)
+          );
         }
         try {
           await this.handleToolCall(call, params, agentId, messages, blockedTools);
         } catch (err: unknown) {
           if (this.isTurnAborted(params)) {
-            return this.finishCancelled(params, agentId, blockedTools);
+            return this.finishCancelled(
+              params,
+              agentId,
+              blockedTools,
+              this.turnExtras(startedAt, usageTotal, seenUsage)
+            );
           }
           throw err;
         }
         if (params.signal?.aborted) {
-          return this.finishCancelled(params, agentId, blockedTools);
+          return this.finishCancelled(
+            params,
+            agentId,
+            blockedTools,
+            this.turnExtras(startedAt, usageTotal, seenUsage)
+          );
         }
       }
     }
@@ -323,7 +429,35 @@ export class AgentRuntime {
       timestamp: timestamp(),
     });
 
-    return { output: finalOutput, blockedTools, stopReason };
+    return {
+      output: finalOutput,
+      blockedTools,
+      stopReason,
+      ...this.turnExtras(startedAt, usageTotal, seenUsage),
+    };
+  }
+
+  private accountingProvider(
+    params: RunTurnParams,
+    usageTotal: TokenUsage,
+    markUsage: () => void
+  ): LlmProvider {
+    return {
+      id: this.cfg.provider.id,
+      complete: async (req) => {
+        const response = await this.cfg.provider.complete({
+          ...req,
+          maxTokens: req.maxTokens ?? this.cfg.maxTokens,
+          signal: req.signal ?? params.signal,
+          onTextDelta: req.onTextDelta ?? params.onTextDelta,
+        });
+        if (response.usage) {
+          markUsage();
+          this.addUsage(usageTotal, response.usage);
+        }
+        return response;
+      },
+    };
   }
 
   private async handleToolCall(

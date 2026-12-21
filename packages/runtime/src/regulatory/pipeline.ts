@@ -133,6 +133,7 @@ export class RegulatoryPipeline {
     query: string;
     context?: string;
     signal?: AbortSignal;
+    onTextDelta?: (delta: string) => void;
   }): Promise<RegulatoryPipelineResult> {
     const retrievedAt = this.now().toISOString();
 
@@ -183,6 +184,7 @@ export class RegulatoryPipeline {
         temperature: 0,
         maxTokens: this.cfg.maxTokens ?? 1024,
         signal: params.signal,
+        onTextDelta: params.onTextDelta,
       });
       const draft = response.content ?? "";
       lastDraft = draft;
