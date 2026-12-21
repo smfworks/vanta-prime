@@ -60,16 +60,26 @@ export interface BlockedTool {
   reason: string;
 }
 
-export type TurnStopReason = "end_turn" | "cancelled" | "max_iterations";
+export interface ToolError {
+  toolName: string;
+  message: string;
+}
+
+export type TurnStopReason = "end_turn" | "cancelled" | "iteration_limit";
 
 export interface RunTurnResult {
   output: string;
   regulatoryPassed?: boolean;
   blockedTools: BlockedTool[];
+  /** Redacted tool execution failures observed during the turn. */
+  toolErrors?: ToolError[];
   manifest?: CitationsManifest;
   /** True when the turn stopped because its AbortSignal fired. */
   cancelled?: boolean;
   stopReason?: TurnStopReason;
+  /** Present when the tool loop exhausted `maxToolIterations` without a final text response. */
+  code?: "ITERATION_LIMIT";
+  iterationLimitReached?: boolean;
   /** Aggregated provider token usage across every completion in the turn. */
   usage?: TokenUsage;
   /** Wall-clock duration of the turn in milliseconds. */
@@ -77,6 +87,8 @@ export interface RunTurnResult {
 }
 
 export const CANCELLED_TURN_OUTPUT = "Turn cancelled.";
+export const ITERATION_LIMIT_TURN_OUTPUT =
+  "The turn stopped after reaching the maximum number of tool iterations without a final response.";
 
 export interface RunTurnParams {
   sessionId: string;
@@ -315,6 +327,7 @@ export class AgentRuntime {
     }
 
     const blockedTools: BlockedTool[] = [];
+    const toolErrors: ToolError[] = [];
     const systemPrompt = await this.buildSystemPrompt();
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
@@ -328,7 +341,7 @@ export class AgentRuntime {
     }));
 
     let finalOutput = "";
-    let stopReason: TurnStopReason = "max_iterations";
+    let stopReason: TurnStopReason = "iteration_limit";
 
     for (let step = 0; step < this.maxIterations; step++) {
       if (params.signal?.aborted) {
@@ -398,7 +411,14 @@ export class AgentRuntime {
           );
         }
         try {
-          await this.handleToolCall(call, params, agentId, messages, blockedTools);
+          await this.handleToolCall(
+            call,
+            params,
+            agentId,
+            messages,
+            blockedTools,
+            toolErrors
+          );
         } catch (err: unknown) {
           if (this.isTurnAborted(params)) {
             return this.finishCancelled(
@@ -421,6 +441,21 @@ export class AgentRuntime {
       }
     }
 
+    if (stopReason === "iteration_limit") {
+      if (!finalOutput.trim()) {
+        finalOutput = ITERATION_LIMIT_TURN_OUTPUT;
+      }
+      this.cfg.policy.getAuditLog().append({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: "runtime.runTurn",
+        hookId: "runtime",
+        outcome: "block",
+        code: "ITERATION_LIMIT",
+        reason: finalOutput,
+      });
+    }
+
     await this.cfg.memory?.appendTurn?.({
       sessionId: params.sessionId,
       agentId,
@@ -432,7 +467,11 @@ export class AgentRuntime {
     return {
       output: finalOutput,
       blockedTools,
+      toolErrors,
       stopReason,
+      ...(stopReason === "iteration_limit"
+        ? { code: "ITERATION_LIMIT" as const, iterationLimitReached: true }
+        : {}),
       ...this.turnExtras(startedAt, usageTotal, seenUsage),
     };
   }
@@ -465,7 +504,8 @@ export class AgentRuntime {
     params: RunTurnParams,
     agentId: string,
     messages: ChatMessage[],
-    blockedTools: BlockedTool[]
+    blockedTools: BlockedTool[],
+    toolErrors: ToolError[]
   ): Promise<void> {
     const tool = this.tools.get(call.name);
     if (!tool) {
@@ -558,12 +598,26 @@ export class AgentRuntime {
       if (params.signal?.aborted) {
         throw err;
       }
+      const rawMessage =
+        err instanceof Error ? err.message : "Tool execution failed";
+      const redacted = await this.cfg.policy.redactOutput(ctx, rawMessage);
+      const errorMessage = redacted.output;
+      toolErrors.push({ toolName: tool.name, message: errorMessage });
       messages.push({
         role: "tool",
         toolCallId: call.id,
         content: JSON.stringify({
-          error: err instanceof Error ? err.message : "Tool execution failed",
+          error: errorMessage,
         }),
+      });
+      this.cfg.policy.getAuditLog().append({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: tool.name,
+        hookId: "runtime",
+        outcome: "block",
+        code: "TOOL_EXECUTION_FAILED",
+        reason: errorMessage,
       });
     }
   }

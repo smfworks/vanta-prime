@@ -266,9 +266,12 @@ export function createAcpServer(options: AcpServerOptions): AcpServer {
         });
       }
 
-      sendResult(id, {
-        stopReason: cancelled ? "cancelled" : "end_turn",
-      });
+      const stopReason = cancelled
+        ? "cancelled"
+        : result?.stopReason === "iteration_limit"
+          ? "iteration_limit"
+          : "end_turn";
+      sendResult(id, { stopReason });
       return;
     }
 

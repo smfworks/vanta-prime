@@ -27,8 +27,10 @@ import { SkillRegistry } from "@vanta-prime/skills";
 import { MemoryStore } from "@vanta-prime/memory";
 import {
   AgentRuntime,
+  CANCELLED_TURN_OUTPUT,
   OpenAiCompatibleProvider,
   type LlmProvider,
+  type RunTurnResult,
 } from "@vanta-prime/runtime";
 import {
   BrowserAutomation,
@@ -260,18 +262,89 @@ export async function createGateway(
 
   const activeTurns = new Map<string, AbortController>();
 
-  function beginTurn(sessionId: string): AbortController {
-    const existing = activeTurns.get(sessionId);
-    if (existing && !existing.signal.aborted) existing.abort();
-    const controller = new AbortController();
-    activeTurns.set(sessionId, controller);
-    return controller;
+  interface SessionTurnState {
+    tail: Promise<void>;
+    controllers: Set<AbortController>;
   }
 
-  function endTurn(sessionId: string, controller: AbortController): void {
-    if (activeTurns.get(sessionId) === controller) {
-      activeTurns.delete(sessionId);
+  const sessionTurns = new Map<string, SessionTurnState>();
+
+  function getSessionTurnState(sessionId: string): SessionTurnState {
+    let state = sessionTurns.get(sessionId);
+    if (!state) {
+      state = { tail: Promise.resolve(), controllers: new Set() };
+      sessionTurns.set(sessionId, state);
     }
+    return state;
+  }
+
+  function enqueueSessionTurn<T>(
+    sessionId: string,
+    run: (controller: AbortController) => Promise<T>
+  ): Promise<T> {
+    const state = getSessionTurnState(sessionId);
+    const controller = new AbortController();
+    state.controllers.add(controller);
+
+    const previous = state.tail;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    state.tail = previous.then(
+      () => gate,
+      () => gate
+    );
+
+    const start = async (): Promise<T> => {
+      activeTurns.set(sessionId, controller);
+      try {
+        return await run(controller);
+      } finally {
+        if (activeTurns.get(sessionId) === controller) {
+          activeTurns.delete(sessionId);
+        }
+        state.controllers.delete(controller);
+        release();
+        if (
+          state.controllers.size === 0 &&
+          sessionTurns.get(sessionId) === state
+        ) {
+          sessionTurns.delete(sessionId);
+        }
+      }
+    };
+
+    return previous.then(start, start);
+  }
+
+  function cancelSessionTurns(sessionId: string): boolean {
+    const state = sessionTurns.get(sessionId);
+    let cancelled = false;
+    if (state) {
+      for (const controller of state.controllers) {
+        if (!controller.signal.aborted) {
+          controller.abort();
+          cancelled = true;
+        }
+      }
+      return cancelled;
+    }
+    const controller = activeTurns.get(sessionId);
+    if (controller && !controller.signal.aborted) {
+      controller.abort();
+      return true;
+    }
+    return false;
+  }
+
+  function cancelledTurnResult(): RunTurnResult {
+    return {
+      output: CANCELLED_TURN_OUTPUT,
+      cancelled: true,
+      stopReason: "cancelled",
+      blockedTools: [],
+    };
   }
 
   const maxPayload = options.maxPayload ?? DEFAULT_WS_MAX_PAYLOAD;
@@ -364,9 +437,11 @@ export async function createGateway(
         regulatory: { ...settings.regulatory, enabled: job.regulatoryMode },
       };
       const sessionId = `cron_${job.id}`;
-      const controller = beginTurn(sessionId);
-      try {
-        const result = await runtime.runTurn({
+      const result = await enqueueSessionTurn(sessionId, async (controller) => {
+        if (controller.signal.aborted) {
+          return cancelledTurnResult();
+        }
+        return runtime.runTurn({
           sessionId,
           agentId: "cron",
           userPrompt: job.prompt,
@@ -386,10 +461,8 @@ export async function createGateway(
             broadcast("agent.delta", { sessionId, delta });
           },
         });
-        return result.output;
-      } finally {
-        endTurn(sessionId, controller);
-      }
+      });
+      return result.output;
     },
     async (channel, message, recipient) => {
       if (channel === "web" || channel === "ui" || channel === "console") {
@@ -727,9 +800,11 @@ export async function createGateway(
           ? params.sessionId
           : "web";
       const agentId = originFor(ws);
-      const controller = beginTurn(sessionId);
-      try {
-        const result = await runtime.runTurn({
+      const result = await enqueueSessionTurn(sessionId, async (controller) => {
+        if (controller.signal.aborted) {
+          return cancelledTurnResult();
+        }
+        return runtime.runTurn({
           sessionId,
           agentId,
           userPrompt: prompt,
@@ -749,10 +824,8 @@ export async function createGateway(
             broadcast("agent.delta", { sessionId, delta });
           },
         });
-        sendResult(ws, id, result);
-      } finally {
-        endTurn(sessionId, controller);
-      }
+      });
+      sendResult(ws, id, result);
     },
 
     "agent.cancel"(ws, id, params) {
@@ -762,10 +835,8 @@ export async function createGateway(
         sendError(ws, id, -32602, "sessionId is required.");
         return;
       }
-      const controller = activeTurns.get(sessionId);
-      const cancelled = Boolean(controller && !controller.signal.aborted);
-      if (cancelled && controller) {
-        controller.abort();
+      const cancelled = cancelSessionTurns(sessionId);
+      if (cancelled) {
         audit.append({
           sessionId,
           agentId: originFor(ws),
@@ -1055,6 +1126,12 @@ export async function createGateway(
       }
     }
     clients.clear();
+    for (const state of sessionTurns.values()) {
+      for (const controller of state.controllers) {
+        if (!controller.signal.aborted) controller.abort();
+      }
+    }
+    sessionTurns.clear();
     for (const controller of activeTurns.values()) {
       if (!controller.signal.aborted) controller.abort();
     }
