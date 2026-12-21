@@ -25,6 +25,38 @@ export interface AuditEntry extends AuditEventRow {}
 
 const GENESIS_HASH = "0".repeat(64);
 
+interface AuditSqlRow {
+  id: number;
+  timestamp: string;
+  session_id: string;
+  agent_id: string;
+  tool_name: string;
+  hook_id: string;
+  outcome: AuditOutcome;
+  code: string | null;
+  reason: string | null;
+  evidence_sha256: string | null;
+  prev_hash: string;
+  entry_hash: string;
+}
+
+function mapAuditRow(r: AuditSqlRow): AuditEventRow {
+  return {
+    id: r.id,
+    timestamp: r.timestamp,
+    sessionId: r.session_id,
+    agentId: r.agent_id,
+    toolName: r.tool_name,
+    hookId: r.hook_id,
+    outcome: r.outcome,
+    code: r.code ?? undefined,
+    reason: r.reason ?? undefined,
+    evidenceSha256: r.evidence_sha256 ?? undefined,
+    prevHash: r.prev_hash,
+    entryHash: r.entry_hash,
+  };
+}
+
 function computeEntryHash(
   prevHash: string,
   fields: {
@@ -165,35 +197,16 @@ export class AuditLog {
     const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
     const rows = this.db
       .prepare("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?")
-      .all(safeLimit) as Array<{
-      id: number;
-      timestamp: string;
-      session_id: string;
-      agent_id: string;
-      tool_name: string;
-      hook_id: string;
-      outcome: AuditOutcome;
-      code: string | null;
-      reason: string | null;
-      evidence_sha256: string | null;
-      prev_hash: string;
-      entry_hash: string;
-    }>;
+      .all(safeLimit) as AuditSqlRow[];
+    return rows.map(mapAuditRow);
+  }
 
-    return rows.map((r) => ({
-      id: r.id,
-      timestamp: r.timestamp,
-      sessionId: r.session_id,
-      agentId: r.agent_id,
-      toolName: r.tool_name,
-      hookId: r.hook_id,
-      outcome: r.outcome,
-      code: r.code ?? undefined,
-      reason: r.reason ?? undefined,
-      evidenceSha256: r.evidence_sha256 ?? undefined,
-      prevHash: r.prev_hash,
-      entryHash: r.entry_hash,
-    }));
+  /** Full chain in insertion order. Used by snapshot restore integrity checks. */
+  listAll(): AuditEventRow[] {
+    const rows = this.db
+      .prepare("SELECT * FROM audit_events ORDER BY id ASC")
+      .all() as AuditSqlRow[];
+    return rows.map(mapAuditRow);
   }
 
   /**

@@ -5,8 +5,15 @@ import type {
   SubagentManager,
 } from "@vanta-prime/backends";
 import type { MemoryStore } from "@vanta-prime/memory";
+import { verifyMemoryNoteContent } from "@vanta-prime/memory";
 import { hostMatchesAllowlist } from "@vanta-prime/policy";
 import type { AgentRuntime, PropertyCheckResult } from "@vanta-prime/runtime";
+import {
+  isProtectedControlPath,
+  protectedControlPathReason,
+  readWorkspaceFileBytes,
+  type SnapshotStore,
+} from "@vanta-prime/verify";
 import type { CronScheduler } from "@vanta-prime/scheduler";
 import type {
   SkillFrontmatter,
@@ -39,6 +46,8 @@ export interface ToolSurfaceServices {
   onCronChanged?: () => void;
   getNetworkAllowlist?: () => readonly string[];
   webFetch?: WebFetchSeams;
+  snapshots?: SnapshotStore;
+  workspaceRoot?: string;
 }
 
 function requireString(
@@ -156,7 +165,25 @@ function verifyWorkspacePath(args: Record<string, unknown>): PropertyCheckResult
   if (path.isAbsolute(relPath)) {
     return fail("Workspace paths must be relative.");
   }
+  if (isProtectedControlPath(relPath)) {
+    return fail(protectedControlPathReason(relPath));
+  }
   return pass();
+}
+
+function recordWriteSnapshot(
+  services: ToolSurfaceServices,
+  input: {
+    path: string;
+    beforeContent: Buffer | null;
+    afterContent: Buffer | string | null;
+    sessionId: string;
+    agentId: string;
+    toolName: string;
+    proposalId?: string;
+  }
+): void {
+  services.snapshots?.takeSnapshot(input);
 }
 
 function verifyHttpUrl(
@@ -224,6 +251,9 @@ export function registerCoreTools(
     },
     async execute(args) {
       const relPath = requireString(args, "path");
+      if (isProtectedControlPath(relPath)) {
+        throw new Error(protectedControlPathReason(relPath));
+      }
       return capOutput(await localBackend.readFile(relPath));
     },
   });
@@ -255,10 +285,25 @@ export function registerCoreTools(
       }
       return pass();
     },
-    async execute(args) {
+    async execute(args, ctx) {
       const relPath = requireString(args, "path");
+      if (isProtectedControlPath(relPath)) {
+        throw new Error(protectedControlPathReason(relPath));
+      }
       const content = typeof args.content === "string" ? args.content : "";
+      const beforeContent = services.workspaceRoot
+        ? readWorkspaceFileBytes(services.workspaceRoot, relPath)
+        : null;
       await localBackend.writeFile(relPath, content);
+      recordWriteSnapshot(services, {
+        path: relPath,
+        beforeContent,
+        afterContent: content,
+        sessionId: ctx.sessionId,
+        agentId: ctx.agentId,
+        toolName: "fs_write",
+        proposalId: ctx.proposalId,
+      });
       return JSON.stringify({
         written: true,
         path: relPath,
@@ -289,9 +334,24 @@ export function registerCoreTools(
       }
       return pass();
     },
-    async execute(args) {
+    async execute(args, ctx) {
       const relPath = requireString(args, "path");
+      if (isProtectedControlPath(relPath)) {
+        throw new Error(protectedControlPathReason(relPath));
+      }
+      const beforeContent = services.workspaceRoot
+        ? readWorkspaceFileBytes(services.workspaceRoot, relPath)
+        : null;
       await localBackend.deleteFile(relPath);
+      recordWriteSnapshot(services, {
+        path: relPath,
+        beforeContent,
+        afterContent: null,
+        sessionId: ctx.sessionId,
+        agentId: ctx.agentId,
+        toolName: "fs_delete",
+        proposalId: ctx.proposalId,
+      });
       return JSON.stringify({ deleted: true, path: relPath });
     },
   });
@@ -618,7 +678,16 @@ export function registerCoreTools(
       }
       const headingCheck = requireNonEmptyStringArg(args, "heading");
       if (!headingCheck.passed) return headingCheck;
-      return requireNonEmptyStringArg(args, "content");
+      const contentCheck = requireNonEmptyStringArg(args, "content");
+      if (!contentCheck.passed) return contentCheck;
+      const memoryCheck = verifyMemoryNoteContent(
+        args.heading as string,
+        args.content as string
+      );
+      if (!memoryCheck.passed) {
+        return fail(memoryCheck.reason ?? "Memory note failed content checks.");
+      }
+      return pass();
     },
     async execute(args, ctx) {
       const target = requireString(args, "target");
@@ -635,6 +704,9 @@ export function registerCoreTools(
         content,
         regulatoryMode: services.isRegulatoryMode?.() ?? false,
         skipPolicy: true,
+        verificationTicket: ctx.verificationTicket,
+        proposalArgs: args,
+        proposalId: ctx.proposalId,
       });
       return JSON.stringify(result);
     },
@@ -684,6 +756,9 @@ export function registerCoreTools(
         body,
         regulatoryMode: services.isRegulatoryMode?.() ?? false,
         skipPolicy: true,
+        verificationTicket: ctx.verificationTicket,
+        proposalArgs: args,
+        proposalId: ctx.proposalId,
       });
       return JSON.stringify(result);
     },

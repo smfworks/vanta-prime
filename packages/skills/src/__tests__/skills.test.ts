@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   PolicyEngine,
   applySettingsPatch,
+  createSelfModifyTicket,
+  hashSelfModifyArgs,
   loadDefaultSettings,
 } from "@vanta-prime/policy";
 import {
@@ -33,6 +35,18 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+function skillTicket(frontmatter: SkillFrontmatter, body: string) {
+  const args: Record<string, unknown> = {
+    name: frontmatter.name,
+    description: frontmatter.description,
+    body,
+  };
+  return createSelfModifyTicket({
+    argsSha256: hashSelfModifyArgs(args),
+    proposalId: "proposal-skill-test",
+  });
+}
 
 function registry(patch?: Parameters<typeof applySettingsPatch>[1]) {
   let settings = loadDefaultSettings(dir);
@@ -132,12 +146,15 @@ describe("SkillRegistry", () => {
     const { registry: reg } = registry({
       capabilities: { "skills.selfModify": { enabled: true, approval: "allow" } },
     });
+    const frontmatter = { name: "new-skill", description: "A new skill." };
+    const body = "Do the thing.";
     const result = await reg.saveSkill({
       agentId: "primary",
       sessionId: "s1",
-      frontmatter: { name: "new-skill", description: "A new skill." },
-      body: "Do the thing.",
+      frontmatter,
+      body,
       regulatoryMode: false,
+      verificationTicket: skillTicket(frontmatter, body),
     });
     expect(result.saved).toBe(true);
     expect(result.path).toBe(path.join("skills", "new-skill", "SKILL.md"));
@@ -158,13 +175,16 @@ describe("SkillRegistry", () => {
     fs.mkdirSync(path.join(dir, "skills"));
     fs.symlinkSync(outsideSkill, path.join(dir, "skills", "new-skill"));
 
+    const skillFrontmatter = { name: "new-skill", description: "A new skill." };
+    const skillBody = "Should stay inside the workspace.";
     const skillResult = await reg.saveSkill({
       agentId: "primary",
       sessionId: "s1",
-      frontmatter: { name: "new-skill", description: "A new skill." },
-      body: "Should stay inside the workspace.",
+      frontmatter: skillFrontmatter,
+      body: skillBody,
       regulatoryMode: false,
       skipPolicy: true,
+      verificationTicket: skillTicket(skillFrontmatter, skillBody),
     });
     expect(skillResult.saved).toBe(false);
     expect(skillResult.blockedReason).toMatch(/symlink/i);
@@ -175,16 +195,38 @@ describe("SkillRegistry", () => {
     fs.mkdirSync(outsideSkills);
     fs.symlinkSync(outsideSkills, path.join(dir, "skills"));
 
+    const parentFrontmatter = { name: "another-skill", description: "Another skill." };
+    const parentBody = "Should also stay inside.";
     const parentResult = await reg.saveSkill({
       agentId: "primary",
       sessionId: "s1",
-      frontmatter: { name: "another-skill", description: "Another skill." },
-      body: "Should also stay inside.",
+      frontmatter: parentFrontmatter,
+      body: parentBody,
       regulatoryMode: false,
       skipPolicy: true,
+      verificationTicket: skillTicket(parentFrontmatter, parentBody),
     });
     expect(parentResult.saved).toBe(false);
     expect(parentResult.blockedReason).toMatch(/symlink/i);
     expect(fs.readdirSync(outsideSkills)).toEqual([]);
+  });
+
+  it("blocks unverified skill writes with SELF_MODIFY_UNVERIFIED", async () => {
+    const { registry: reg, policy } = registry({
+      capabilities: { "skills.selfModify": { enabled: true, approval: "allow" } },
+    });
+    const result = await reg.saveSkill({
+      agentId: "primary",
+      sessionId: "s1",
+      frontmatter: { name: "new-skill", description: "A new skill." },
+      body: "Do the thing.",
+      regulatoryMode: false,
+    });
+    expect(result.saved).toBe(false);
+    expect(result.code).toBe("SELF_MODIFY_UNVERIFIED");
+    expect(fs.existsSync(path.join(dir, "skills", "new-skill", "SKILL.md"))).toBe(false);
+    expect(
+      policy.getAuditLog().tail(10).some((event) => event.code === "SELF_MODIFY_UNVERIFIED")
+    ).toBe(true);
   });
 });

@@ -208,6 +208,10 @@ export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   ".ssh/*",
   ".aws/credentials",
   ".config/gcloud/*",
+  "snapshots",
+  "snapshots/**",
+  "evidence",
+  "evidence/**",
 ];
 
 export const VantaSecuritySettingsSchema = z.object({

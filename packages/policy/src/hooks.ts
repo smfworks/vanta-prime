@@ -211,9 +211,17 @@ export function confineToWorkspace(
     .slice(root.length)
     .replaceAll(path.sep, "/")
     .replace(/^\/+/, "");
-  const effectivePatterns = blockedPatterns.includes(".gateway-token")
-    ? blockedPatterns
-    : [...blockedPatterns, ".gateway-token"];
+  const requiredPatterns = [
+    ".gateway-token",
+    "snapshots",
+    "snapshots/**",
+    "evidence",
+    "evidence/**",
+  ];
+  const effectivePatterns = [
+    ...blockedPatterns,
+    ...requiredPatterns.filter((pattern) => !blockedPatterns.includes(pattern)),
+  ];
   for (const pattern of effectivePatterns) {
     if (globToRegExp(pattern).test(relPosix) || globToRegExp(pattern).test(resolved)) {
       return {

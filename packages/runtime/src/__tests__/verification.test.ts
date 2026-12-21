@@ -174,7 +174,7 @@ describe("AgentRuntime verification loop", () => {
     policy.close();
   });
 
-  it("records POST_CHECK_FAIL after execution without rolling back in this slice", async () => {
+  it("records POST_CHECK_FAIL after execution when no snapshot was taken", async () => {
     const settings = settingsAllowRead();
     const audit = new AuditLog(path.join(dir, "audit.db"));
     const policy = new PolicyEngine(settings, { audit });

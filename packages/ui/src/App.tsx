@@ -93,6 +93,26 @@ interface TriggerResult {
   blockedReason?: string;
 }
 
+interface SnapshotShape {
+  id: string;
+  path: string;
+  beforeSha256: string | null;
+  afterSha256: string | null;
+  proposalId?: string;
+  sessionId: string;
+  toolName: string;
+  createdAt: string;
+  evidenceSha256: string;
+}
+
+interface RestoreResult {
+  restored: boolean;
+  snapshotId?: string;
+  path?: string;
+  code?: string;
+  reason?: string;
+}
+
 interface ApprovalRecord {
   id: string;
   toolName: string;
@@ -133,6 +153,7 @@ export function App() {
   const [sources, setSources] = useState<SourceShape[]>([]);
   const [audit, setAudit] = useState<AuditShape[]>([]);
   const [jobs, setJobs] = useState<CronShape[]>([]);
+  const [snapshots, setSnapshots] = useState<SnapshotShape[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [stream, setStream] = useState<StreamItem[]>([
     { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
@@ -222,6 +243,18 @@ export function App() {
           prev.filter((item) => item.id !== params.approvalId)
         );
       }
+      if (event === "snapshot.taken" && params.snapshot) {
+        const next = params.snapshot as SnapshotShape;
+        setSnapshots((prev) => [next, ...prev.filter((item) => item.id !== next.id)]);
+        pushStream("info", `Snapshot recorded for ${next.path} (${next.toolName}).`);
+      }
+      if (event === "snapshot.restored") {
+        pushStream(
+          "info",
+          `Restored snapshot ${String(params.snapshotId ?? "")} for ${String(params.path ?? "")}.`
+        );
+        void refreshSnapshots();
+      }
       if (event === "agent.verdict") {
         const status = String(params.status ?? "");
         const toolName = String(params.toolName ?? "tool");
@@ -245,13 +278,14 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending] = await Promise.all([
+        const [caps, st, src, aud, cron, pending, snaps] = await Promise.all([
           client.request<CapMeta[]>("policy.capabilities"),
           client.request<SettingsShape>("settings.get"),
           client.request<{ sources: SourceShape[] }>("sources.list"),
           client.request<{ events: AuditShape[] }>("audit.tail", { limit: 50 }),
           client.request<{ jobs: CronShape[] }>("cron.list"),
           client.request<{ approvals: ApprovalRecord[] }>("approval.list"),
+          client.request<{ snapshots: SnapshotShape[] }>("snapshot.list"),
         ]);
         setMeta(caps);
         setSettings(st);
@@ -259,6 +293,7 @@ export function App() {
         setAudit(aud.events);
         setJobs(cron.jobs);
         setApprovals(pending.approvals);
+        setSnapshots(snaps.snapshots);
       })
       .catch((err: unknown) => {
         setStatus("offline");
@@ -273,6 +308,39 @@ export function App() {
       clientRef.current = null;
     };
   }, [token]);
+
+  async function refreshSnapshots(): Promise<void> {
+    try {
+      const listed = await clientRef.current?.request<{ snapshots: SnapshotShape[] }>(
+        "snapshot.list"
+      );
+      if (listed) setSnapshots(listed.snapshots);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function restoreSnapshot(snapshotId: string): Promise<void> {
+    try {
+      const result = await clientRef.current?.request<RestoreResult>(
+        "snapshot.restore",
+        { snapshotId }
+      );
+      if (!result) return;
+      if (result.restored) {
+        pushStream("info", `Restored ${result.path ?? snapshotId}.`);
+      } else {
+        pushStream(
+          "block",
+          `Restore refused: ${result.code ?? "ROLLBACK_REFUSED"} — ${result.reason ?? "integrity check failed"}`
+        );
+      }
+      await refreshSnapshots();
+      await refreshAudit();
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Snapshot restore failed");
+    }
+  }
 
   async function refreshAudit(): Promise<void> {
     try {
@@ -673,6 +741,15 @@ export function App() {
                 className={railClass("scheduler")}
               >
                 <IconCalendar />
+              </a>
+              <a
+                href="#snapshots"
+                title="Snapshots"
+                aria-label="Snapshots"
+                onClick={() => setRail("snapshots")}
+                className={railClass("snapshots")}
+              >
+                <IconFolder />
               </a>
               <a
                 href="#audit"
@@ -1384,6 +1461,67 @@ export function App() {
                 </div>
               </section>
             </div>
+
+            <section id="snapshots" className="vp-panel overflow-hidden rounded-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
+                <SectionTitle
+                  icon={<IconFolder />}
+                  kicker="Provenance rollback"
+                  title="Snapshots"
+                  meta={`${snapshots.length} recorded`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void refreshSnapshots()}
+                  className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+                >
+                  <IconRefresh className="h-3.5 w-3.5" /> Refresh
+                </button>
+              </div>
+              <div className="vp-scroll max-h-[320px] overflow-y-auto p-5">
+                {snapshots.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center">
+                    <div className="text-xs font-medium text-vp-text">No snapshots recorded</div>
+                    <div className="mt-1 text-[11px] text-vp-muted">
+                      Workspace writes record content-addressed before/after snapshots for operator restore.
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {snapshots.map((snapshot) => (
+                      <div
+                        key={snapshot.id}
+                        className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-vp-border/80 bg-vp-void/35 p-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-vp-text">
+                            {snapshot.path}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[9px] text-vp-muted/80">
+                            <span>{snapshot.toolName}</span>
+                            <span className="text-vp-border">/</span>
+                            <span>{snapshot.createdAt.replace("T", " ").slice(0, 19)}</span>
+                            {snapshot.proposalId && (
+                              <>
+                                <span className="text-vp-border">/</span>
+                                <span>proposal {snapshot.proposalId.slice(0, 8)}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void restoreSnapshot(snapshot.id)}
+                          className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-[10px] font-medium"
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
 
             <section id="audit" className="vp-panel overflow-hidden rounded-2xl">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">

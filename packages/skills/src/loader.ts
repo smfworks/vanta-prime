@@ -1,6 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { writeFileWithinRoot, type PolicyEngine } from "@vanta-prime/policy";
+import {
+  enforceSelfModifyGate,
+  hashSelfModifyArgs,
+  stageAndCommitWithinRoot,
+  type PolicyEngine,
+  type SelfModifyTicket,
+} from "@vanta-prime/policy";
+import {
+  SnapshotStore,
+  readWorkspaceFileBytes,
+} from "@vanta-prime/verify";
 import {
   parseSkillMarkdown,
   serializeSkillMarkdown,
@@ -13,6 +23,8 @@ export interface SaveSkillResult {
   saved: boolean;
   path?: string;
   blockedReason?: string;
+  code?: string;
+  snapshotId?: string;
 }
 
 /**
@@ -26,12 +38,21 @@ export class SkillRegistry {
   private readonly skillsRoot: string;
   private summaries = new Map<string, SkillSummary>();
 
+  private readonly snapshots: SnapshotStore;
+
   constructor(
     workspaceRoot: string,
-    private readonly policy: PolicyEngine
+    private readonly policy: PolicyEngine,
+    snapshots?: SnapshotStore
   ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.skillsRoot = path.resolve(this.workspaceRoot, "skills");
+    this.snapshots =
+      snapshots ??
+      new SnapshotStore({
+        workspaceRoot: this.workspaceRoot,
+        auditLog: policy.getAuditLog(),
+      });
   }
 
   get root(): string {
@@ -94,6 +115,9 @@ export class SkillRegistry {
     regulatoryMode: boolean;
     /** Runtime already evaluated skill_write and any operator approval. */
     skipPolicy?: boolean;
+    verificationTicket?: SelfModifyTicket;
+    proposalArgs?: Record<string, unknown>;
+    proposalId?: string;
   }): Promise<SaveSkillResult> {
     const content = serializeSkillMarkdown(params.frontmatter, params.body);
     const relPath = path.join("skills", params.frontmatter.name, "SKILL.md");
@@ -124,17 +148,62 @@ export class SkillRegistry {
       }
     }
 
-    const saveResult = await writeFileWithinRoot(
+    const proposalArgs =
+      params.proposalArgs ?? skillProposalArgs(params.frontmatter, params.body);
+    const gate = enforceSelfModifyGate({
+      ticket: params.verificationTicket,
+      argsSha256: hashSelfModifyArgs(proposalArgs),
+      audit: this.policy.getAuditLog(),
+      sessionId: params.sessionId,
+      agentId: params.agentId,
+      toolName: "skill_write",
+    });
+    if (!gate.ok) {
+      return { saved: false, blockedReason: gate.reason, code: gate.code };
+    }
+
+    const beforeBytes = readWorkspaceFileBytes(this.workspaceRoot, relPath);
+    const staged = await stageAndCommitWithinRoot(
       this.workspaceRoot,
       relPath,
-      content,
-      "replace"
+      content
     );
-    if (!saveResult.ok) {
-      return { saved: false, blockedReason: saveResult.reason };
+    if (!staged.ok) {
+      return { saved: false, blockedReason: staged.reason };
     }
+
+    const snapshot = this.snapshots.takeSnapshot({
+      path: relPath,
+      beforeContent: beforeBytes,
+      afterContent: content,
+      sessionId: params.sessionId,
+      agentId: params.agentId,
+      toolName: "skill_write",
+      proposalId: params.proposalId ?? gate.ticket.proposalId,
+    });
     await this.reloadIndex();
 
-    return { saved: true, path: relPath };
+    return { saved: true, path: relPath, snapshotId: snapshot.id };
   }
+}
+
+function skillProposalArgs(
+  frontmatter: SkillFrontmatter,
+  body: string
+): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    name: frontmatter.name,
+    description: frontmatter.description,
+    body,
+  };
+  if (frontmatter.compatibility !== undefined) {
+    args.compatibility = frontmatter.compatibility;
+  }
+  if (frontmatter["allowed-tools"] !== undefined) {
+    args["allowed-tools"] = frontmatter["allowed-tools"];
+  }
+  if (frontmatter.metadata !== undefined) {
+    args.metadata = frontmatter.metadata;
+  }
+  return args;
 }

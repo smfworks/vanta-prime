@@ -54,7 +54,13 @@ export class LocalBackend implements ExecutionBackend {
 
   private resolveSafe(relPath: string): string {
     if (!this.workspacePath) throw new Error("LocalBackend not initialized");
-    return resolveWithin(this.workspacePath, relPath);
+    const resolved = resolveWithin(this.workspacePath, relPath);
+    const rel = path.relative(resolveRealPath(path.resolve(this.workspacePath)), resolved);
+    const first = rel.split(path.sep).filter(Boolean)[0];
+    if (first === "snapshots" || first === "evidence") {
+      throw new Error(`Access to protected control path '${relPath}' is blocked.`);
+    }
+    return resolved;
   }
 
   async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
@@ -128,7 +134,7 @@ export class LocalBackend implements ExecutionBackend {
     if (!this.workspacePath) throw new Error("LocalBackend not initialized");
     const workspaceReal = resolveRealPath(path.resolve(this.workspacePath));
     const candidate = path.resolve(this.workspacePath, relPath);
-    const resolved = resolveWithin(this.workspacePath, relPath);
+    const resolved = this.resolveSafe(relPath);
 
     let expected: fs.Stats;
     try {

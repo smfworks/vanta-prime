@@ -34,6 +34,14 @@ export interface ToolExecutionContext {
   approvalSource?: string;
   /** AbortSignal for the active turn; tools should stop work when it fires. */
   signal?: AbortSignal;
+  proposalId?: string;
+  argsSha256?: string;
+  verificationTicket?: {
+    status: "VERIFY_PASS";
+    argsSha256: string;
+    proposalId: string;
+    evidenceSha256?: string;
+  };
 }
 
 export interface RegisteredTool {

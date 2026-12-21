@@ -2,9 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
 import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
+import { wrapQuotedMemory } from "@vanta-prime/memory";
+import { createSelfModifyTicket } from "@vanta-prime/policy";
 import {
   createProposal,
+  restoreSnapshot,
   type Proposal,
+  type SnapshotStore,
   type ToolVerificationContext,
   type VerificationVerdict,
   type Verifier,
@@ -64,8 +68,9 @@ export interface RuntimeConfig {
   /** Maximum repair attempts after VERIFY_FAIL. Default 2. */
   maxVerificationRepairs?: number;
   onVerificationEvent?: (event: VerificationEvent) => void;
-  /** Slice 1.2 will wire snapshot rollback; Slice 1.1 surfaces the hook only. */
   onPostCheckFailure?: (event: PostCheckFailureEvent) => void;
+  /** Content-addressed snapshot store used for post-check rollback. */
+  snapshots?: SnapshotStore;
 }
 
 export type VerificationEventStatus =
@@ -198,7 +203,7 @@ export class AgentRuntime {
       ? await this.cfg.memory.readMemory()
       : "";
     if (memoryText.trim()) {
-      sections.push(`## Durable Memory\n${memoryText.trim()}`);
+      sections.push(wrapQuotedMemory(memoryText.trim()));
     }
 
     const summaries = this.cfg.skills?.listSummaries() ?? [];
@@ -664,6 +669,9 @@ export class AgentRuntime {
         agentId,
         approvalSource: params.approvalSource,
         signal: params.signal,
+        proposalId: executeArgs.proposal?.id,
+        argsSha256: executeArgs.proposal?.argsSha256,
+        verificationTicket: executeArgs.ticket,
       });
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       if (executeArgs.proposal && this.cfg.verifier) {
@@ -769,7 +777,16 @@ export class AgentRuntime {
     usageTotal: TokenUsage;
     markUsage: () => void;
     approvalSatisfied: boolean;
-  }): Promise<{ args: Record<string, unknown>; proposal?: Proposal } | null> {
+  }): Promise<{
+    args: Record<string, unknown>;
+    proposal?: Proposal;
+    ticket?: {
+      status: "VERIFY_PASS";
+      argsSha256: string;
+      proposalId: string;
+      evidenceSha256?: string;
+    };
+  } | null> {
     const verifier = this.cfg.verifier;
     if (!verifier) {
       return { args: input.initialArgs };
@@ -842,7 +859,15 @@ export class AgentRuntime {
           },
           input.verifications
         );
-        return { args, proposal };
+        return {
+          args,
+          proposal,
+          ticket: createSelfModifyTicket({
+            argsSha256: proposal.argsSha256,
+            proposalId: proposal.id,
+            evidenceSha256: verdict.evidenceSha256,
+          }),
+        };
       }
 
       this.cfg.policy.getAuditLog().append({
@@ -1056,5 +1081,15 @@ export class AgentRuntime {
       reason,
       evidenceSha256: post.evidenceSha256,
     });
+
+    const snapshot = this.cfg.snapshots?.findByProposalId(input.proposal.id);
+    if (snapshot) {
+      await restoreSnapshot(snapshot.id, {
+        workspaceRoot: this.cfg.workspaceRoot,
+        auditLog: this.cfg.policy.getAuditLog(),
+        sessionId: input.params.sessionId,
+        agentId: input.agentId,
+      });
+    }
   }
 }
