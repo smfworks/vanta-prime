@@ -1,0 +1,56 @@
+export type CallerOrigin =
+  | "operator"
+  | "acp"
+  | "cron"
+  | "verifier"
+  | `defender:${string}`;
+
+export const ACP_WS_PROTOCOL = "vanta.acp";
+export const ACP_CALLER_HEADER = "x-vanta-caller";
+
+const DEFENDER_ORIGIN = /^defender:[A-Za-z0-9._-]+$/;
+
+export function isCallerOrigin(value: unknown): value is CallerOrigin {
+  if (typeof value !== "string" || value.length === 0) return false;
+  switch (value) {
+    case "operator":
+    case "acp":
+    case "cron":
+    case "verifier":
+      return true;
+    default:
+      return DEFENDER_ORIGIN.test(value);
+  }
+}
+
+function headerValues(value: string | string[] | undefined): string[] {
+  if (value === undefined) return [];
+  const raw = Array.isArray(value) ? value : [value];
+  return raw.flatMap((entry) =>
+    entry
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+  );
+}
+
+/**
+ * Map a WebSocket handshake to a connection origin. Only a recognized ACP
+ * subprotocol or caller header may stamp `acp`. Cron, verifier, and defender
+ * origins are never granted from client handshake fields.
+ */
+export function stampConnectionOrigin(input: {
+  protocol?: string | string[];
+  callerHeader?: string | string[];
+}): Extract<CallerOrigin, "operator" | "acp"> {
+  const protocols = headerValues(input.protocol).map((value) =>
+    value.toLowerCase()
+  );
+  const callers = headerValues(input.callerHeader).map((value) =>
+    value.toLowerCase()
+  );
+  if (protocols.includes(ACP_WS_PROTOCOL) || callers.includes("acp")) {
+    return "acp";
+  }
+  return "operator";
+}

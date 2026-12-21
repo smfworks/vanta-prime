@@ -198,6 +198,84 @@ describe("WebSocketGatewayClient", () => {
     }
   });
 
+  it("stamps acp on gateway audit events and ignores spoofed agentId params", async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-acp-origin-"));
+    const token = "acp-origin-token-0123456789";
+    fs.writeFileSync(path.join(workspace, "note.txt"), "from acp\n");
+    let round = 0;
+    const handle = await createGateway({
+      workspaceRoot: workspace,
+      token,
+      host: "127.0.0.1",
+      port: 0,
+      model: "mock-model",
+      provider: {
+        id: "mock",
+        async complete() {
+          if (round++ % 2 === 0) {
+            return {
+              content: "",
+              toolCalls: [
+                { id: "tc-acp", name: "fs_read", arguments: { path: "note.txt" } },
+              ],
+            };
+          }
+          return { content: "acp read complete", toolCalls: [] };
+        },
+      },
+    });
+    const client = new WebSocketGatewayClient(
+      `ws://127.0.0.1:${handle.port}/?token=${token}`
+    );
+    const { server, parsed } = makeServer(client);
+    try {
+      await client.request("settings.setCapability", {
+        key: "filesystem.readWorkspace",
+        enabled: true,
+        approval: "allow",
+      });
+      await server.handleLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: {} })
+      );
+      const sessionId = (parsed()[0].result as { sessionId: string }).sessionId;
+      await server.handleLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "session/prompt",
+          params: {
+            sessionId,
+            prompt: [{ type: "text", text: "read note" }],
+          },
+        })
+      );
+
+      const spoof = (await client.request("agent.prompt", {
+        sessionId: "acp-spoof-session",
+        prompt: "read note again",
+        agentId: "cron",
+      })) as { output?: string };
+      expect(spoof.output).toBe("acp read complete");
+
+      const tail = (await client.request("audit.tail", { limit: 50 })) as {
+        events: Array<{ sessionId: string; agentId: string }>;
+      };
+      const acpEvents = tail.events.filter(
+        (event) =>
+          event.sessionId === sessionId || event.sessionId === "acp-spoof-session"
+      );
+      expect(acpEvents.length).toBeGreaterThan(0);
+      expect(acpEvents.every((event) => event.agentId === "acp")).toBe(true);
+
+      const verify = (await client.request("audit.verify")) as { ok: boolean };
+      expect(verify.ok).toBe(true);
+    } finally {
+      client.close();
+      await handle.close();
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("rejects requests when the token is wrong", async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-acp-gw2-"));
     const handle = await createGateway({

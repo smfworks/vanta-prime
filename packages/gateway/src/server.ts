@@ -8,12 +8,16 @@ import {
   CAPABILITY_META,
   PolicyEngine,
   SettingsStore,
+  ACP_CALLER_HEADER,
+  ACP_WS_PROTOCOL,
   applySettingsPatch,
   commitAuditedSettingsChange,
   effectiveMode,
   enabledCapabilityCount,
+  stampConnectionOrigin,
   verifyRegulatoryOutput,
   type ApprovalMode,
+  type CallerOrigin,
   type CapabilityKey,
   type ValidatedSource,
   type VantaSecuritySettings,
@@ -40,6 +44,7 @@ import {
 import { registerCoreTools } from "./tools.js";
 
 export const GATEWAY_VERSION = "0.1.0";
+export const DEFAULT_WS_MAX_PAYLOAD = 2 * 1024 * 1024;
 
 export interface GatewayOptions {
   workspaceRoot: string;
@@ -57,6 +62,8 @@ export interface GatewayOptions {
   browserAutomation?: BrowserAutomation;
   /** Subagent backend options; SSH defaults can also come from VANTA_SSH_* env. */
   subagentOptions?: SubagentManagerOptions;
+  /** Maximum WebSocket message size in bytes. Defaults to 2 MiB. */
+  maxPayload?: number;
 }
 
 export interface GatewayHandle {
@@ -246,7 +253,25 @@ export async function createGateway(
     },
   });
 
-  const wss = new WebSocketServer({ host, port });
+  const maxPayload = options.maxPayload ?? DEFAULT_WS_MAX_PAYLOAD;
+  if (!Number.isInteger(maxPayload) || maxPayload < 1) {
+    throw new Error("Gateway maxPayload must be a positive integer.");
+  }
+
+  const wss = new WebSocketServer({
+    host,
+    port,
+    maxPayload,
+    handleProtocols(protocols) {
+      if (protocols.has(ACP_WS_PROTOCOL)) return ACP_WS_PROTOCOL;
+      return false;
+    },
+  });
+  const connectionOrigins = new WeakMap<WebSocket, CallerOrigin>();
+
+  function originFor(ws: WebSocket): CallerOrigin {
+    return connectionOrigins.get(ws) ?? "operator";
+  }
 
   await new Promise<void>((resolve, reject) => {
     wss.once("listening", () => resolve());
@@ -319,14 +344,14 @@ export async function createGateway(
       };
       const result = await runtime.runTurn({
         sessionId: `cron_${job.id}`,
-        agentId: "scheduler",
+        agentId: "cron",
         userPrompt: job.prompt,
         settings: jobSettings,
         approvalSource: "cron.execute",
         requestApproval: (req) =>
           approvals.request({
             ...req,
-            agentId: "scheduler",
+            agentId: "cron",
             sessionId: `cron_${job.id}`,
             backend: approvalBackendForRequest(req.toolName, req.args),
             source: "cron.execute",
@@ -356,8 +381,8 @@ export async function createGateway(
           args: req.args,
           summary: req.summary,
           riskLevel: req.riskLevel,
-          agentId: req.agentId ?? "scheduler",
-          sessionId: req.sessionId ?? "scheduler",
+          agentId: req.agentId ?? "cron",
+          sessionId: req.sessionId ?? "cron",
           backend: approvalBackendForRequest(req.toolName, req.args),
           source: "scheduler",
         }),
@@ -596,7 +621,7 @@ export async function createGateway(
           : {};
 
       const verdict = await policy.evaluate({
-        agentId: typeof params.agentId === "string" ? params.agentId : "primary",
+        agentId: originFor(ws),
         sessionId:
           typeof params.sessionId === "string" ? params.sessionId : "default",
         toolName,
@@ -667,8 +692,7 @@ export async function createGateway(
         typeof params.sessionId === "string" && params.sessionId.length > 0
           ? params.sessionId
           : "web";
-      const agentId =
-        typeof params.agentId === "string" ? params.agentId : "primary";
+      const agentId = originFor(ws);
       const result = await runtime.runTurn({
         sessionId,
         agentId,
@@ -891,6 +915,13 @@ export async function createGateway(
       return;
     }
 
+    connectionOrigins.set(
+      ws,
+      stampConnectionOrigin({
+        protocol: req.headers["sec-websocket-protocol"],
+        callerHeader: req.headers[ACP_CALLER_HEADER],
+      })
+    );
     clients.add(ws);
 
     ws.on("close", () => {

@@ -40,7 +40,9 @@ export class WebSocketGatewayClient implements AcpGatewayClient {
     if (this.connecting) return this.connecting;
 
     this.connecting = new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(this.url);
+      const ws = new WebSocket(this.url, "vanta.acp", {
+        headers: { "X-Vanta-Caller": "acp" },
+      });
       this.ws = ws;
 
       ws.on("open", () => resolve());
