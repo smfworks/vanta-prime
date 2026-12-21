@@ -18,6 +18,7 @@ export interface HomeLayout {
   auditDbPath: string;
   sourcesDbPath: string;
   snapshotsDir: string;
+  pluginsDir: string;
 }
 
 export function expandHomePath(input: string): string {
@@ -49,6 +50,7 @@ export function layoutFor(home: string): HomeLayout {
     auditDbPath: path.join(dataDir, "audit.sqlite"),
     sourcesDbPath: path.join(dataDir, "sources.sqlite"),
     snapshotsDir: path.join(workspace, "snapshots"),
+    pluginsDir: path.join(resolved, "plugins"),
   };
 }
 

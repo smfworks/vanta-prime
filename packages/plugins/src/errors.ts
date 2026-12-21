@@ -1,0 +1,36 @@
+export const PLUGIN_ERROR_CODES = [
+  "PLUGIN_INVALID_MANIFEST",
+  "PLUGIN_API_INCOMPATIBLE",
+  "PLUGIN_ENTRY_INVALID",
+  "PLUGIN_IN_PROCESS_FORBIDDEN",
+  "PLUGIN_INTEGRITY_MISMATCH",
+  "PLUGIN_PERMISSION_UNDECLARED",
+  "PLUGIN_PERMISSION_DENIED",
+  "PLUGIN_NOT_FOUND",
+  "PLUGIN_ALREADY_INSTALLED",
+  "PLUGIN_NOT_ACTIVE",
+  "PLUGIN_ALREADY_ACTIVE",
+  "PLUGIN_INVALID_STATE",
+] as const;
+
+export type PluginErrorCode = (typeof PLUGIN_ERROR_CODES)[number];
+
+export class PluginError extends Error {
+  readonly code: PluginErrorCode;
+
+  constructor(code: PluginErrorCode, message: string) {
+    super(message);
+    this.name = "PluginError";
+    this.code = code;
+  }
+}
+
+export function isPluginError(value: unknown): value is PluginError {
+  return value instanceof PluginError;
+}
+
+export function pluginErrorMessage(err: unknown): string {
+  if (err instanceof PluginError) return `${err.code}: ${err.message}`;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}

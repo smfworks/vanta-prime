@@ -19,6 +19,15 @@ import {
   type SkillLayer,
 } from "@vanta-prime/skills";
 import { HELP_TEXT, parseArgs, type CliFlags } from "./args.js";
+import {
+  cmdPluginsDisable,
+  cmdPluginsEnable,
+  cmdPluginsInspect,
+  cmdPluginsInstall,
+  cmdPluginsList,
+  cmdPluginsRemove,
+  cmdPluginsValidate,
+} from "./plugins.js";
 import { fetchHealth, waitForHealth } from "./health.js";
 import {
   DEFAULT_PORT,
@@ -94,6 +103,7 @@ async function cmdInit(layout: HomeLayout, flags: CliFlags): Promise<number> {
   ensureDir(layout.workspace, HOME_DIR_MODE);
   ensureDir(layout.dataDir, HOME_DIR_MODE);
   ensureDir(layout.snapshotsDir, HOME_DIR_MODE);
+  ensureDir(layout.pluginsDir, HOME_DIR_MODE);
 
   const tokenExists = fs.existsSync(layout.tokenPath);
   if (tokenExists && !flags.force) {
@@ -846,6 +856,20 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdRollback(layout, flags, rest);
       case "skills validate":
         return await cmdSkillsValidate(layout, flags, rest);
+      case "plugins list":
+        return await cmdPluginsList(layout, flags);
+      case "plugins inspect":
+        return await cmdPluginsInspect(layout, flags, rest);
+      case "plugins validate":
+        return await cmdPluginsValidate(flags, rest);
+      case "plugins install":
+        return await cmdPluginsInstall(layout, flags, rest);
+      case "plugins enable":
+        return await cmdPluginsEnable(layout, flags, rest);
+      case "plugins disable":
+        return await cmdPluginsDisable(layout, flags, rest);
+      case "plugins remove":
+        return await cmdPluginsRemove(layout, flags, rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -854,6 +878,11 @@ export async function runCli(argv: string[]): Promise<number> {
         return fail("Usage: vanta providers list | vanta providers test [id]", flags.json);
       case "skills":
         return fail("Usage: vanta skills validate [path]", flags.json);
+      case "plugins":
+        return fail(
+          "Usage: vanta plugins list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id>",
+          flags.json
+        );
       default: {
         return fail(`Unknown command: ${key}\n\n${HELP_TEXT}`, flags.json);
       }

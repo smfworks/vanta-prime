@@ -63,6 +63,7 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps; hardened defender mode adds a read-only workspace, non-root user, PID limit, and `no-new-privileges`), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability intersection at spawn, defender read-only role, and a kill switch that drops capabilities and verifies teardown).
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
 - `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update` chunks), forwarding prompts to the gateway's `agent.prompt` RPC. stdout carries protocol messages only; diagnostics go to stderr.
+- `@vanta-prime/plugins` — plugin manifest (`vanta-plugin.json`) validation, SHA-256 integrity checks, permission request/grant intersection, and a durable install → disabled → enable → disable → remove lifecycle. Plugins never auto-activate on install; `in-process` runtime is limited to bundled first-party plugins. Gateway RPCs `plugins.*` and `vanta plugins` expose list, inspect, validate, install, enable, disable, and remove.
 - `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, cron job manager, and the policy audit trail with chain verification.
 
 ## Quickstart
@@ -93,6 +94,7 @@ vanta providers list
 vanta providers test
 vanta rollback --list
 vanta skills validate
+vanta plugins list
 ```
 
 `vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. Pass `--show-token` only when you need the raw token on stdout.
@@ -147,7 +149,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
@@ -167,7 +169,8 @@ packages/
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
   verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots
-  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate
+  plugins/   @vanta-prime/plugins   plugin manifest, integrity, permission grants, lifecycle
+  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 

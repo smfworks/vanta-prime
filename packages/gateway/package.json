@@ -19,6 +19,7 @@
     "@vanta-prime/policy": "workspace:*",
     "@vanta-prime/runtime": "workspace:*",
     "@vanta-prime/scheduler": "workspace:*",
+    "@vanta-prime/plugins": "workspace:*",
     "@vanta-prime/skills": "workspace:*",
     "@vanta-prime/sources": "workspace:*",
     "@vanta-prime/verify": "workspace:*",

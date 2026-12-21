@@ -61,6 +61,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@vanta-prime/plugins':
+        specifier: workspace:*
+        version: link:../plugins
       '@vanta-prime/policy':
         specifier: workspace:*
         version: link:../policy
@@ -92,6 +95,9 @@ importers:
       '@vanta-prime/memory':
         specifier: workspace:*
         version: link:../memory
+      '@vanta-prime/plugins':
+        specifier: workspace:*
+        version: link:../plugins
       '@vanta-prime/policy':
         specifier: workspace:*
         version: link:../policy
@@ -142,6 +148,19 @@ importers:
       '@types/better-sqlite3':
         specifier: ^7.6.12
         version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+
+  packages/plugins:
+    dependencies:
+      '@vanta-prime/policy':
+        specifier: workspace:*
+        version: link:../policy
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+    devDependencies:
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.8
