@@ -47,7 +47,12 @@ import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { cmdPersistent } from "./persistent.js";
 import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
-import { cmdImproveCandidates, cmdImproveLessons, cmdImproveProbes } from "./improve.js";
+import {
+  cmdImproveCandidates,
+  cmdImproveLessons,
+  cmdImproveProbes,
+  cmdImprovePromotions,
+} from "./improve.js";
 import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
@@ -912,6 +917,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "improve candidates get":
       case "improve candidates reject":
         return await cmdImproveCandidates(layout, flags, command[2] ?? "", rest);
+      case "improve promotions list":
+      case "improve promotions get":
+      case "improve promotions promote":
+      case "improve promotions rollback":
+        return await cmdImprovePromotions(layout, flags, command[2] ?? "", rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -951,6 +961,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "improve candidates":
         return fail(
           "Usage: vanta improve candidates list | get <id> | reject <id>",
+          flags.json
+        );
+      case "improve promotions":
+        return fail(
+          "Usage: vanta improve promotions list | get <id> | promote <candidateId> | rollback <promotionId>",
           flags.json
         );
       default: {

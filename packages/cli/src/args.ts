@@ -191,6 +191,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "improve" && positional[1] === "candidates" && positional[2]) {
     command.push(positional[2]);
   }
+  if (positional[0] === "improve" && positional[1] === "promotions" && positional[2]) {
+    command.push(positional[2]);
+  }
 
   const consumed = command.length;
   return {
@@ -291,6 +294,14 @@ Commands:
                        Show one scoped improve candidate
   improve candidates reject <id>
                        Reject one scoped improve candidate
+  improve promotions list
+                       List promotion records
+  improve promotions get <id>
+                       Show one promotion record
+  improve promotions promote <candidateId>
+                       Promote a probed candidate into shadow mode
+  improve promotions rollback <promotionId>
+                       Roll back a shadow or promoted change
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

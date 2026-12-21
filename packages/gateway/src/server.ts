@@ -91,11 +91,14 @@ import {
   LessonStoreError,
   ProbeRunner,
   ProbeRunnerError,
+  PromotionError,
+  PromotionManager,
   validateCandidatePatches,
   type CandidateChange,
   type CandidateEvidenceRef,
   type CandidateProposeInput,
   type CandidateTargetKind,
+  type JudgeVerdict,
   type LessonEvidenceRef,
   type LessonListFilter,
   type LessonScope,
@@ -398,6 +401,7 @@ export async function createGateway(
   let persistentDriver: PersistentDriver | undefined;
   let generalSubagents: GeneralSubagentManager | undefined;
   let probeRunner: ProbeRunner | undefined;
+  let promotionManager: PromotionManager | undefined;
   const snapshots = new SnapshotStore({
     workspaceRoot,
     auditLog: audit,
@@ -1265,6 +1269,21 @@ export async function createGateway(
   });
   probeRunner.recoverOnBoot();
 
+  if (verifier) {
+    promotionManager = new PromotionManager({
+      workspaceRoot,
+      candidates: candidateManager,
+      snapshots,
+      verifier,
+      audit,
+      getProbe: (probeId) => probeRunner?.status(probeId) ?? null,
+      isLockdownActive: () => lockdown.active,
+      onUpdated: (promotion) => {
+        broadcast("improve.promotion.updated", { promotion });
+      },
+    });
+  }
+
   persistentDriver = new PersistentDriver({
     workspaceRoot,
     runtime,
@@ -1936,6 +1955,56 @@ export async function createGateway(
       -32603,
       err instanceof Error ? err.message : "Candidate operation failed."
     );
+  }
+
+  function requirePromotionManager(): PromotionManager {
+    if (!promotionManager) {
+      throw new PromotionError(
+        "PROMOTION_INELIGIBLE",
+        "Promotion requires the Phase 1.2 Verifier self-modify gate."
+      );
+    }
+    return promotionManager;
+  }
+
+  function assertOperatorMutation(ws: WebSocket, method: string): void {
+    if (originFor(ws) !== "operator") {
+      throw new PromotionError("OPERATOR_ONLY", `${method} is operator-only.`);
+    }
+  }
+
+  function parseJudgeVerdict(value: unknown): JudgeVerdict | undefined {
+    if (value === undefined) return undefined;
+    if (value === "accept" || value === "reject") return value;
+    throw new PromotionError("INVALID_PROMOTION", "judgeVerdict must be 'accept' or 'reject'.");
+  }
+
+  function sendPromotionError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown
+  ): void {
+    if (err instanceof PromotionError) {
+      const code =
+        err.message.includes("INTEGRITY_LOCKDOWN") || err.code === "INTEGRITY_LOCKDOWN"
+          ? -32001
+          : -32602;
+      sendError(ws, id, code, err.message);
+      return;
+    }
+    sendError(
+      ws,
+      id,
+      -32603,
+      err instanceof Error ? err.message : "Promotion operation failed."
+    );
+  }
+
+  async function reloadSkillsIfNeeded(targetPath: string): Promise<void> {
+    if (targetPath.split(/[\\/]/)[0] === "skills") {
+      await skills.reloadIndex();
+      broadcast("skillsChanged", { ...skills.getDiscoverySnapshot() });
+    }
   }
 
   function auditCandidate(
@@ -2771,6 +2840,154 @@ export async function createGateway(
         sendResult(ws, id, { candidate });
       } catch (err: unknown) {
         sendCandidateError(ws, id, err);
+      }
+    },
+
+    async "improve.promotions.promote"(ws, id, params) {
+      const candidateId =
+        typeof params.candidateId === "string" ? params.candidateId.trim() : "";
+      const approvedBy =
+        typeof params.approvedBy === "string" && params.approvedBy.trim()
+          ? params.approvedBy.trim()
+          : originFor(ws);
+      if (!candidateId) {
+        sendError(ws, id, -32602, "candidateId is required.");
+        return;
+      }
+      try {
+        assertOperatorMutation(ws, "improve.promotions.promote");
+        if (lockdown.active) {
+          throw new PromotionError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: promotion refused."
+          );
+        }
+        const requiredShadowRuns =
+          typeof params.requiredShadowRuns === "number" ? params.requiredShadowRuns : undefined;
+        const promotion = await requirePromotionManager().promoteToShadow({
+          candidateId,
+          approvedBy,
+          requiredShadowRuns,
+          judgeVerdict: parseJudgeVerdict(params.judgeVerdict),
+        });
+        await reloadSkillsIfNeeded(promotion.targetPath);
+        sendResult(ws, id, { promotion });
+      } catch (err: unknown) {
+        sendPromotionError(ws, id, err);
+      }
+    },
+
+    async "improve.promotions.recordOutcome"(ws, id, params) {
+      const promotionId =
+        typeof params.promotionId === "string" ? params.promotionId.trim() : "";
+      if (!promotionId) {
+        sendError(ws, id, -32602, "promotionId is required.");
+        return;
+      }
+      if (typeof params.passed !== "boolean") {
+        sendError(ws, id, -32602, "passed boolean is required.");
+        return;
+      }
+      try {
+        assertOperatorMutation(ws, "improve.promotions.recordOutcome");
+        if (lockdown.active) {
+          throw new PromotionError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: shadow outcome refused."
+          );
+        }
+        const promotion = await requirePromotionManager().recordShadowOutcome({
+          promotionId,
+          passed: params.passed,
+          evidenceId: typeof params.evidenceId === "string" ? params.evidenceId : undefined,
+          reason: typeof params.reason === "string" ? params.reason : undefined,
+        });
+        await reloadSkillsIfNeeded(promotion.targetPath);
+        sendResult(ws, id, { promotion });
+      } catch (err: unknown) {
+        sendPromotionError(ws, id, err);
+      }
+    },
+
+    async "improve.promotions.rollback"(ws, id, params) {
+      const promotionId =
+        typeof params.promotionId === "string" ? params.promotionId.trim() : "";
+      const reason =
+        typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "manual operator rollback";
+      if (!promotionId) {
+        sendError(ws, id, -32602, "promotionId is required.");
+        return;
+      }
+      try {
+        assertOperatorMutation(ws, "improve.promotions.rollback");
+        const requestedBy =
+          typeof params.requestedBy === "string" && params.requestedBy.trim()
+            ? params.requestedBy.trim()
+            : originFor(ws);
+        const promotion = await requirePromotionManager().rollback({
+          promotionId,
+          reason,
+          requestedBy,
+        });
+        await reloadSkillsIfNeeded(promotion.targetPath);
+        sendResult(ws, id, { promotion });
+      } catch (err: unknown) {
+        sendPromotionError(ws, id, err);
+      }
+    },
+
+    "improve.promotions.noChange"(ws, id, params) {
+      const candidateId =
+        typeof params.candidateId === "string" ? params.candidateId.trim() : "";
+      const reason =
+        typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "no change";
+      if (!candidateId) {
+        sendError(ws, id, -32602, "candidateId is required.");
+        return;
+      }
+      try {
+        assertOperatorMutation(ws, "improve.promotions.noChange");
+        if (lockdown.active) {
+          throw new PromotionError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: no-change decision refused."
+          );
+        }
+        const promotion = requirePromotionManager().recordNoChange({ candidateId, reason });
+        sendResult(ws, id, { promotion });
+      } catch (err: unknown) {
+        sendPromotionError(ws, id, err);
+      }
+    },
+
+    "improve.promotions.list"(ws, id) {
+      try {
+        sendResult(ws, id, { promotions: requirePromotionManager().list() });
+      } catch (err: unknown) {
+        sendPromotionError(ws, id, err);
+      }
+    },
+
+    "improve.promotions.get"(ws, id, params) {
+      const promotionId =
+        typeof params.promotionId === "string" ? params.promotionId.trim() : "";
+      if (!promotionId) {
+        sendError(ws, id, -32602, "promotionId is required.");
+        return;
+      }
+      try {
+        const promotion = requirePromotionManager().get(promotionId);
+        if (!promotion) {
+          sendError(ws, id, -32602, `Unknown promotion '${promotionId}'.`);
+          return;
+        }
+        sendResult(ws, id, { promotion });
+      } catch (err: unknown) {
+        sendPromotionError(ws, id, err);
       }
     },
 
