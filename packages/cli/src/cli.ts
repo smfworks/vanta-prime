@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,12 +20,12 @@ import {
   ensureDir,
   isInitialized,
   layoutFor,
-  posixMode,
   readToken,
   resolveHomeDir,
   writeSecretFile,
   type HomeLayout,
 } from "./home.js";
+import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
@@ -369,131 +369,17 @@ async function cmdStatus(layout: HomeLayout, flags: CliFlags): Promise<number> {
   return running && healthError ? 1 : 0;
 }
 
-interface CheckResult {
-  id: string;
-  ok: boolean;
-  required: boolean;
-  detail: string;
-}
-
-function checkNode(): CheckResult {
-  const major = Number(process.versions.node.split(".")[0]);
-  const ok = Number.isInteger(major) && major >= 22;
-  return {
-    id: "node",
-    ok,
-    required: true,
-    detail: ok
-      ? `Node.js ${process.versions.node}`
-      : `Node.js >= 22 is required (found ${process.versions.node}).`,
-  };
-}
-
-async function checkPnpm(): Promise<CheckResult> {
-  const result = spawnSync("pnpm", ["--version"], { encoding: "utf8" });
-  const ok = result.status === 0;
-  return {
-    id: "pnpm",
-    ok,
-    required: true,
-    detail: ok
-      ? `pnpm ${result.stdout.trim()}`
-      : "pnpm is not available on PATH. Install pnpm 9+ and retry.",
-  };
-}
-
 async function cmdDoctor(layout: HomeLayout, flags: CliFlags): Promise<number> {
-  const checks: CheckResult[] = [checkNode(), await checkPnpm()];
-
-  const homeMode = posixMode(layout.home);
-  checks.push({
-    id: "home",
-    ok: homeMode === HOME_DIR_MODE,
-    required: true,
-    detail:
-      homeMode === null
-        ? `Home directory is missing: ${layout.home}. Run 'vanta init'.`
-        : homeMode === HOME_DIR_MODE
-          ? `Home directory ${layout.home} has mode 0700`
-          : `Home directory ${layout.home} has mode ${homeMode.toString(8).padStart(4, "0")}; expected 0700.`,
+  const report = await runDoctorChecks({
+    layout,
+    offline: flags.offline,
   });
-
-  const tokenMode = posixMode(layout.tokenPath);
-  checks.push({
-    id: "token",
-    ok: tokenMode === SECRET_FILE_MODE,
-    required: true,
-    detail:
-      tokenMode === null
-        ? `Token file is missing: ${layout.tokenPath}. Run 'vanta init'.`
-        : tokenMode === SECRET_FILE_MODE
-          ? `Token file has mode 0600`
-          : `Token file has mode ${tokenMode.toString(8).padStart(4, "0")}; expected 0600.`,
-  });
-
-  const audit = verifyAuditDb(layout.auditDbPath);
-  checks.push({
-    id: "audit",
-    ok: audit.ok,
-    required: true,
-    detail: !audit.present
-      ? "Audit database is not present yet (empty chain)."
-      : audit.ok
-        ? `Audit chain verified (${audit.count} events).`
-        : `Audit chain verification failed${audit.brokenAt ? ` at row ${audit.brokenAt}` : ""}.`,
-  });
-
-  const sources = verifySourcesDb(layout.sourcesDbPath);
-  checks.push({
-    id: "sources",
-    ok: sources.ok,
-    required: true,
-    detail: !sources.present
-      ? "Validated sources database is not present yet."
-      : sources.ok
-        ? "Validated sources integrity verified."
-        : `Validated sources integrity failed for ${sources.badSourceIds.join(", ") || "unknown sources"}.`,
-  });
-
-  const pid = livePid(layout);
-  if (pid !== null) {
-    try {
-      const health = await fetchHealth(flags.host, flags.port ?? DEFAULT_PORT);
-      checks.push({
-        id: "health",
-        ok: true,
-        required: true,
-        detail: `Gateway /health reachable (${health.status ?? "ok"}).`,
-      });
-    } catch (err: unknown) {
-      checks.push({
-        id: "health",
-        ok: false,
-        required: true,
-        detail: `Gateway is running but /health is unreachable: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      });
-    }
-  } else {
-    checks.push({
-      id: "health",
-      ok: true,
-      required: false,
-      detail: "Gateway is not running; skipped /health reachability.",
-    });
-  }
-
-  const failed = checks.filter((check) => check.required && !check.ok);
-  const payload = { ok: failed.length === 0, home: layout.home, checks };
   if (flags.json) {
-    printJson(payload);
+    printJson(report);
   } else {
-    for (const check of checks) {
-      printLine(`${check.ok ? "PASS" : "FAIL"}  ${check.id}: ${check.detail}`);
-    }
+    printLine(formatDoctorReport(report));
   }
-  return failed.length === 0 ? 0 : 1;
+  return report.ok ? 0 : 1;
 }
 
 async function cmdTokenRotate(layout: HomeLayout, flags: CliFlags): Promise<number> {

@@ -518,6 +518,8 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     );
 
     workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-polish-"));
+    const originalDraft = "original draft before snapshot restore\n";
+    fs.writeFileSync(path.join(workspace, "draft.txt"), originalDraft);
     const writeBody = "VANTA UI WRITE PREVIEW\nsecond preview line\n";
     let call = 0;
     const provider: LlmProvider = {
@@ -658,6 +660,19 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       timeout: 10000,
     });
     expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe(writeBody);
+
+    const snapshots = page.locator("#snapshots");
+    await snapshots.getByText("draft.txt", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    fs.writeFileSync(path.join(workspace, "draft.txt"), "mutated after write\n");
+    await snapshots.getByRole("button", { name: "Restore" }).click();
+    await page.getByText("Restored draft.txt", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe(originalDraft);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Open navigation" }).waitFor({

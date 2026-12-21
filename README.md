@@ -69,22 +69,32 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 
 Requires Node.js 22+ and pnpm 9+.
 
-Install from a local checkout (no `sudo`, no remote pipe-to-shell):
+From a fresh machine with this repository checked out, five commands take you from install to a working chat:
 
 ```bash
 ./install.sh
-# optional user service: ./install.sh --install-systemd
 vanta init
-vanta start
-vanta status
 vanta doctor
+vanta start --port 4110
+pnpm --filter @vanta-prime/ui preview
+```
+
+Then open the Operator Console at `http://127.0.0.1:4111`, paste the gateway token from `~/.vanta-prime/gateway.token` (or `$VANTA_HOME/gateway.token`), and send a prompt. `vanta start --port 4110` matches the console default gateway address. Omit `--port` to keep the CLI default of `127.0.0.1:18789`.
+
+`vanta doctor` runs the Phase 2 diagnostics: Node.js and pnpm, token and secret-file permissions, model-provider reachability, Docker availability, SQLite integrity, and the audit hash chain. Use `vanta doctor --json` for machine-readable output, or `vanta doctor --offline` to skip the live provider probe. Warnings (for example, Docker not installed) still exit `0`; any failed check exits `1`.
+
+Optional follow-up commands:
+
+```bash
+# optional user service: ./install.sh --install-systemd
+vanta status
 vanta audit verify
 vanta providers list
 vanta providers test
 vanta rollback --list
 ```
 
-`vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. The gateway binds to `127.0.0.1:18789` by default. Pass `--show-token` only when you need the raw token on stdout.
+`vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. Pass `--show-token` only when you need the raw token on stdout.
 
 Model providers live in `<home>/settings.json` under `providers`. Each entry stores an optional `apiKeyRef` (`env:NAME`, `file:PATH`, or `none`) and never a raw API key. `vanta start` reads that file; `VANTA_LLM_URL` / `VANTA_LLM_BASE_URL`, `VANTA_LLM_MODEL`, and `VANTA_LLM_API_KEY` still override when set. Use `vanta providers list` and `vanta providers test [id]` to inspect secret status and reachability.
 
