@@ -89,6 +89,17 @@ jobs:
           echo "VANTA_CHROMIUM=$chromium_path" >> "$GITHUB_ENV"
           echo "Using Chromium at $chromium_path"
 
+      - name: Enable Chromium user-namespace sandbox
+        run: |
+          # BrowserAutomation launches Chromium with chromiumSandbox: true.
+          # GitHub-hosted Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            echo 1 | sudo tee /proc/sys/kernel/unprivileged_userns_clone
+          fi
+
       - name: Browser automation tests
         run: |
           set -o pipefail
