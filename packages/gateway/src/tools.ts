@@ -1049,6 +1049,18 @@ export function registerCoreTools(
           type: "string",
           description: "Optional recipient for external channels.",
         },
+        missedRunPolicy: {
+          type: "string",
+          description: "Missed-run policy: skip, run_once, or catch_up.",
+        },
+        maxCatchUpRuns: {
+          type: "number",
+          description: "Bound for catch_up. Defaults to 3 and cannot be unbounded.",
+        },
+        deliverTo: {
+          type: "object",
+          description: "External channel delivery target with channelId and recipient.",
+        },
       },
       required: ["name", "cronExpr", "prompt"],
     },
@@ -1061,6 +1073,34 @@ export function registerCoreTools(
       if (fields.length !== 5) {
         return fail("Argument 'cronExpr' must be a five-field cron expression.");
       }
+      if (
+        args.missedRunPolicy !== undefined &&
+        args.missedRunPolicy !== "skip" &&
+        args.missedRunPolicy !== "run_once" &&
+        args.missedRunPolicy !== "catch_up"
+      ) {
+        return fail("Argument 'missedRunPolicy' must be skip, run_once, or catch_up.");
+      }
+      if (
+        args.maxCatchUpRuns !== undefined &&
+        (typeof args.maxCatchUpRuns !== "number" ||
+          !Number.isInteger(args.maxCatchUpRuns) ||
+          args.maxCatchUpRuns < 1)
+      ) {
+        return fail("Argument 'maxCatchUpRuns' must be a positive integer.");
+      }
+      if (args.deliverTo !== undefined) {
+        if (!args.deliverTo || typeof args.deliverTo !== "object" || Array.isArray(args.deliverTo)) {
+          return fail("Argument 'deliverTo' must be an object.");
+        }
+        const target = args.deliverTo as Record<string, unknown>;
+        if (typeof target.channelId !== "string" || !target.channelId.trim()) {
+          return fail("Argument 'deliverTo.channelId' must be a non-empty string.");
+        }
+        if (typeof target.recipient !== "string" || !target.recipient.trim()) {
+          return fail("Argument 'deliverTo.recipient' must be a non-empty string.");
+        }
+      }
       return requireNonEmptyStringArg(args, "prompt");
     },
     async execute(args, ctx) {
@@ -1071,6 +1111,11 @@ export function registerCoreTools(
       const regulatoryMode = optionalBoolean(args, "regulatoryMode") ?? false;
       const targetChannel = optionalString(args, "targetChannel") ?? "web";
       const targetRecipient = optionalString(args, "targetRecipient");
+      const missedRunPolicy = optionalString(args, "missedRunPolicy");
+      const deliverRecord =
+        args.deliverTo && typeof args.deliverTo === "object" && !Array.isArray(args.deliverTo)
+          ? (args.deliverTo as Record<string, unknown>)
+          : undefined;
       if (name.length === 0) throw new Error("Argument 'name' must not be blank.");
       if (prompt.length === 0) throw new Error("Argument 'prompt' must not be blank.");
       const result = await services.scheduler.createJob({
@@ -1084,6 +1129,20 @@ export function registerCoreTools(
         gateRegulatoryMode: services.isRegulatoryMode?.() ?? false,
         targetChannel,
         targetRecipient,
+        missedRunPolicy:
+          missedRunPolicy === "run_once" || missedRunPolicy === "catch_up"
+            ? missedRunPolicy
+            : missedRunPolicy === "skip"
+              ? "skip"
+              : undefined,
+        maxCatchUpRuns:
+          typeof args.maxCatchUpRuns === "number" ? args.maxCatchUpRuns : undefined,
+        deliverTo: deliverRecord
+          ? {
+              channelId: String(deliverRecord.channelId),
+              recipient: String(deliverRecord.recipient),
+            }
+          : undefined,
         skipPolicy: true,
       });
       if (result.created) services.onCronChanged?.();

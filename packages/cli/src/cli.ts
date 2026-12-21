@@ -53,6 +53,7 @@ import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
 import { cmdArtifacts } from "./artifacts.js";
 import { cmdChannels } from "./channels.js";
+import { cmdScheduler } from "./scheduler.js";
 import {
   cmdImproveCandidates,
   cmdImproveDemo,
@@ -963,6 +964,10 @@ export async function runCli(argv: string[]): Promise<number> {
       case "channels send":
       case "channels receipts":
         return await cmdChannels(layout, flags, command[1] ?? "", rest);
+      case "scheduler history":
+      case "scheduler receipts":
+      case "scheduler missed":
+        return await cmdScheduler(layout, flags, command[1] ?? "");
       case "improve lessons list":
       case "improve lessons search":
       case "improve lessons get":
@@ -1046,6 +1051,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "channels":
         return fail(
           "Usage: vanta channels list | send <channelId> <recipient> <text> | receipts [channelId]",
+          flags.json
+        );
+      case "scheduler":
+        return fail(
+          "Usage: vanta scheduler history [--job id] [--status status] [--limit n] | receipts [--job id] [--receipt id] | missed [--job id] [--reconcile]",
           flags.json
         );
       case "improve":

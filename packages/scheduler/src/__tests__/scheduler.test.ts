@@ -7,13 +7,14 @@ import {
   applySettingsPatch,
   loadDefaultSettings,
 } from "@vanta-prime/policy";
-import { CronScheduler } from "../index.js";
+import { CronScheduler, type SchedulerOptions } from "../index.js";
 
 let dir: string;
 
 function makeScheduler(
   patch?: Parameters<typeof applySettingsPatch>[1],
-  approval?: (req: { toolName: string }) => Promise<boolean>
+  approval?: (req: { toolName: string }) => Promise<boolean>,
+  extra?: Omit<SchedulerOptions, "dbPath" | "approval">
 ) {
   let settings = loadDefaultSettings(dir);
   if (patch) settings = applySettingsPatch(settings, patch, dir);
@@ -23,6 +24,7 @@ function makeScheduler(
   const scheduler = new CronScheduler(dir, policy, executeJob, deliver, {
     dbPath: path.join(dir, "vanta.db"),
     approval,
+    ...extra,
   });
   return { scheduler, policy, executeJob, deliver };
 }
@@ -113,9 +115,23 @@ describe("CronScheduler", () => {
   });
 
   it("triggers a Regulatory Mode job and delivers the cited output to the web channel", async () => {
-    const { scheduler, executeJob, deliver } = makeScheduler({
-      capabilities: { "scheduler.cronWrite": { enabled: true, approval: "allow" } },
-    });
+    const { scheduler, executeJob, deliver } = makeScheduler(
+      {
+        capabilities: { "scheduler.cronWrite": { enabled: true, approval: "allow" } },
+      },
+      undefined,
+      {
+        getValidatedSources: () => [
+          {
+            id: "SRC-001",
+            title: "Records Retention Standard",
+            uri: "file:///corpus/retention.txt",
+            approvedBy: "records-office",
+            approvedAt: "2026-01-15T00:00:00.000Z",
+          },
+        ],
+      }
+    );
     const created = await scheduler.createJob({
       agentId: "primary",
       sessionId: "s1",

@@ -93,7 +93,7 @@ import {
   type SubagentManagerOptions,
   type SubagentRole,
 } from "@vanta-prime/backends";
-import { CronScheduler } from "@vanta-prime/scheduler";
+import { CronScheduler, type SchedulerRunStatus } from "@vanta-prime/scheduler";
 import {
   EvidenceStore,
   SnapshotStore,
@@ -360,6 +360,19 @@ function subagentOptionsFromEnv(): SubagentManagerOptions | undefined {
   if (password) sshConfig.password = password;
 
   return { sshConfigs: { default: sshConfig } };
+}
+
+function parseRunStatus(value: unknown): SchedulerRunStatus | undefined {
+  switch (value) {
+    case "succeeded":
+    case "failed":
+    case "skipped_missed":
+    case "blocked_lockdown":
+    case "blocked_policy":
+      return value;
+    default:
+      return undefined;
+  }
 }
 
 export async function createGateway(
@@ -1389,16 +1402,30 @@ export async function createGateway(
       if (!recipient) {
         throw new Error(`External channel '${channel}' requires a recipient.`);
       }
-      await manager.send({
+      const receipt = await manager.send({
         channelId: channel,
         recipient,
         text: message,
         sessionId: "cron",
         agentId: "cron",
       });
+      return {
+        receiptId: receipt.id,
+        host: manager.get(channel)?.outboundHost,
+        httpStatus: receipt.httpStatus,
+        messageSha256: receipt.messageSha256,
+      };
     },
     {
       dbPath: memoryDbPath,
+      audit,
+      isLockdownActive: () => lockdown.active,
+      getValidatedSources: () => {
+        const fromRegistry = registryValidatedSources();
+        return fromRegistry.length > 0
+          ? fromRegistry
+          : settings.regulatory.validatedSources;
+      },
       approval: (req) =>
         approvals.request({
           toolName: req.toolName,
@@ -1698,6 +1725,17 @@ export async function createGateway(
       sessionId: "gateway",
       regulatoryMode: settings.regulatory.enabled,
     };
+  }
+
+  function parseDeliverTo(
+    value: unknown
+  ): { channelId: string; recipient: string } | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const record = value as Record<string, unknown>;
+    const channelId = typeof record.channelId === "string" ? record.channelId.trim() : "";
+    const recipient = typeof record.recipient === "string" ? record.recipient.trim() : "";
+    if (!channelId || !recipient) return undefined;
+    return { channelId, recipient };
   }
 
   async function saveOperatorSkill(
@@ -4517,6 +4555,36 @@ export async function createGateway(
         sendError(ws, id, -32602, "name, cronExpr and prompt are required.");
         return;
       }
+      let missedRunPolicy: "skip" | "run_once" | "catch_up" | undefined;
+      if (params.missedRunPolicy === undefined) {
+        missedRunPolicy = undefined;
+      } else if (
+        params.missedRunPolicy === "skip" ||
+        params.missedRunPolicy === "run_once" ||
+        params.missedRunPolicy === "catch_up"
+      ) {
+        missedRunPolicy = params.missedRunPolicy;
+      } else {
+        sendError(ws, id, -32602, "missedRunPolicy must be skip, run_once, or catch_up.");
+        return;
+      }
+      let maxCatchUpRuns: number | undefined;
+      if (params.maxCatchUpRuns === undefined) {
+        maxCatchUpRuns = undefined;
+      } else if (
+        typeof params.maxCatchUpRuns === "number" &&
+        Number.isInteger(params.maxCatchUpRuns)
+      ) {
+        maxCatchUpRuns = params.maxCatchUpRuns;
+      } else {
+        sendError(ws, id, -32602, "maxCatchUpRuns must be an integer.");
+        return;
+      }
+      const deliverTo = parseDeliverTo(params.deliverTo);
+      if (params.deliverTo !== undefined && !deliverTo) {
+        sendError(ws, id, -32602, "deliverTo requires channelId and recipient.");
+        return;
+      }
       const result = await scheduler.createJob({
         agentId: "operator",
         sessionId: "gateway",
@@ -4533,6 +4601,9 @@ export async function createGateway(
           typeof params.targetRecipient === "string"
             ? params.targetRecipient
             : undefined,
+        deliverTo,
+        missedRunPolicy,
+        maxCatchUpRuns,
       });
       if (result.created) broadcast("cronChanged", { jobs: scheduler.listJobs() });
       sendResult(ws, id, result);
@@ -4587,6 +4658,63 @@ export async function createGateway(
         schedulerGateContext()
       );
       sendResult(ws, id, result);
+    },
+
+    "scheduler.history"(ws, id, params) {
+      const jobId = typeof params.jobId === "string" ? params.jobId : undefined;
+      const status = parseRunStatus(params.status);
+      if (params.status !== undefined && !status) {
+        sendError(ws, id, -32602, "Unknown run status.");
+        return;
+      }
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : undefined;
+      try {
+        sendResult(ws, id, {
+          runs: scheduler.listRuns({
+            jobId,
+            status,
+            limit,
+          }),
+        });
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "Invalid history filter."
+        );
+      }
+    },
+
+    "scheduler.receipts"(ws, id, params) {
+      const receiptId =
+        typeof params.receiptId === "string" ? params.receiptId.trim() : "";
+      if (receiptId) {
+        sendResult(ws, id, { receipt: scheduler.getReceipt(receiptId) ?? null });
+        return;
+      }
+      const jobId = typeof params.jobId === "string" ? params.jobId : undefined;
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : undefined;
+      sendResult(ws, id, { receipts: scheduler.listReceipts({ jobId, limit }) });
+    },
+
+    async "scheduler.missed"(ws, id, params) {
+      const jobId = typeof params.jobId === "string" ? params.jobId : undefined;
+      if (params.reconcile === true) {
+        const reconciled = await scheduler.reconcileMissed(jobId);
+        sendResult(ws, id, {
+          reconciled: reconciled.jobs,
+          missed: scheduler.inspectMissed(jobId),
+        });
+        return;
+      }
+      sendResult(ws, id, { missed: scheduler.inspectMissed(jobId) });
     },
 
     "subagent.list"(ws, id) {
