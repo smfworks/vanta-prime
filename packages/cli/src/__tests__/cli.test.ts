@@ -266,6 +266,61 @@ describe("vanta CLI", () => {
     expect(`${bad.stdout}${bad.stderr}`).toMatch(/0600|0644|token/i);
   });
 
+  it("lists providers from settings.json and tests a mock provider without env LLM vars", () => {
+    const home = makeHome();
+    expect(runCli(["init"], home).status).toBe(0);
+    const settingsPath = path.join(home, "settings.json");
+    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    settings.providers = {
+      activeId: "mock-local",
+      entries: [
+        {
+          id: "mock-local",
+          label: "Mock local",
+          kind: "mock",
+          baseUrl: "",
+          model: "mock-model",
+        },
+      ],
+    };
+    fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+
+    const listed = runCli(["providers", "list", "--json"], home, {
+      VANTA_LLM_URL: "",
+      VANTA_LLM_BASE_URL: "",
+      VANTA_LLM_MODEL: "",
+      VANTA_LLM_API_KEY: "",
+    });
+    expect(listed.status, listed.stderr + listed.stdout).toBe(0);
+    const payload = JSON.parse(listed.stdout) as {
+      activeId: string;
+      entries: Array<{ id: string; secretStatus: string }>;
+    };
+    expect(payload.activeId).toBe("mock-local");
+    expect(payload.entries[0]?.secretStatus).toBe("none");
+    expect(listed.stdout).not.toMatch(/sk-/);
+
+    const tested = runCli(["providers", "test", "mock-local", "--json"], home);
+    expect(tested.status, tested.stderr + tested.stdout).toBe(0);
+    const testPayload = JSON.parse(tested.stdout) as { ok: boolean; model: string };
+    expect(testPayload.ok).toBe(true);
+    expect(testPayload.model).toBe("mock-model");
+  });
+
+  it("starts from settings.json providers without VANTA_LLM_URL", async () => {
+    const home = makeHome();
+    expect(runCli(["init"], home).status).toBe(0);
+    const port = await freePort();
+    const started = runCli(["start", "--port", String(port)], home, {
+      VANTA_LLM_URL: "",
+      VANTA_LLM_BASE_URL: "",
+      VANTA_LLM_MODEL: "",
+    });
+    expect(started.status, started.stderr + started.stdout).toBe(0);
+    const stopped = runCli(["stop"], home);
+    expect(stopped.status).toBe(0);
+  }, 30_000);
+
   it("accepts install.sh as valid bash", () => {
     const result = spawnSync("bash", ["-n", path.join(repoRoot, "install.sh")], {
       encoding: "utf8",

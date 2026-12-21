@@ -61,6 +61,7 @@ async function main(): Promise<void> {
     settingsPath:
       optionalPath(process.env.VANTA_SETTINGS_PATH) ??
       (home ? path.join(home, "settings.json") : undefined),
+    homeDir: home,
     memoryDbPath:
       optionalPath(process.env.VANTA_MEMORY_DB) ??
       (home ? path.join(home, "data", "vanta.db") : undefined),

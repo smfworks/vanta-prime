@@ -15,13 +15,18 @@ import {
   commitAuditedSettingsChange,
   effectiveMode,
   enabledCapabilityCount,
+  listProviders,
   stampConnectionOrigin,
   verifyRegulatoryOutput,
+  SETTINGS_UPDATED_CODE,
+  SettingsValidationError,
   type ApprovalMode,
   type CallerOrigin,
   type CapabilityKey,
+  type ProviderKind,
   type ValidatedSource,
   type VantaSecuritySettings,
+  type FetchLike,
 } from "@vanta-prime/policy";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import { SkillRegistry } from "@vanta-prime/skills";
@@ -29,11 +34,15 @@ import { MemoryStore } from "@vanta-prime/memory";
 import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
-  OpenAiCompatibleProvider,
   type LlmProvider,
   type RunTurnResult,
   type VerificationEvent,
 } from "@vanta-prime/runtime";
+import {
+  createLlmProviderFromResolved,
+  resolveGatewayProvider,
+  runProviderTest,
+} from "./providers.js";
 import {
   BrowserAutomation,
   LocalBackend,
@@ -78,6 +87,10 @@ export interface GatewayOptions {
   model?: string;
   llmBaseUrl?: string;
   llmApiKey?: string;
+  /** Home directory used to resolve file: secret references. */
+  homeDir?: string;
+  /** Injectable fetch used by providers.test. */
+  llmFetch?: FetchLike;
   /** How long an unanswered approval request waits before failing closed. */
   approvalTimeoutMs?: number;
   /** Injectable browser automation (tests); defaults to an isolated Chromium instance. */
@@ -212,12 +225,24 @@ export async function createGateway(
     : path.join(workspaceRoot, "vanta.db");
   fs.mkdirSync(path.dirname(auditDbPath), { recursive: true });
   const audit = new AuditLog(auditDbPath);
+  const homeDir =
+    options.homeDir ??
+    (options.settingsPath ? path.dirname(path.resolve(options.settingsPath)) : workspaceRoot);
   const redactionSecrets = [
     token,
     ...(options.llmApiKey ? [options.llmApiKey] : []),
     ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
     ...(process.env.VANTA_SSH_PASSWORD ? [process.env.VANTA_SSH_PASSWORD] : []),
   ];
+  const resolvedProvider = resolveGatewayProvider(settings, {
+    llmBaseUrl: options.llmBaseUrl,
+    llmApiKey: options.llmApiKey,
+    model: options.model,
+    homeDir,
+  });
+  if (resolvedProvider.apiKey && resolvedProvider.apiKey.length >= 8) {
+    redactionSecrets.push(resolvedProvider.apiKey);
+  }
   const policy = new PolicyEngine(settings, {
     audit,
     redactionSecrets,
@@ -254,15 +279,14 @@ export async function createGateway(
     dbPath: memoryDbPath,
     snapshots,
   });
-  const provider =
-    options.provider ??
-    new OpenAiCompatibleProvider({
-      baseUrl:
-        options.llmBaseUrl ??
-        process.env.VANTA_LLM_BASE_URL ??
-        "http://127.0.0.1:11434/v1",
-      apiKey: options.llmApiKey ?? process.env.VANTA_LLM_API_KEY,
-    });
+  const injectedProvider = options.provider;
+  let activeResolved = resolvedProvider;
+  let provider: LlmProvider =
+    injectedProvider ?? createLlmProviderFromResolved(resolvedProvider);
+  let activeModel =
+    options.model ??
+    (injectedProvider ? process.env.VANTA_LLM_MODEL : undefined) ??
+    resolvedProvider.model;
   const verifier =
     options.verifier === false
       ? undefined
@@ -273,7 +297,7 @@ export async function createGateway(
         });
   const runtime = new AgentRuntime({
     workspaceRoot,
-    model: options.model ?? process.env.VANTA_LLM_MODEL ?? "llama3.3",
+    model: activeModel,
     provider,
     policy,
     skills,
@@ -303,7 +327,9 @@ export async function createGateway(
     options.subagentOptions ?? subagentOptionsFromEnv() ?? {};
   const defenderRunner = createDefenderRunner({
     provider,
-    model: options.model ?? process.env.VANTA_LLM_MODEL ?? "llama3.3",
+    model: activeModel,
+    getProvider: () => provider,
+    getModel: () => activeModel,
     parentPolicy: policy,
     verifier,
     workspaceRoot,
@@ -656,6 +682,33 @@ export async function createGateway(
     policy.updateSettings(next);
   }
 
+  function providersChanged(
+    before: VantaSecuritySettings,
+    after: VantaSecuritySettings
+  ): boolean {
+    return JSON.stringify(before.providers) !== JSON.stringify(after.providers);
+  }
+
+  function reloadActiveProvider(next: VantaSecuritySettings): void {
+    if (injectedProvider) return;
+    activeResolved = resolveGatewayProvider(next, {
+      llmBaseUrl: options.llmBaseUrl,
+      llmApiKey: options.llmApiKey,
+      model: options.model,
+      homeDir,
+    });
+    if (activeResolved.apiKey) {
+      if (!redactionSecrets.includes(activeResolved.apiKey)) {
+        redactionSecrets.push(activeResolved.apiKey);
+      }
+      policy.addRedactionSecrets([activeResolved.apiKey]);
+    }
+    provider = createLlmProviderFromResolved(activeResolved);
+    activeModel = options.model ?? activeResolved.model;
+    runtime.setProvider(provider);
+    runtime.setModel(activeModel);
+  }
+
   const scheduler = new CronScheduler(
     workspaceRoot,
     policy,
@@ -916,6 +969,7 @@ export async function createGateway(
       if ("blockedPathPatterns" in params) {
         patch.blockedPathPatterns = params.blockedPathPatterns;
       }
+      if ("providers" in params) patch.providers = params.providers;
       if (Object.keys(patch).length === 0) {
         sendError(ws, id, -32602, "No updatable settings field provided.");
         return;
@@ -928,14 +982,16 @@ export async function createGateway(
           workspaceRoot
         );
       } catch (err: unknown) {
-        sendError(
-          ws,
-          id,
-          -32602,
-          err instanceof Error ? err.message : "Invalid settings patch."
-        );
+        const message =
+          err instanceof SettingsValidationError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "Invalid settings patch.";
+        sendError(ws, id, -32602, message);
         return;
       }
+      const before = settings;
       try {
         persistSettings(next, "settings.update");
       } catch (err: unknown) {
@@ -947,8 +1003,82 @@ export async function createGateway(
         );
         return;
       }
+      if (providersChanged(before, settings)) {
+        try {
+          audit.append({
+            sessionId: "gateway",
+            agentId: "operator",
+            toolName: "settings.update",
+            hookId: "settings",
+            outcome: "allow",
+            code: SETTINGS_UPDATED_CODE,
+            reason: `providers updated activeId=${settings.providers.activeId}`,
+          });
+        } catch (err: unknown) {
+          sendError(
+            ws,
+            id,
+            -32603,
+            err instanceof Error ? err.message : "Failed to audit provider settings."
+          );
+          return;
+        }
+        reloadActiveProvider(settings);
+      }
       broadcast("settingsChanged", { settings });
       sendResult(ws, id, settings);
+    },
+
+    "providers.list"(ws, id) {
+      sendResult(
+        ws,
+        id,
+        listProviders(settings, { homeDir, env: process.env })
+      );
+    },
+
+    async "providers.test"(ws, id, params) {
+      const providerId =
+        typeof params.providerId === "string" ? params.providerId : undefined;
+      const candidate =
+        typeof params.baseUrl === "string" ||
+        typeof params.model === "string" ||
+        typeof params.apiKeyRef === "string" ||
+        typeof params.kind === "string"
+          ? {
+              baseUrl: typeof params.baseUrl === "string" ? params.baseUrl : undefined,
+              model: typeof params.model === "string" ? params.model : undefined,
+              apiKeyRef:
+                typeof params.apiKeyRef === "string" ? params.apiKeyRef : undefined,
+              kind:
+                params.kind === "mock" || params.kind === "openai-compatible"
+                  ? (params.kind as ProviderKind)
+                  : undefined,
+            }
+          : undefined;
+      if (typeof params.apiKey === "string") {
+        sendError(
+          ws,
+          id,
+          -32602,
+          "SECRET_REF_REQUIRED: plaintext API keys are not accepted. Use apiKeyRef."
+        );
+        return;
+      }
+      try {
+        const result = await runProviderTest({
+          settings,
+          providerId,
+          candidate,
+          homeDir,
+          fetch: options.llmFetch,
+        });
+        sendResult(ws, id, result);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : "Provider test failed.";
+        sendError(ws, id, -32603, message);
+      }
     },
 
     async "policy.testToolCall"(ws, id, params) {

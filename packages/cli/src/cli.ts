@@ -2,7 +2,14 @@ import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { AuditLog, SettingsStore, loadDefaultSettings } from "@vanta-prime/policy";
+import {
+  AuditLog,
+  SettingsStore,
+  listProviders,
+  loadDefaultSettings,
+  resolveActiveProvider,
+  testProviderConnection,
+} from "@vanta-prime/policy";
 import { SnapshotStore, restoreSnapshot } from "@vanta-prime/verify";
 import { HELP_TEXT, parseArgs, type CliFlags } from "./args.js";
 import { fetchHealth, waitForHealth } from "./health.js";
@@ -573,6 +580,99 @@ async function cmdAcp(layout: HomeLayout, flags: CliFlags): Promise<number> {
   return code;
 }
 
+function loadHomeSettings(layout: HomeLayout) {
+  const store = new SettingsStore(layout.workspace, layout.settingsPath);
+  return store.loadSync();
+}
+
+async function cmdProvidersList(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const settings = loadHomeSettings(layout);
+  const listed = listProviders(settings, { homeDir: layout.home, env: process.env });
+  const active = resolveActiveProvider(settings, {
+    homeDir: layout.home,
+    env: process.env,
+  });
+  const payload = {
+    ok: true,
+    home: layout.home,
+    activeId: listed.activeId,
+    active: {
+      id: active.id,
+      kind: active.kind,
+      baseUrl: active.baseUrl,
+      model: active.model,
+      source: active.source,
+      secretStatus: active.secretStatus,
+    },
+    entries: listed.entries,
+  };
+  if (flags.json) {
+    printJson(payload);
+    return 0;
+  }
+  printLine(`Active provider: ${listed.activeId} (${active.source})`);
+  for (const entry of listed.entries) {
+    const marker = entry.id === listed.activeId ? "*" : " ";
+    printLine(
+      `${marker} ${entry.id}  ${entry.label}  ${entry.kind}  ${entry.model}  secret=${entry.secretStatus}`
+    );
+  }
+  return 0;
+}
+
+async function cmdProvidersTest(
+  layout: HomeLayout,
+  flags: CliFlags,
+  rest: string[]
+): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const settings = loadHomeSettings(layout);
+  const providerId = rest[0]?.trim() || undefined;
+  const resolved = resolveActiveProvider(settings, {
+    homeDir: layout.home,
+    env: process.env,
+    providerId,
+  });
+  if (
+    resolved.kind !== "mock" &&
+    resolved.apiKeyRef &&
+    resolved.secretStatus !== "resolved" &&
+    resolved.secretStatus !== "none"
+  ) {
+    return fail(`Provider secret is ${resolved.secretStatus}.`, flags.json, {
+      providerId: resolved.id,
+      secretStatus: resolved.secretStatus,
+    });
+  }
+  const result = await testProviderConnection({
+    baseUrl: resolved.baseUrl,
+    model: resolved.model,
+    kind: resolved.kind,
+    apiKey: resolved.apiKey,
+    timeoutMs: resolved.timeoutMs ?? 5_000,
+  });
+  const payload = {
+    ok: result.ok,
+    providerId: resolved.id,
+    model: result.model,
+    latencyMs: result.latencyMs,
+    ...(result.error ? { error: result.error } : {}),
+  };
+  if (flags.json) {
+    printJson(payload);
+  } else if (result.ok) {
+    printLine(
+      `Provider ${resolved.id} reachable (${result.latencyMs}ms, model ${result.model}).`
+    );
+  } else {
+    printError(result.error ?? `Provider ${resolved.id} test failed.`);
+  }
+  return result.ok ? 0 : 1;
+}
+
 async function cmdAuditVerify(layout: HomeLayout, flags: CliFlags): Promise<number> {
   const dbPath = flags.db ? path.resolve(flags.db) : layout.auditDbPath;
   if (!fs.existsSync(dbPath)) {
@@ -717,12 +817,18 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdAcp(layout, flags);
       case "audit verify":
         return await cmdAuditVerify(layout, flags);
+      case "providers list":
+        return await cmdProvidersList(layout, flags);
+      case "providers test":
+        return await cmdProvidersTest(layout, flags, rest);
       case "rollback":
         return await cmdRollback(layout, flags, rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
         return fail("Usage: vanta audit verify", flags.json);
+      case "providers":
+        return fail("Usage: vanta providers list | vanta providers test [id]", flags.json);
       default: {
         return fail(`Unknown command: ${key}\n\n${HELP_TEXT}`, flags.json);
       }

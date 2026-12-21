@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import {
+  ProvidersConfigSchema,
+  defaultProvidersConfig,
+  rejectRawProviderSecrets,
+  type ProvidersConfig,
+} from "./providers.js";
+import { SettingsValidationError } from "./secrets.js";
 
 /**
  * The privileged capabilities of Vanta Prime.
@@ -222,9 +229,15 @@ export const VantaSecuritySettingsSchema = z.object({
   blockedPathPatterns: z
     .array(z.string().min(1))
     .default(DEFAULT_BLOCKED_PATH_PATTERNS),
+  providers: z.preprocess(
+    (value) => (value === undefined ? defaultProvidersConfig() : value),
+    ProvidersConfigSchema
+  ),
 });
 
 export type VantaSecuritySettings = z.infer<typeof VantaSecuritySettingsSchema>;
+export type VantaSettings = VantaSecuritySettings;
+export const SettingsSchema = VantaSecuritySettingsSchema;
 
 export function defaultCapabilityStates(): Record<
   CapabilityKey,
@@ -256,7 +269,24 @@ export function parseSettings(
     input && typeof input === "object"
       ? { ...(input as Record<string, unknown>), workspaceRoot }
       : { workspaceRoot };
-  const parsed = VantaSecuritySettingsSchema.parse(withRoot);
+  rejectRawProviderSecrets(withRoot);
+  let parsed: VantaSecuritySettings;
+  try {
+    parsed = VantaSecuritySettingsSchema.parse(withRoot);
+  } catch (err: unknown) {
+    if (err instanceof z.ZodError) {
+      const secretIssue = err.issues.find((issue) =>
+        issue.message.includes("SECRET_REF_REQUIRED")
+      );
+      if (secretIssue) {
+        throw new SettingsValidationError(
+          "SECRET_REF_REQUIRED",
+          secretIssue.message
+        );
+      }
+    }
+    throw err;
+  }
   for (const key of CAPABILITY_KEYS) {
     const state = parsed.capabilities[key];
     if (state.approval === undefined) {
@@ -299,6 +329,9 @@ export function applySettingsPatch(
     regulatory?: Partial<RegulatoryConfig>;
     network?: Partial<NetworkConfig>;
     blockedPathPatterns?: string[];
+    providers?: Partial<ProvidersConfig> & {
+      entries?: ProvidersConfig["entries"];
+    };
   },
   workspaceRoot: string
 ): VantaSecuritySettings {
@@ -317,6 +350,12 @@ export function applySettingsPatch(
     network: { ...current.network, ...(patch.network ?? {}) },
     blockedPathPatterns:
       patch.blockedPathPatterns ?? current.blockedPathPatterns,
+    providers: patch.providers
+      ? {
+          activeId: patch.providers.activeId ?? current.providers.activeId,
+          entries: patch.providers.entries ?? current.providers.entries,
+        }
+      : current.providers,
   };
 
   return parseSettings(next, workspaceRoot);

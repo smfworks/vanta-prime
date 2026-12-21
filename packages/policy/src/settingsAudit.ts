@@ -7,6 +7,7 @@ import {
 } from "./settings.js";
 
 export const SETTINGS_CHANGED_CODE = "SETTINGS_CHANGED";
+export const SETTINGS_UPDATED_CODE = "SETTINGS_UPDATED";
 
 const SECRET_KEY_PATTERN =
   /^(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd|token|private[_-]?key|llmApiKey)$/i;
@@ -30,6 +31,7 @@ export interface CommitAuditedSettingsChangeInput {
   secrets?: readonly string[];
   sessionId?: string;
   agentId?: string;
+  code?: string;
 }
 
 function canonicalValue(value: unknown): unknown {
@@ -150,6 +152,12 @@ function collectChangedFields(
   if (!valuesEqual(before.blockedPathPatterns, after.blockedPathPatterns)) {
     fields.push("blockedPathPatterns");
   }
+  if (before.providers.activeId !== after.providers.activeId) {
+    fields.push("providers.activeId");
+  }
+  if (!valuesEqual(before.providers.entries, after.providers.entries)) {
+    fields.push("providers.entries");
+  }
 
   return fields;
 }
@@ -182,6 +190,12 @@ function summarizeFields(
     if (field === "regulatory.enabled") {
       parts.push(
         `Regulatory Mode ${before.regulatory.enabled ? "on" : "off"} -> ${after.regulatory.enabled ? "on" : "off"}`
+      );
+      continue;
+    }
+    if (field === "providers.activeId") {
+      parts.push(
+        `providers.activeId ${before.providers.activeId} -> ${after.providers.activeId}`
       );
       continue;
     }
@@ -248,7 +262,7 @@ export function commitAuditedSettingsChange(
     toolName: input.toolName,
     hookId: "settings",
     outcome: "allow",
-    code: SETTINGS_CHANGED_CODE,
+    code: input.code ?? SETTINGS_CHANGED_CODE,
     reason,
   });
   input.persist(input.after);

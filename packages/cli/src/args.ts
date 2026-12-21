@@ -121,6 +121,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0]) command.push(positional[0]);
   if (positional[0] === "token" && positional[1]) command.push(positional[1]);
   if (positional[0] === "audit" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "providers" && positional[1]) command.push(positional[1]);
 
   const consumed = command.length;
   return {
@@ -152,6 +153,8 @@ Commands:
   token rotate         Rotate the gateway token
   acp                  Launch the stdio ACP server against this home
   audit verify         Verify the audit hash chain (and sources if present)
+  providers list       List configured model providers and secret status
+  providers test [id]  Test reachability of a provider
   rollback --list      List workspace snapshots
   rollback <id>        Restore a snapshot after integrity verification
 
