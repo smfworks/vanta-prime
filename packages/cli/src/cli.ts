@@ -46,6 +46,7 @@ import {
 import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { cmdPersistent } from "./persistent.js";
 import { cmdWorkflow } from "./workflow.js";
+import { cmdVcs } from "./vcs.js";
 import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
 import {
@@ -903,6 +904,15 @@ export async function runCli(argv: string[]): Promise<number> {
       case "workflow runs":
       case "workflow status":
         return await cmdWorkflow(layout, flags, command[1] ?? "", rest);
+      case "vcs worktrees list":
+      case "vcs worktrees diff":
+      case "vcs worktrees remove":
+        return await cmdVcs(layout, flags, "worktrees", [
+          command[2] ?? "",
+          ...rest,
+        ]);
+      case "vcs push":
+        return await cmdVcs(layout, flags, "push", rest);
       case "subagents list":
       case "subagents status":
       case "subagents kill":
@@ -972,6 +982,12 @@ export async function runCli(argv: string[]): Promise<number> {
       case "workflow":
         return fail(
           "Usage: vanta workflow list | validate <file> | run <file> | runs | status <runId>",
+          flags.json
+        );
+      case "vcs":
+      case "vcs worktrees":
+        return fail(
+          "Usage: vanta vcs worktrees list | diff <runId> | remove <runId> | vanta vcs push <runId>",
           flags.json
         );
       case "subagents":

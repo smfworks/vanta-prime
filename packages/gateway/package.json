@@ -25,6 +25,7 @@
     "@vanta-prime/persistent": "workspace:*",
     "@vanta-prime/improve": "workspace:*",
     "@vanta-prime/verify": "workspace:*",
+    "@vanta-prime/vcs": "workspace:*",
     "@vanta-prime/workflows": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "ws": "^8.18.0"

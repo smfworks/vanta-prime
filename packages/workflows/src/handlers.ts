@@ -12,6 +12,7 @@ export interface WorkflowHandlerContext {
   workflowInputs: Record<string, unknown>;
   priorOutputs: Record<string, unknown>;
   workspaceRoot: string;
+  executionRoot?: string;
   blockedPathPatterns: readonly string[];
   sessionId: string;
   agentId: string;
@@ -65,7 +66,11 @@ export const hashHandler: WorkflowStepHandler = (ctx) => {
 
 export const fsReadHandler: WorkflowStepHandler = (ctx) => {
   const target = requireString(ctx.inputs, "path");
-  const resolved = confinedPath(ctx.workspaceRoot, target, ctx.blockedPathPatterns);
+  const resolved = confinedPath(
+    ctx.executionRoot ?? ctx.workspaceRoot,
+    target,
+    ctx.blockedPathPatterns
+  );
   const content = fs.readFileSync(resolved, "utf8");
   return {
     output: {
@@ -83,7 +88,11 @@ export const fsWriteHandler: WorkflowStepHandler = (ctx) => {
   if (typeof content !== "string") {
     throw new Error("Step input 'content' must be a string.");
   }
-  const resolved = confinedPath(ctx.workspaceRoot, target, ctx.blockedPathPatterns);
+  const resolved = confinedPath(
+    ctx.executionRoot ?? ctx.workspaceRoot,
+    target,
+    ctx.blockedPathPatterns
+  );
   const before = fs.existsSync(resolved) ? fs.readFileSync(resolved) : null;
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
   fs.writeFileSync(resolved, content, "utf8");

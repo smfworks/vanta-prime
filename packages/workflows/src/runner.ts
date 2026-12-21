@@ -8,6 +8,7 @@ import {
   createProposal,
   type SnapshotStore,
 } from "@vanta-prime/verify";
+import type { VcsService } from "@vanta-prime/vcs";
 import { sha256Canonical, newWorkflowRunId } from "./canonical.js";
 import { discoverWorkflows, readWorkflowFile } from "./discover.js";
 import { defaultHandlers, type WorkflowStepHandler } from "./handlers.js";
@@ -55,6 +56,7 @@ export interface WorkflowRunnerOptions {
   audit: AuditLog;
   verifier: Verifier;
   snapshots?: SnapshotStore;
+  vcs?: VcsService;
   store?: WorkflowStore;
   handlers?: Partial<Record<string, WorkflowStepHandler>>;
   isLockdownActive?: () => boolean;
@@ -115,6 +117,7 @@ export class WorkflowRunner {
   private readonly audit: AuditLog;
   private readonly verifier: Verifier;
   private readonly snapshots?: SnapshotStore;
+  private readonly vcs?: VcsService;
   private readonly store: WorkflowStore;
   private readonly handlers: Record<string, WorkflowStepHandler>;
   private readonly isLockdownActive: () => boolean;
@@ -128,6 +131,7 @@ export class WorkflowRunner {
     this.audit = options.audit;
     this.verifier = options.verifier;
     this.snapshots = options.snapshots;
+    this.vcs = options.vcs;
     this.store = options.store ?? new WorkflowStore(options.workspaceRoot);
     this.handlers = { ...defaultHandlers(), ...(options.handlers ?? {}) };
     this.isLockdownActive = options.isLockdownActive ?? (() => false);
@@ -268,12 +272,30 @@ export class WorkflowRunner {
       evidenceSha256: record.workflowHash,
     });
 
+    let worktreeCreated = false;
     try {
+      let executionRoot = this.workspaceRoot;
+      if (validated.workflow.worktree === true) {
+        if (!this.vcs) {
+          throw new WorkflowError(
+            "INVALID_SPEC",
+            "Workflow requested worktree isolation, but the VCS service is unavailable."
+          );
+        }
+        const worktree = await this.vcs.create({
+          runId,
+          sessionId: runId,
+          agentId,
+        });
+        worktreeCreated = true;
+        executionRoot = worktree.path;
+      }
       await this.execute(record, validated.workflow, {
         sessionId,
         agentId,
         startedAtMs,
         signal: controller.signal,
+        executionRoot,
       });
     } catch (err: unknown) {
       if (record.state === "running") {
@@ -295,6 +317,18 @@ export class WorkflowRunner {
         record.error ?? "Workflow run failed."
       );
     } finally {
+      if (worktreeCreated && this.vcs) {
+        try {
+          await this.vcs.remove({
+            runId,
+            sessionId: runId,
+            agentId,
+            automated: true,
+          });
+        } catch {
+          // Best-effort teardown after completion, cancellation, or failure.
+        }
+      }
       this.inflight.delete(runId);
     }
 
@@ -309,6 +343,7 @@ export class WorkflowRunner {
       agentId: string;
       startedAtMs: number;
       signal: AbortSignal;
+      executionRoot: string;
     }
   ): Promise<void> {
     const priorOutputs: Record<string, unknown> = {};
@@ -348,6 +383,7 @@ export class WorkflowRunner {
             workflowInputs: record.inputs,
             priorOutputs,
             workspaceRoot: this.workspaceRoot,
+            executionRoot: ctx.executionRoot,
             blockedPathPatterns: this.policy.getSettings().blockedPathPatterns,
             sessionId: record.runId,
             agentId: ctx.agentId,

@@ -14,14 +14,22 @@ import {
 } from "../index.js";
 
 describe("Secure-by-default capability selectors", () => {
-  it("defines exactly the fourteen spec capability selectors, all OFF by default", () => {
-    expect(CAPABILITY_KEYS).toHaveLength(14);
+  it("defines exactly the sixteen spec capability selectors, all OFF by default", () => {
+    expect(CAPABILITY_KEYS).toHaveLength(16);
     const settings = loadDefaultSettings("/tmp/vp-workspace");
     for (const key of CAPABILITY_KEYS) {
       expect(settings.capabilities[key].enabled).toBe(false);
       expect(effectiveMode(settings, key)).toBe("deny");
     }
     expect(settings.capabilities["filesystem.deleteWorkspace"]).toEqual({
+      enabled: false,
+      approval: "ask",
+    });
+    expect(settings.capabilities["vcs.local"]).toEqual({
+      enabled: false,
+      approval: "ask",
+    });
+    expect(settings.capabilities["vcs.remotePush"]).toEqual({
       enabled: false,
       approval: "ask",
     });
@@ -34,6 +42,24 @@ describe("Secure-by-default capability selectors", () => {
     expect(settings.capabilities["backends.ssh"].approval).toBe("ask");
     expect(settings.capabilities["filesystem.readWorkspace"].approval).toBe("allow");
     expect(settings.capabilities["memory.autoPersist"].approval).toBe("allow");
+    expect(settings.capabilities["vcs.local"].approval).toBe("ask");
+    expect(settings.capabilities["vcs.remotePush"].approval).toBe("ask");
+  });
+
+  it("never stores allow mode for remote push", () => {
+    const settings = parseSettings(
+      {
+        capabilities: {
+          "vcs.remotePush": { enabled: true, approval: "allow" },
+        },
+      },
+      "/tmp/vp-workspace"
+    );
+    expect(settings.capabilities["vcs.remotePush"]).toEqual({
+      enabled: true,
+      approval: "ask",
+    });
+    expect(effectiveMode(settings, "vcs.remotePush")).toBe("ask");
   });
 
   it("parses partial capability objects into default-OFF states", () => {

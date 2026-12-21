@@ -107,6 +107,8 @@ export interface WorkflowSpec {
   budget: WorkflowBudgetSpec;
   steps: WorkflowStepSpec[];
   outputs: WorkflowOutputsSpec;
+  /** When true, the run executes inside an isolated git worktree. */
+  worktree?: boolean;
 }
 
 export type WorkflowValidationCode =

@@ -28,6 +28,8 @@ export const CAPABILITY_KEYS = [
   "channels.externalSend",
   "acp.remoteTransport",
   "memory.autoPersist",
+  "vcs.local",
+  "vcs.remotePush",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
@@ -130,7 +132,26 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     risk: "low",
     defaultApproval: "allow",
   },
+  "vcs.local": {
+    label: "Local git worktrees",
+    description:
+      "Create, inspect, commit, and remove isolated run worktrees without mutating the primary checkout.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "vcs.remotePush": {
+    label: "Remote git push",
+    description:
+      "Push a run branch to a remote after a diff-first preview. Always requires explicit human approval.",
+    risk: "high",
+    defaultApproval: "ask",
+  },
 };
+
+/** Capabilities that never run in allow mode; a granted selector still asks. */
+export const ALWAYS_APPROVAL_CAPABILITIES: readonly CapabilityKey[] = [
+  "vcs.remotePush",
+];
 
 export const CapabilityStateSchema = z.object({
   enabled: z.boolean().default(false),
@@ -291,6 +312,9 @@ export function parseSettings(
     const state = parsed.capabilities[key];
     if (state.approval === undefined) {
       state.approval = CAPABILITY_META[key].defaultApproval;
+    }
+    if (ALWAYS_APPROVAL_CAPABILITIES.includes(key)) {
+      state.approval = "ask";
     }
   }
   return parsed;

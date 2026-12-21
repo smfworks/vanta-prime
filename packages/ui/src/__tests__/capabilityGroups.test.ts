@@ -65,13 +65,14 @@ const SAMPLE: CapabilityMetaLike[] = [
 ];
 
 describe("capability grouping", () => {
-  it("defines the five operator-facing risk groups", () => {
+  it("defines the six operator-facing risk groups", () => {
     expect(CAPABILITY_GROUPS.map((group) => group.id)).toEqual([
       "workspace",
       "execution",
       "network",
       "autonomy",
       "channels",
+      "vcs",
     ]);
     expect(CAPABILITY_GROUPS.map((group) => group.title)).toEqual([
       "Workspace & Files",
@@ -79,6 +80,7 @@ describe("capability grouping", () => {
       "Network & Research",
       "Autonomy & Self-Modification",
       "Channels & Schedules",
+      "Version Control",
     ]);
   });
 

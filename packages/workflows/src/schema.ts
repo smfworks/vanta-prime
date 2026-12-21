@@ -90,6 +90,7 @@ export const WorkflowSpecSchema = z
     budget: BudgetSchema,
     steps: z.array(StepSchema).min(1),
     outputs: OutputsSchema,
+    worktree: z.boolean().optional(),
   })
   .strict();
 

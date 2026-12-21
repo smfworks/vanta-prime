@@ -3,6 +3,7 @@ import path from "node:path";
 import { AuditLog } from "./audit.js";
 import { hostMatchesAllowlist } from "./network.js";
 import {
+  ALWAYS_APPROVAL_CAPABILITIES,
   CAPABILITY_META,
   effectiveMode,
   type CapabilityKey,
@@ -271,9 +272,12 @@ export const capabilityGateHook: ToolPolicyHook = {
       }
     }
 
-    const askCapabilities = capabilities.filter(
-      (capability) => effectiveMode(settings, capability) === "ask"
-    );
+    const askCapabilities = capabilities.filter((capability) => {
+      const mode = effectiveMode(settings, capability);
+      if (mode === "deny") return false;
+      if (ALWAYS_APPROVAL_CAPABILITIES.includes(capability)) return true;
+      return mode === "ask";
+    });
     if (askCapabilities.length > 0) {
       const riskLevel: "medium" | "high" = askCapabilities.some(
         (capability) => CAPABILITY_META[capability].risk === "high"

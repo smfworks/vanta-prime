@@ -19,6 +19,7 @@ export default defineConfig({
       "@vanta-prime/verify": path.join(root, "packages/verify/src/index.ts"),
       "@vanta-prime/persistent": path.join(root, "packages/persistent/src/index.ts"),
       "@vanta-prime/workflows": path.join(root, "packages/workflows/src/index.ts"),
+      "@vanta-prime/vcs": path.join(root, "packages/vcs/src/index.ts"),
       "@vanta-prime/plugins": path.join(root, "packages/plugins/src/index.ts"),
       "@vanta-prime/plugin-sdk/testing": path.join(root, "packages/plugin-sdk/src/testing.ts"),
       "@vanta-prime/plugin-sdk": path.join(root, "packages/plugin-sdk/src/index.ts"),
