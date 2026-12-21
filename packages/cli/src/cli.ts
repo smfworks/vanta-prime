@@ -44,6 +44,7 @@ import {
   type HomeLayout,
 } from "./home.js";
 import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
+import { cmdPersistent } from "./persistent.js";
 import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
@@ -876,6 +877,12 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdPluginsRemove(layout, flags, rest);
       case "plugins health":
         return await cmdPluginsHealth(layout, flags, rest);
+      case "persistent list":
+      case "persistent status":
+      case "persistent pause":
+      case "persistent resume":
+      case "persistent stop":
+        return await cmdPersistent(layout, flags, command[1] ?? "", rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
@@ -887,6 +894,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "plugins":
         return fail(
           "Usage: vanta plugins init <dir> | list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id> | health [id]",
+          flags.json
+        );
+      case "persistent":
+        return fail(
+          "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId>",
           flags.json
         );
       default: {

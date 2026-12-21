@@ -36,6 +36,8 @@ export interface ToolExecutionContext {
   approvalSource?: string;
   /** AbortSignal for the active turn; tools should stop work when it fires. */
   signal?: AbortSignal;
+  /** Absolute deadline (epoch ms) for the active turn, when one is set. */
+  deadlineAt?: number;
   proposalId?: string;
   argsSha256?: string;
   verificationTicket?: {

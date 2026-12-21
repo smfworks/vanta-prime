@@ -73,6 +73,10 @@ import {
 import type { PluginUiPanelContentShape, PluginUiPanelShape } from "./pluginUi.js";
 import { StreamPanel } from "./components/StreamPanel.js";
 import { SubagentsPanel } from "./components/SubagentsPanel.js";
+import {
+  PersistentRunCard,
+  type PersistentRunShape,
+} from "./components/PersistentRunCard.js";
 
 let streamSeq = 1;
 
@@ -133,6 +137,15 @@ export function App() {
   const [skillSaveResult, setSkillSaveResult] = useState<SkillSaveShape | null>(null);
   const skillValidateTimer = useRef<number | null>(null);
   const [pluginPanels, setPluginPanels] = useState<PluginUiPanelContentShape[]>([]);
+  const [persistentRun, setPersistentRun] = useState<PersistentRunShape | null>(null);
+  const [persistOutcome, setPersistOutcome] = useState("");
+  const [persistVerification, setPersistVerification] = useState("");
+  const [persistConstraints, setPersistConstraints] = useState("");
+  const [persistBoundaries, setPersistBoundaries] = useState("");
+  const [persistStopWhen, setPersistStopWhen] = useState("");
+  const [persistProfile, setPersistProfile] = useState<"local" | "frontier">("local");
+  const [persistGate, setPersistGate] = useState("");
+  const [persistAllowUnverified, setPersistAllowUnverified] = useState(false);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -327,6 +340,12 @@ export function App() {
         setStreaming(true);
         setStreamingText((prev) => prev + delta);
       }
+      if (event === "persistent.updated" && params.run) {
+        const next = params.run as PersistentRunShape;
+        if (!next.sessionId || next.sessionId === sessionIdRef.current) {
+          setPersistentRun(next);
+        }
+      }
       if (event === "agent.cancelled") {
         const cancelledSession =
           typeof params.sessionId === "string" ? params.sessionId : "";
@@ -357,7 +376,7 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions, listedSkills, listedPluginUi] =
+        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions, listedSkills, listedPluginUi, listedPersistent] =
           await Promise.all([
             client.request<CapMeta[]>("policy.capabilities"),
             client.request<SettingsShape>("settings.get"),
@@ -375,6 +394,9 @@ export function App() {
             client.request<{ sessions: SessionSummary[] }>("sessions.list"),
             client.request<SkillDiscoveryShape>("skills.list"),
             client.request<{ panels: PluginUiPanelShape[] }>("plugins.ui.list"),
+            client.request<PersistentRunShape>("persistent.status", {
+              sessionId: sessionIdRef.current,
+            }).catch(() => null),
           ]);
         setMeta(caps);
         setSettings(st);
@@ -390,6 +412,9 @@ export function App() {
         setSkills(listedSkills.skills ?? []);
         setInvalidSkills(listedSkills.invalidSkills ?? []);
         await loadPluginPanels(client, listedPluginUi.panels ?? []);
+        if (listedPersistent && listedPersistent.runId) {
+          setPersistentRun(listedPersistent);
+        }
         persistSessionId(sessionIdRef.current);
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
@@ -750,6 +775,65 @@ export function App() {
       setStreaming(false);
       setStreamingText("");
       setTurnRunning(false);
+    }
+  }
+
+  async function startPersistentRun(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    try {
+      const gates = persistGate.trim()
+        ? [{ id: "gate-1", command: persistGate.trim(), timeoutMs: 15_000 }]
+        : [];
+      const run = await clientRef.current?.request<PersistentRunShape>("persistent.start", {
+        sessionId,
+        origin: "operator_console",
+        profile: persistProfile,
+        allowUnverifiedCompletion: persistAllowUnverified,
+        contract: {
+          outcome: persistOutcome,
+          verification: persistVerification,
+          constraints: persistConstraints,
+          boundaries: persistBoundaries,
+          stopWhen: persistStopWhen,
+        },
+        gates,
+      });
+      if (run) setPersistentRun(run);
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Persistent start failed");
+    }
+  }
+
+  async function pausePersistentRun(): Promise<void> {
+    try {
+      const run = await clientRef.current?.request<PersistentRunShape>("persistent.pause", {
+        sessionId,
+      });
+      if (run) setPersistentRun(run);
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Persistent pause failed");
+    }
+  }
+
+  async function resumePersistentRun(): Promise<void> {
+    try {
+      const run = await clientRef.current?.request<PersistentRunShape>("persistent.resume", {
+        sessionId,
+      });
+      if (run) setPersistentRun(run);
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Persistent resume failed");
+    }
+  }
+
+  async function stopPersistentRun(): Promise<void> {
+    try {
+      const run = await clientRef.current?.request<PersistentRunShape>("persistent.stop", {
+        sessionId,
+      });
+      if (run) setPersistentRun(run);
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Persistent stop failed");
     }
   }
 
@@ -1151,6 +1235,33 @@ export function App() {
                   onText={setSrcText}
                   onIngest={(event) => void ingestSource(event)}
                   onRemove={(id) => void removeSource(id)}
+                />
+              </div>
+
+              <div className="xl:col-span-12">
+                <PersistentRunCard
+                  run={persistentRun}
+                  online={online}
+                  outcome={persistOutcome}
+                  verification={persistVerification}
+                  constraints={persistConstraints}
+                  boundaries={persistBoundaries}
+                  stopWhen={persistStopWhen}
+                  profile={persistProfile}
+                  gateCommand={persistGate}
+                  allowUnverified={persistAllowUnverified}
+                  onOutcome={setPersistOutcome}
+                  onVerification={setPersistVerification}
+                  onConstraints={setPersistConstraints}
+                  onBoundaries={setPersistBoundaries}
+                  onStopWhen={setPersistStopWhen}
+                  onProfile={setPersistProfile}
+                  onGateCommand={setPersistGate}
+                  onAllowUnverified={setPersistAllowUnverified}
+                  onStart={(event) => void startPersistentRun(event)}
+                  onPause={() => void pausePersistentRun()}
+                  onResume={() => void resumePersistentRun()}
+                  onStop={() => void stopPersistentRun()}
                 />
               </div>
 

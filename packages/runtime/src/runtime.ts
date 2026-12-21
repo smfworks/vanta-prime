@@ -27,6 +27,7 @@ import type {
   RegisteredTool,
   TokenUsage,
   ToolCall,
+  ToolExecutionContext,
 } from "./types.js";
 import {
   evaluateSkillAllowedTools,
@@ -73,6 +74,10 @@ export interface MemoryProvider {
     role: "user" | "assistant";
     content: string;
   }>;
+  readSessionTurns?(
+    sessionId: string,
+    opts?: { limit?: number; maxChars?: number }
+  ): Promise<HistoryTurn[]> | HistoryTurn[];
 }
 
 export interface RuntimeConfig {
@@ -205,7 +210,15 @@ export interface ToolError {
   message: string;
 }
 
-export type TurnStopReason = "end_turn" | "cancelled" | "iteration_limit";
+export type TurnStopReason =
+  | "end_turn"
+  | "cancelled"
+  | "iteration_limit"
+  | "completed"
+  | "max_iterations"
+  | "aborted"
+  | "deadline"
+  | "provider_error";
 
 export interface RunTurnResult {
   output: string;
@@ -221,7 +234,7 @@ export interface RunTurnResult {
   code?: "ITERATION_LIMIT";
   iterationLimitReached?: boolean;
   /** Aggregated provider token usage across every completion in the turn. */
-  usage?: TokenUsage;
+  usage?: TokenUsage & { estimated?: boolean };
   /** Wall-clock duration of the turn in milliseconds. */
   durationMs?: number;
   /** Verification outcomes recorded while a Verifier is configured. */
@@ -253,9 +266,34 @@ export interface RunTurnParams {
   }) => Promise<boolean>;
   /** AbortSignal for this turn. Aborting it stops provider, tool, and approval waits. */
   signal?: AbortSignal;
+  /** Optional origin label for the turn (for example a persistent continuation). */
+  origin?: string;
+  /** Absolute epoch-ms deadline. The turn stops before the next provider or tool call. */
+  deadlineAt?: number;
+  /** Extra tools visible only for this turn. */
+  extraTools?: RegisteredTool[];
+  turnHooks?: TurnHooks;
   /** Optional live text callback invoked as the provider streams content deltas. */
   onTextDelta?: (delta: string) => void;
   onVerificationEvent?: (event: VerificationEvent) => void;
+}
+
+export interface TurnHooks {
+  onToolCall?: (call: ToolCall) => void | Promise<void>;
+  beforeToolExecute?: (input: {
+    call: ToolCall;
+    args: Record<string, unknown>;
+  }) =>
+    | Promise<{ skip: true; result: string } | { skip?: false } | void>
+    | { skip: true; result: string }
+    | { skip?: false }
+    | void;
+  afterToolExecute?: (input: {
+    call: ToolCall;
+    args: Record<string, unknown>;
+    result?: string;
+    error?: string;
+  }) => void | Promise<void>;
 }
 
 export class AgentRuntime {
@@ -373,17 +411,22 @@ export class AgentRuntime {
       usage.totalTokens ?? usage.promptTokens + usage.completionTokens;
   }
 
-  private usageIfPresent(total: TokenUsage, seen: boolean): TokenUsage | undefined {
-    return seen ? { ...total } : undefined;
+  private usageIfPresent(
+    total: TokenUsage,
+    seen: boolean,
+    estimated = false
+  ): (TokenUsage & { estimated?: boolean }) | undefined {
+    return seen ? { ...total, ...(estimated ? { estimated: true } : {}) } : undefined;
   }
 
   private turnExtras(
     startedAt: number,
     usage: TokenUsage,
-    seenUsage: boolean
+    seenUsage: boolean,
+    estimated = false
   ): Pick<RunTurnResult, "usage" | "durationMs"> {
     return {
-      usage: this.usageIfPresent(usage, seenUsage),
+      usage: this.usageIfPresent(usage, seenUsage, estimated),
       durationMs: Date.now() - startedAt,
     };
   }
@@ -422,17 +465,112 @@ export class AgentRuntime {
       ...this.cfg.historyBudget,
     };
     let history: Array<{ role: "user" | "assistant"; content: string }> = [];
-    if (this.cfg.memory?.loadHistory) {
-      history = await this.cfg.memory.loadHistory(
-        params.sessionId,
-        budget,
-        params.userPrompt
-      );
-    } else if (this.cfg.memory?.readTranscript) {
-      const turns = await this.cfg.memory.readTranscript(params.sessionId);
-      history = selectHistoryTurns(turns, budget, params.userPrompt);
+    try {
+      if (this.cfg.memory?.loadHistory) {
+        history = await this.cfg.memory.loadHistory(
+          params.sessionId,
+          budget,
+          params.userPrompt
+        );
+      } else if (this.cfg.memory?.readSessionTurns) {
+        const turns = await this.cfg.memory.readSessionTurns(params.sessionId, {
+          limit: budget.maxTurns,
+          maxChars: budget.maxChars,
+        });
+        history = selectHistoryTurns(turns, budget, params.userPrompt);
+      } else if (this.cfg.memory?.readTranscript) {
+        const turns = await this.cfg.memory.readTranscript(params.sessionId);
+        history = selectHistoryTurns(turns, budget, params.userPrompt);
+      }
+    } catch {
+      history = [];
     }
     return history.map((turn) => ({ role: turn.role, content: turn.content }));
+  }
+
+  private deadlineExceeded(params: RunTurnParams): boolean {
+    return (
+      typeof params.deadlineAt === "number" &&
+      Number.isFinite(params.deadlineAt) &&
+      Date.now() >= params.deadlineAt
+    );
+  }
+
+  private shouldCatchProviderErrors(params: RunTurnParams): boolean {
+    return Boolean(params.turnHooks || params.deadlineAt);
+  }
+
+  private estimateUsage(text: string): TokenUsage {
+    const tokens = Math.max(1, Math.ceil((text || "").length / 4));
+    return {
+      promptTokens: tokens,
+      completionTokens: tokens,
+      totalTokens: tokens * 2,
+    };
+  }
+
+  private deadlineResult(
+    blockedTools: BlockedTool[] = [],
+    extras: Pick<RunTurnResult, "usage" | "durationMs"> = {}
+  ): RunTurnResult {
+    return {
+      output: "The turn stopped because the wall-clock deadline was reached.",
+      stopReason: "deadline",
+      blockedTools,
+      ...extras,
+    };
+  }
+
+  private providerErrorResult(
+    err: unknown,
+    blockedTools: BlockedTool[] = [],
+    extras: Pick<RunTurnResult, "usage" | "durationMs"> = {}
+  ): RunTurnResult {
+    const message = err instanceof Error ? err.message : "Provider request failed";
+    return {
+      output: message,
+      stopReason: "provider_error",
+      blockedTools,
+      ...extras,
+    };
+  }
+
+  private resolveTool(
+    name: string,
+    extraTools?: RegisteredTool[]
+  ): RegisteredTool | undefined {
+    const extra = extraTools?.find((tool) => tool.name === name);
+    if (extra) return extra;
+    return this.tools.get(name);
+  }
+
+  private listTurnTools(extraTools?: RegisteredTool[]): RegisteredTool[] {
+    const extras = extraTools ?? [];
+    const extraNames = new Set(extras.map((tool) => tool.name));
+    return [
+      ...[...this.tools.values()].filter((tool) => !extraNames.has(tool.name)),
+      ...extras,
+    ];
+  }
+
+  private async wrapApproval(
+    params: RunTurnParams,
+    approval: {
+      toolName: string;
+      args: Record<string, unknown>;
+      summary: string;
+      riskLevel: "medium" | "high";
+      signal?: AbortSignal;
+    }
+  ): Promise<boolean> {
+    if (!params.requestApproval) return false;
+    if (params.signal?.aborted) return false;
+    try {
+      return await params.requestApproval(approval);
+    } catch (err: unknown) {
+      if (params.signal?.aborted) return false;
+      throw err;
+    }
   }
 
   private async finishCancelled(
@@ -475,6 +613,7 @@ export class AgentRuntime {
       totalTokens: 0,
     };
     let seenUsage = false;
+    let estimatedUsage = false;
 
     const priorHistory = await this.loadPriorHistory(params);
 
@@ -485,8 +624,16 @@ export class AgentRuntime {
         params,
         agentId,
         [],
-        this.turnExtras(startedAt, usageTotal, seenUsage)
+        this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
       );
+    }
+    if (this.deadlineExceeded(params)) {
+      const result = this.deadlineResult(
+        [],
+        this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
+      );
+      await this.persistTurn(params, agentId, "assistant", result.output);
+      return result;
     }
 
     // Regulatory Mode: isolated registry retrieval + verification pipeline.
@@ -501,7 +648,7 @@ export class AgentRuntime {
           regulatoryPassed: false,
           blockedTools: [],
           stopReason: "end_turn",
-          ...this.turnExtras(startedAt, usageTotal, seenUsage),
+          ...this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage),
         };
       }
 
@@ -528,7 +675,7 @@ export class AgentRuntime {
             params,
             agentId,
             [],
-            this.turnExtras(startedAt, usageTotal, seenUsage)
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
           );
         }
 
@@ -540,7 +687,7 @@ export class AgentRuntime {
           blockedTools: [],
           manifest: result.manifest,
           stopReason: "end_turn",
-          ...this.turnExtras(startedAt, usageTotal, seenUsage),
+          ...this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage),
         };
       } catch (err: unknown) {
         if (this.isTurnAborted(params)) {
@@ -548,7 +695,7 @@ export class AgentRuntime {
             params,
             agentId,
             [],
-            this.turnExtras(startedAt, usageTotal, seenUsage)
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
           );
         }
         throw err;
@@ -565,7 +712,7 @@ export class AgentRuntime {
       { role: "user", content: params.userPrompt },
     ];
 
-    const toolSpecs = [...this.tools.values()].map((t) => ({
+    const toolSpecs = this.listTurnTools(params.extraTools).map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.parameters,
@@ -580,8 +727,16 @@ export class AgentRuntime {
           params,
           agentId,
           blockedTools,
-          this.turnExtras(startedAt, usageTotal, seenUsage)
+          this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
         );
+      }
+      if (this.deadlineExceeded(params)) {
+        const result = this.deadlineResult(
+          blockedTools,
+          this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
+        );
+        await this.persistTurn(params, agentId, "assistant", result.output);
+        return result;
       }
 
       let response;
@@ -598,6 +753,10 @@ export class AgentRuntime {
         if (response.usage) {
           seenUsage = true;
           this.addUsage(usageTotal, response.usage);
+        } else if (this.shouldCatchProviderErrors(params)) {
+          seenUsage = true;
+          estimatedUsage = true;
+          this.addUsage(usageTotal, this.estimateUsage(response.content));
         }
       } catch (err: unknown) {
         if (this.isTurnAborted(params)) {
@@ -605,8 +764,25 @@ export class AgentRuntime {
             params,
             agentId,
             blockedTools,
-            this.turnExtras(startedAt, usageTotal, seenUsage)
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
           );
+        }
+        if (this.deadlineExceeded(params)) {
+          const result = this.deadlineResult(
+            blockedTools,
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
+          );
+          await this.persistTurn(params, agentId, "assistant", result.output);
+          return result;
+        }
+        if (this.shouldCatchProviderErrors(params)) {
+          const result = this.providerErrorResult(
+            err,
+            blockedTools,
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
+          );
+          await this.persistTurn(params, agentId, "assistant", result.output);
+          return result;
         }
         throw err;
       }
@@ -616,7 +792,7 @@ export class AgentRuntime {
           params,
           agentId,
           blockedTools,
-          this.turnExtras(startedAt, usageTotal, seenUsage)
+          this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
         );
       }
 
@@ -638,8 +814,16 @@ export class AgentRuntime {
             params,
             agentId,
             blockedTools,
-            this.turnExtras(startedAt, usageTotal, seenUsage)
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
           );
+        }
+        if (this.deadlineExceeded(params)) {
+          const result = this.deadlineResult(
+            blockedTools,
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
+          );
+          await this.persistTurn(params, agentId, "assistant", result.output);
+          return result;
         }
         try {
           await this.handleToolCall(
@@ -661,7 +845,7 @@ export class AgentRuntime {
               params,
               agentId,
               blockedTools,
-              this.turnExtras(startedAt, usageTotal, seenUsage)
+              this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
             );
           }
           throw err;
@@ -671,7 +855,7 @@ export class AgentRuntime {
             params,
             agentId,
             blockedTools,
-            this.turnExtras(startedAt, usageTotal, seenUsage)
+            this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
           );
         }
       }
@@ -703,7 +887,7 @@ export class AgentRuntime {
       ...(stopReason === "iteration_limit"
         ? { code: "ITERATION_LIMIT" as const, iterationLimitReached: true }
         : {}),
-      ...this.turnExtras(startedAt, usageTotal, seenUsage),
+      ...this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage),
     };
   }
 
@@ -741,7 +925,8 @@ export class AgentRuntime {
     usageTotal: TokenUsage,
     markUsage: () => void
   ): Promise<void> {
-    const tool = this.tools.get(call.name);
+    await params.turnHooks?.onToolCall?.(call);
+    const tool = this.resolveTool(call.name, params.extraTools);
     if (!tool) {
       messages.push({
         role: "tool",
@@ -832,7 +1017,7 @@ export class AgentRuntime {
       const approval = effectiveVerdict.approval;
       let approved = false;
       if (params.requestApproval && approval) {
-        approved = await params.requestApproval({
+        approved = await this.wrapApproval(params, {
           toolName: tool.name,
           args: effectiveVerdict.args,
           summary: approval.summary,
@@ -904,16 +1089,36 @@ export class AgentRuntime {
       }
     }
 
+    const hookDecision = await params.turnHooks?.beforeToolExecute?.({
+      call,
+      args: executeArgs.args,
+    });
+    if (hookDecision && hookDecision.skip) {
+      messages.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: hookDecision.result,
+      });
+      await params.turnHooks?.afterToolExecute?.({
+        call,
+        args: executeArgs.args,
+        result: hookDecision.result,
+      });
+      return;
+    }
+
     try {
-      const rawResult = await tool.execute(executeArgs.args, {
+      const executeCtx: ToolExecutionContext = {
         sessionId: params.sessionId,
         agentId,
         approvalSource: params.approvalSource,
         signal: params.signal,
+        deadlineAt: params.deadlineAt,
         proposalId: executeArgs.proposal?.id,
         argsSha256: executeArgs.proposal?.argsSha256,
         verificationTicket: executeArgs.ticket,
-      });
+      };
+      const rawResult = await tool.execute(executeArgs.args, executeCtx);
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       if (executeArgs.proposal && this.cfg.verifier) {
         await this.runPostCheck({
@@ -929,6 +1134,11 @@ export class AgentRuntime {
         role: "tool",
         toolCallId: call.id,
         content: redacted.output,
+      });
+      await params.turnHooks?.afterToolExecute?.({
+        call,
+        args: executeArgs.args,
+        result: redacted.output,
       });
     } catch (err: unknown) {
       if (params.signal?.aborted) {
@@ -954,6 +1164,11 @@ export class AgentRuntime {
         outcome: "block",
         code: "TOOL_EXECUTION_FAILED",
         reason: errorMessage,
+      });
+      await params.turnHooks?.afterToolExecute?.({
+        call,
+        args: executeArgs.args,
+        error: errorMessage,
       });
     }
   }
@@ -1210,7 +1425,7 @@ export class AgentRuntime {
       if (recheck.action === "require_approval") {
         let approved = false;
         if (input.params.requestApproval && recheck.approval) {
-          approved = await input.params.requestApproval({
+          approved = await this.wrapApproval(input.params, {
             toolName: input.tool.name,
             args: recheck.args,
             summary: recheck.approval.summary,
@@ -1242,7 +1457,7 @@ export class AgentRuntime {
     usageTotal: TokenUsage;
     markUsage: () => void;
   }): Promise<ToolCall | null> {
-    const toolSpecs = [...this.tools.values()].map((tool) => ({
+    const toolSpecs = this.listTurnTools(input.params.extraTools).map((tool) => ({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,

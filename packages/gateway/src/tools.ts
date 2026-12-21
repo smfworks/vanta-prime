@@ -400,7 +400,11 @@ export function registerCoreTools(
         typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
           ? args.timeoutMs
           : 30_000;
-      const timeoutMs = Math.min(60_000, Math.max(100, Math.trunc(requested)));
+      let timeoutMs = Math.min(60_000, Math.max(100, Math.trunc(requested)));
+      if (typeof ctx.deadlineAt === "number" && Number.isFinite(ctx.deadlineAt)) {
+        const remaining = Math.max(100, ctx.deadlineAt - Date.now());
+        timeoutMs = Math.min(timeoutMs, remaining);
+      }
       const result = await localBackend.exec(command, {
         cwd,
         timeoutMs,

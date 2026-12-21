@@ -85,6 +85,7 @@ import { registerCoreTools } from "./tools.js";
 import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
 import { ApprovalStore } from "./approvalStore.js";
+import { PersistentDriver } from "./persistent/driver.js";
 import {
   corsHeadersForOrigin,
   evaluateOrigin,
@@ -359,6 +360,7 @@ export async function createGateway(
     badSourceIds: [],
   };
   let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
+  let persistentDriver: PersistentDriver | undefined;
   const snapshots = new SnapshotStore({
     workspaceRoot,
     auditLog: audit,
@@ -935,6 +937,7 @@ export async function createGateway(
       // Best-effort: the audit database may already be unwritable.
     }
     broadcast("integrity.lockdown", { lockdown });
+    void persistentDriver?.pauseAll("operator_paused");
   }
 
   function evaluateIntegrity(): IntegrityCheckResult {
@@ -1081,6 +1084,20 @@ export async function createGateway(
         }),
     }
   );
+  persistentDriver = new PersistentDriver({
+    workspaceRoot,
+    runtime,
+    policy,
+    audit,
+    approvals,
+    localBackend,
+    verifier,
+    getSettings: () => settings,
+    isLockdownActive: () => lockdown.active,
+    broadcast,
+  });
+  persistentDriver.recoverOnBoot();
+
   scheduler.startAll();
 
   registerCoreTools(runtime, localBackend, browserAutomation, {
@@ -1543,6 +1560,9 @@ export async function createGateway(
         reloadActiveProvider(settings);
       }
       broadcast("settingsChanged", { settings });
+      if (!before.regulatory.enabled && settings.regulatory.enabled) {
+        void persistentDriver?.pauseAll("regulatory_mode_enabled");
+      }
       sendResult(ws, id, settings);
     },
 
@@ -1748,7 +1768,7 @@ export async function createGateway(
       }
       const sessionId = parsedSession.sessionId;
       const agentId = originFor(ws);
-      const result = await enqueueSessionTurn(sessionId, async (controller) => {
+      const runHumanTurn = async (controller: AbortController) => {
         if (controller.signal.aborted) {
           return cancelledTurnResult();
         }
@@ -1760,6 +1780,7 @@ export async function createGateway(
           settings,
           approvalSource: "agent.prompt",
           signal: controller.signal,
+          extraTools: persistentDriver?.extraToolsFor(sessionId, "human_turn"),
           requestApproval: (req) =>
             approvals.request({
               ...req,
@@ -1773,8 +1794,98 @@ export async function createGateway(
             broadcast("agent.delta", { sessionId, delta });
           },
         });
-      });
+      };
+      const result = persistentDriver?.hasActiveRun(sessionId)
+        ? await persistentDriver.enqueueHuman(sessionId, runHumanTurn)
+        : await enqueueSessionTurn(sessionId, runHumanTurn);
       sendResult(ws, id, result);
+    },
+
+    async "persistent.start"(ws, id, params) {
+      try {
+        const run = await persistentDriver!.start(params, originFor(ws));
+        sendResult(ws, id, run);
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.start failed"
+        );
+      }
+    },
+
+    "persistent.status"(ws, id, params) {
+      try {
+        const sessionId =
+          typeof params.sessionId === "string" ? params.sessionId : undefined;
+        sendResult(ws, id, persistentDriver!.status(sessionId));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.status failed"
+        );
+      }
+    },
+
+    "persistent.list"(ws, id) {
+      sendResult(ws, id, { runs: persistentDriver!.list() });
+    },
+
+    async "persistent.pause"(ws, id, params) {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+      if (!sessionId) {
+        sendError(ws, id, -32602, "sessionId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, await persistentDriver!.pause(sessionId));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.pause failed"
+        );
+      }
+    },
+
+    async "persistent.resume"(ws, id, params) {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+      if (!sessionId) {
+        sendError(ws, id, -32602, "sessionId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, await persistentDriver!.resume(sessionId, originFor(ws)));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.resume failed"
+        );
+      }
+    },
+
+    async "persistent.stop"(ws, id, params) {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+      if (!sessionId) {
+        sendError(ws, id, -32602, "sessionId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, await persistentDriver!.stop(sessionId));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "persistent.stop failed"
+        );
+      }
     },
 
     async "chat.send"(ws, id, params) {
@@ -2460,6 +2571,7 @@ export async function createGateway(
       if (!controller.signal.aborted) controller.abort();
     }
     activeTurns.clear();
+    await persistentDriver?.close();
     approvals.close();
     approvalStore.close();
     tickets.close();
