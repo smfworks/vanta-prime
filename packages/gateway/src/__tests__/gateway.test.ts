@@ -13,6 +13,7 @@ import type {
   SubagentManagerOptions,
 } from "@vanta-prime/backends";
 import { createGateway, type GatewayHandle } from "../server.js";
+import type { WebFetchSeams } from "../webFetch.js";
 
 const TOKEN = "test-gateway-token-0123456789";
 
@@ -89,6 +90,7 @@ type StartExtra = {
   browserAutomation?: BrowserAutomation;
   subagentOptions?: SubagentManagerOptions;
   maxPayload?: number;
+  webFetch?: WebFetchSeams;
 };
 
 async function start(extra: StartExtra = {}): Promise<void> {
@@ -2725,4 +2727,194 @@ describe("server-stamped caller origin and websocket payload cap", () => {
     const ping = await stillOpen.rpc("ping");
     expect((ping.result as { pong: boolean }).pong).toBe(true);
   });
+});
+
+describe("web_fetch SSRF and streaming protections", () => {
+  async function runWebFetch(
+    url: string,
+    extra: StartExtra = {},
+    allowlist?: string[]
+  ): Promise<string> {
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [{ id: "tc-web-fetch", name: "web_fetch", arguments: { url } }],
+        toolMessages
+      ),
+      model: "mock-model",
+      ...extra,
+    });
+    const c = await connect();
+    if (allowlist) {
+      await c.rpc("settings.update", { network: { allowlist } });
+    }
+    await c.rpc("settings.setCapability", {
+      key: "network.outboundHttp",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("agent.prompt", {
+      sessionId: "web-fetch-ssrf",
+      prompt: "fetch the url",
+    });
+    return toolMessages[0] ?? "";
+  }
+
+  it.each([
+    "http://127.0.0.1/",
+    "http://[::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://169.254.169.254/",
+    "http://10.0.0.1/",
+    "http://172.16.0.1/",
+    "http://192.168.1.1/",
+    "http://100.64.0.1/",
+    "http://[fd00::1]/",
+    "http://[fe80::1]/",
+  ])("blocks literal private URL %s by default", async (url) => {
+    const output = await runWebFetch(url, {
+      webFetch: {
+        fetch: async () => {
+          throw new Error("fetch should not run for blocked literals");
+        },
+      },
+    });
+    expect(output).toContain("blocked private or special-use address");
+  });
+
+  it("blocks DNS resolution that returns a private address", async () => {
+    const output = await runWebFetch("https://internal.example/", {
+      webFetch: {
+        lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+        fetch: async () => {
+          throw new Error("fetch should not run after blocked DNS");
+        },
+      },
+    });
+    expect(output).toContain("blocked private or special-use address");
+  });
+
+  it("blocks DNS resolution when one of several records is private", async () => {
+    const output = await runWebFetch("https://mixed.example/", {
+      webFetch: {
+        lookup: async () => [
+          { address: "8.8.8.8", family: 4 },
+          { address: "10.1.2.3", family: 4 },
+        ],
+        fetch: async () => {
+          throw new Error("fetch should not run after mixed DNS");
+        },
+      },
+    });
+    expect(output).toContain("blocked private or special-use address");
+  });
+
+  it("blocks redirects from an allowlisted public host to a disallowed host", async () => {
+    const output = await runWebFetch(
+      "https://allowed.example/start",
+      {
+        webFetch: {
+          lookup: async (hostname) => {
+            if (hostname === "allowed.example" || hostname === "other.example") {
+              return [{ address: "8.8.8.8", family: 4 }];
+            }
+            throw new Error(`unexpected lookup ${hostname}`);
+          },
+          fetch: async (input) => {
+            const target = String(input);
+            if (target.startsWith("https://allowed.example/")) {
+              return new Response("redirect", {
+                status: 302,
+                headers: { location: "https://other.example/secret" },
+              });
+            }
+            throw new Error(`unexpected fetch ${target}`);
+          },
+        },
+      },
+      ["allowed.example"]
+    );
+    expect(output).toContain("not in the outbound domain allowlist");
+  });
+
+  it("blocks redirects from an allowlisted public host to a loopback IP", async () => {
+    const output = await runWebFetch(
+      "https://allowed.example/start",
+      {
+        webFetch: {
+          lookup: async (hostname) => {
+            if (hostname === "allowed.example") {
+              return [{ address: "8.8.8.8", family: 4 }];
+            }
+            throw new Error(`unexpected lookup ${hostname}`);
+          },
+          fetch: async (input) => {
+            const target = String(input);
+            if (target.startsWith("https://allowed.example/")) {
+              return new Response("redirect", {
+                status: 302,
+                headers: { location: "http://127.0.0.1/" },
+              });
+            }
+            throw new Error(`unexpected fetch ${target}`);
+          },
+        },
+      },
+      ["allowed.example", "127.0.0.1"]
+    );
+    expect(output).toContain("blocked private or special-use address");
+  });
+
+  it("enforces the redirect hop limit", async () => {
+    let hops = 0;
+    const output = await runWebFetch("https://allowed.example/loop", {
+      webFetch: {
+        lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+        maxRedirects: 5,
+        fetch: async () => {
+          hops += 1;
+          return new Response("redirect", {
+            status: 302,
+            headers: { location: `https://allowed.example/loop?n=${hops}` },
+          });
+        },
+      },
+    });
+    expect(output).toContain("Redirect limit exceeded");
+    expect(hops).toBe(6);
+  });
+
+  it("stops reading a streamed body once the byte cap is reached", async () => {
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new TextEncoder().encode("0123456789abcdef"));
+        if (pulls >= 12) controller.close();
+      },
+    });
+    const output = await runWebFetch("https://example.com/large", {
+      webFetch: {
+        lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+        maxBytes: 32,
+        fetch: async () =>
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/plain" },
+          }),
+      },
+    });
+    const parsed = JSON.parse(output) as { truncated: boolean; body: string };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.body).toHaveLength(32);
+    expect(pulls).toBeLessThan(12);
+  });
+
+  it.each(["file:///etc/passwd", "ftp://example.com/file"])(
+    "blocks non-http(s) scheme %s",
+    async (url) => {
+      const output = await runWebFetch(url);
+      expect(output).toContain("Only http and https URLs are supported");
+    }
+  );
 });

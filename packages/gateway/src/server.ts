@@ -42,6 +42,7 @@ import {
   approvalBackendForRequest,
 } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
+import type { WebFetchSeams } from "./webFetch.js";
 
 export const GATEWAY_VERSION = "0.1.0";
 export const DEFAULT_WS_MAX_PAYLOAD = 2 * 1024 * 1024;
@@ -64,6 +65,8 @@ export interface GatewayOptions {
   subagentOptions?: SubagentManagerOptions;
   /** Maximum WebSocket message size in bytes. Defaults to 2 MiB. */
   maxPayload?: number;
+  /** Injectable web_fetch seams for tests; production uses global fetch and DNS. */
+  webFetch?: WebFetchSeams;
 }
 
 export interface GatewayHandle {
@@ -398,6 +401,8 @@ export async function createGateway(
     requestApproval: (request) => approvals.request(request),
     isRegulatoryMode: () => settings.regulatory.enabled,
     onCronChanged: () => broadcast("cronChanged", { jobs: scheduler.listJobs() }),
+    getNetworkAllowlist: () => settings.network.allowlist,
+    webFetch: options.webFetch,
   });
 
   function nextSourceId(): string {
