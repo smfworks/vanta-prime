@@ -152,6 +152,10 @@ export const FORENSIC_RPC_METHODS = new Set([
   "snapshot.restore",
   "persistent.checkpoints",
   "persistent.rollback",
+  "workflows.discover",
+  "workflows.validate",
+  "workflows.status",
+  "workflows.listRuns",
 ]);
 
 export function isForensicOrRecoveryRpc(method: string): boolean {

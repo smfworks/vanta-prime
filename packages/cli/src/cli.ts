@@ -45,6 +45,7 @@ import {
 } from "./home.js";
 import { formatDoctorReport, runDoctorChecks } from "./doctor.js";
 import { cmdPersistent } from "./persistent.js";
+import { cmdWorkflow } from "./workflow.js";
 import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
 import {
@@ -896,6 +897,12 @@ export async function runCli(argv: string[]): Promise<number> {
       case "persistent checkpoints":
       case "persistent rollback":
         return await cmdPersistent(layout, flags, command[1] ?? "", rest);
+      case "workflow list":
+      case "workflow validate":
+      case "workflow run":
+      case "workflow runs":
+      case "workflow status":
+        return await cmdWorkflow(layout, flags, command[1] ?? "", rest);
       case "subagents list":
       case "subagents status":
       case "subagents kill":
@@ -960,6 +967,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "persistent":
         return fail(
           "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId> | plan <sessionId> | checkpoints <sessionId> | rollback <sessionId> --round <n>",
+          flags.json
+        );
+      case "workflow":
+        return fail(
+          "Usage: vanta workflow list | validate <file> | run <file> | runs | status <runId>",
           flags.json
         );
       case "subagents":

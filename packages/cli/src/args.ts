@@ -17,6 +17,8 @@ export interface CliFlags {
   withHook: boolean;
   withUi: boolean;
   round?: number;
+  inputs: string[];
+  inputsJson?: string;
 }
 
 export interface ParsedArgs {
@@ -49,6 +51,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     yes: false,
     withHook: false,
     withUi: false,
+    inputs: [],
   };
   const positional: string[] = [];
 
@@ -165,6 +168,24 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.round = parseRound(arg.slice("--round=".length));
       continue;
     }
+    if (arg === "--input") {
+      flags.inputs.push(takeValue(argv, i, "--input"));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--input=")) {
+      flags.inputs.push(arg.slice("--input=".length));
+      continue;
+    }
+    if (arg === "--inputs-json") {
+      flags.inputsJson = takeValue(argv, i, "--inputs-json");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--inputs-json=")) {
+      flags.inputsJson = arg.slice("--inputs-json=".length);
+      continue;
+    }
     if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -182,6 +203,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
   if (positional[0] === "demo" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1] === "lessons" && positional[2]) {
     command.push(positional[2]);
@@ -320,6 +342,13 @@ Commands:
                        Roll back a shadow or promoted change
   improve demo         Run Demo D5 (Phase 4.5 recursive improvement)
   demo d5              Run Demo D5 (Phase 4.5 recursive improvement)
+  workflow list        Discover *.vanta.yaml workflows in the workspace
+  workflow validate <file>
+                       Validate a workflow file before execution
+  workflow run <file>  Run a validated workflow
+  workflow runs        List durable workflow runs
+  workflow status <runId>
+                       Show one workflow run and its receipt
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)
@@ -339,4 +368,5 @@ Command options:
   doctor --offline     Skip live provider reachability (alias: --skip-network)
   plugins enable --yes Approve the permission review and enable the plugin
   plugins init --id <id> --name <name> --with-hook --with-ui
+  workflow run --input key=val --inputs-json '{"key":"val"}'
 `;
