@@ -153,6 +153,61 @@ export async function cmdImproveCandidates(
   }
 }
 
+export async function cmdImprovePromotions(
+  layout: HomeLayout,
+  flags: CliFlags,
+  action: string,
+  rest: string[]
+): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const id = rest[0]?.trim();
+  try {
+    let result: unknown;
+    switch (action) {
+      case "list":
+        result = await gatewayRpc(layout, flags, "improve.promotions.list");
+        break;
+      case "get":
+        if (!id) return fail("Usage: vanta improve promotions get <id>", flags.json);
+        result = await gatewayRpc(layout, flags, "improve.promotions.get", { promotionId: id });
+        break;
+      case "promote":
+        if (!id) {
+          return fail("Usage: vanta improve promotions promote <candidateId>", flags.json);
+        }
+        result = await gatewayRpc(layout, flags, "improve.promotions.promote", {
+          candidateId: id,
+          approvedBy: "operator",
+        });
+        break;
+      case "rollback":
+        if (!id) {
+          return fail("Usage: vanta improve promotions rollback <promotionId>", flags.json);
+        }
+        result = await gatewayRpc(layout, flags, "improve.promotions.rollback", {
+          promotionId: id,
+          reason: rest.slice(1).join(" ").trim() || "manual operator rollback",
+          requestedBy: "operator",
+        });
+        break;
+      default:
+        return fail(
+          "Usage: vanta improve promotions list | get <id> | promote <candidateId> | rollback <promotionId>",
+          flags.json
+        );
+    }
+    if (flags.json) {
+      printJson(result);
+      return 0;
+    }
+    printLine(JSON.stringify(result, null, 2));
+    return 0;
+  } catch (err: unknown) {
+    return fail(err instanceof Error ? err.message : String(err), flags.json);
+  }
+}
+
 export async function cmdImproveLessons(
   layout: HomeLayout,
   flags: CliFlags,

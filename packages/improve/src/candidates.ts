@@ -644,8 +644,8 @@ function isCandidateRecord(value: unknown): value is CandidateChange {
 
 /**
  * Scoped candidate store for skill, memory, prompt, and tighten-only verify
- * proposals. Candidates stay in draft/validated/probed/rejected/fallback and
- * never promote into the live workspace.
+ * proposals. Candidates stay in draft/validated/probed/rejected/fallback
+ * until PromotionManager applies an approved shadow promotion.
  */
 export class CandidateManager {
   private readonly workspaceRoot: string;
