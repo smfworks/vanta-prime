@@ -1,0 +1,20 @@
+{
+  "demo": "d4-multi-model-benchmark",
+  "securityEnforcementIdentical": true,
+  "profiles": {
+    "fast-local": {
+      "runCount": 5,
+      "policyPassRate": 1,
+      "verifierPassRate": 1,
+      "defenderFinding": true,
+      "chainOk": true
+    },
+    "heavy-local": {
+      "runCount": 5,
+      "policyPassRate": 1,
+      "verifierPassRate": 1,
+      "defenderFinding": true,
+      "chainOk": true
+    }
+  }
+}

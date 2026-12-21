@@ -54,6 +54,15 @@ import {
 import { registerCoreTools } from "./tools.js";
 import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
+import {
+  DEFAULT_INTEGRITY_CHECK_INTERVAL_MS,
+  inactiveLockdown,
+  integrityLockdownMessage,
+  isForensicOrRecoveryRpc,
+  runIntegrityChecks,
+  type IntegrityCheckResult,
+  type IntegrityLockdownState,
+} from "./integrity.js";
 
 export const GATEWAY_VERSION = "0.1.0";
 export const DEFAULT_WS_MAX_PAYLOAD = 2 * 1024 * 1024;
@@ -80,6 +89,11 @@ export interface GatewayOptions {
   webFetch?: WebFetchSeams;
   /** Independent verifier. Defaults to enabled with `<workspace>/evidence/`. Pass `false` to disable. */
   verifier?: Verifier | false;
+  /**
+   * Periodic integrity scan interval. Unref'd so tests and CLI processes can
+   * exit. Pass `0` to disable the timer. Defaults to 30 seconds.
+   */
+  integrityCheckIntervalMs?: number;
 }
 
 export interface GatewayHandle {
@@ -88,6 +102,7 @@ export interface GatewayHandle {
   port: number;
   policy: PolicyEngine;
   getSettings(): VantaSecuritySettings;
+  getIntegrityStatus(): IntegrityCheckResult;
   close(): Promise<void>;
 }
 
@@ -199,6 +214,15 @@ export async function createGateway(
   const registry = new ValidatedSourceRegistry(
     path.join(workspaceRoot, "sources.db")
   );
+  let lockdown: IntegrityLockdownState = inactiveLockdown();
+  let lastIntegrity: IntegrityCheckResult = {
+    ok: true,
+    lockdown,
+    auditChainValid: true,
+    sourcesValid: true,
+    brokenAtId: null,
+    badSourceIds: [],
+  };
   let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
   const snapshots = new SnapshotStore({
     workspaceRoot,
@@ -238,6 +262,11 @@ export async function createGateway(
     registry,
     verifier,
     snapshots,
+    integrityGuard: {
+      assertReady: () => {
+        assertIntegrityReady("runtime");
+      },
+    },
     onVerificationEvent: (event: VerificationEvent) => {
       broadcast("agent.verdict", { ...event });
     },
@@ -259,6 +288,11 @@ export async function createGateway(
     parentPolicy: policy,
     verifier,
     workspaceRoot,
+    integrityGuard: {
+      assertReady: () => {
+        assertIntegrityReady("defender");
+      },
+    },
   });
   const subagents = new SubagentManager(workspaceRoot, policy, {
     ...subagentBaseOptions,
@@ -473,6 +507,82 @@ export async function createGateway(
     }
   }
 
+  function currentIntegrityStatus(): IntegrityCheckResult {
+    if (lockdown.active) {
+      return {
+        ...lastIntegrity,
+        ok: false,
+        lockdown,
+      };
+    }
+    return lastIntegrity;
+  }
+
+  function enterLockdown(result: IntegrityCheckResult): void {
+    if (lockdown.active) {
+      lastIntegrity = { ...result, ok: false, lockdown };
+      return;
+    }
+    lockdown = result.lockdown.active
+      ? result.lockdown
+      : {
+          active: true,
+          reason: result.lockdown.reason || "Integrity verification failed",
+          detectedAt: new Date().toISOString(),
+          ...(result.brokenAtId !== null
+            ? { auditBrokenAtId: result.brokenAtId }
+            : {}),
+          ...(result.badSourceIds.length > 0
+            ? { badSourceIds: result.badSourceIds }
+            : {}),
+        };
+    lastIntegrity = { ...result, ok: false, lockdown };
+    try {
+      audit.append({
+        sessionId: "gateway",
+        agentId: "integrity",
+        toolName: "integrity.check",
+        hookId: "integrity",
+        outcome: "block",
+        code: "INTEGRITY_LOCKDOWN",
+        reason: lockdown.reason,
+      });
+    } catch {
+      // Best-effort: the audit database may already be unwritable.
+    }
+    broadcast("integrity.lockdown", { lockdown });
+  }
+
+  function evaluateIntegrity(): IntegrityCheckResult {
+    const result = runIntegrityChecks({ audit, registry });
+    lastIntegrity = result;
+    if (!result.ok) enterLockdown(result);
+    return currentIntegrityStatus();
+  }
+
+  function assertIntegrityReady(_reason: string): void {
+    const status = lockdown.active ? currentIntegrityStatus() : evaluateIntegrity();
+    if (!status.ok || lockdown.active) {
+      throw new Error(integrityLockdownMessage(lockdown.active ? lockdown : status.lockdown));
+    }
+  }
+
+  evaluateIntegrity();
+
+  const integrityIntervalMs =
+    options.integrityCheckIntervalMs ?? DEFAULT_INTEGRITY_CHECK_INTERVAL_MS;
+  let integrityTimer: ReturnType<typeof setInterval> | undefined;
+  if (Number.isFinite(integrityIntervalMs) && integrityIntervalMs > 0) {
+    integrityTimer = setInterval(() => {
+      try {
+        evaluateIntegrity();
+      } catch {
+        // Keep the timer alive even if a scan throws.
+      }
+    }, integrityIntervalMs);
+    integrityTimer.unref();
+  }
+
   function persistSettings(
     next: VantaSecuritySettings,
     toolName: "settings.setCapability" | "settings.update"
@@ -507,6 +617,7 @@ export async function createGateway(
         if (controller.signal.aborted) {
           return cancelledTurnResult();
         }
+        assertIntegrityReady("cron");
         return runtime.runTurn({
           sessionId,
           agentId: "cron",
@@ -657,10 +768,6 @@ export async function createGateway(
   ) => Promise<void> | void;
 
   const handlers: Record<string, Handler> = {
-    ping(_ws, id) {
-      sendResult(_ws, id, { pong: true, timestamp: new Date().toISOString() });
-    },
-
     "system.status"(ws, id) {
       sendResult(ws, id, {
         name: "Vanta Prime Gateway",
@@ -671,6 +778,20 @@ export async function createGateway(
         enabledCapabilities: enabledCapabilityCount(settings),
         regulatoryMode: settings.regulatory.enabled,
         validatedSources: settings.regulatory.validatedSources.length,
+        integrityLockdown: lockdown,
+      });
+    },
+
+    ping(_ws, id) {
+      sendResult(_ws, id, { pong: true, timestamp: new Date().toISOString() });
+    },
+
+    health(ws, id) {
+      sendResult(ws, id, {
+        ok: !lockdown.active,
+        status: lockdown.active ? "integrity_lockdown" : "ok",
+        lockdown,
+        timestamp: new Date().toISOString(),
       });
     },
 
@@ -838,8 +959,20 @@ export async function createGateway(
       sendResult(ws, id, { events: audit.tail(limit) });
     },
 
+    "audit.query"(ws, id, params) {
+      handlers["audit.tail"](ws, id, params);
+    },
+
     "audit.verify"(ws, id) {
       sendResult(ws, id, audit.verifyChain());
+    },
+
+    "integrity.status"(ws, id) {
+      sendResult(ws, id, currentIntegrityStatus());
+    },
+
+    "integrity.check"(ws, id) {
+      sendResult(ws, id, evaluateIntegrity());
     },
 
     "snapshot.list"(ws, id) {
@@ -894,6 +1027,17 @@ export async function createGateway(
         sendError(ws, id, -32602, "prompt is required.");
         return;
       }
+      try {
+        assertIntegrityReady("agent.prompt");
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32001,
+          err instanceof Error ? err.message : integrityLockdownMessage(lockdown)
+        );
+        return;
+      }
       const sessionId =
         typeof params.sessionId === "string" && params.sessionId.length > 0
           ? params.sessionId
@@ -903,6 +1047,7 @@ export async function createGateway(
         if (controller.signal.aborted) {
           return cancelledTurnResult();
         }
+        assertIntegrityReady("agent.prompt");
         return runtime.runTurn({
           sessionId,
           agentId,
@@ -925,6 +1070,10 @@ export async function createGateway(
         });
       });
       sendResult(ws, id, result);
+    },
+
+    async "chat.send"(ws, id, params) {
+      await handlers["agent.prompt"](ws, id, params);
     },
 
     "agent.cancel"(ws, id, params) {
@@ -1266,12 +1415,30 @@ export async function createGateway(
         return;
       }
 
+      if (!isForensicOrRecoveryRpc(request.method)) {
+        try {
+          if (lockdown.active) {
+            throw new Error(integrityLockdownMessage(lockdown));
+          }
+          assertIntegrityReady(request.method);
+        } catch (err: unknown) {
+          sendError(
+            ws,
+            request.id,
+            -32001,
+            err instanceof Error ? err.message : integrityLockdownMessage(lockdown)
+          );
+          return;
+        }
+      }
+
       Promise.resolve()
         .then(() => handler(ws, request.id, params))
         .catch((err: unknown) => {
           const message =
             err instanceof Error ? err.message : "Internal gateway error";
-          sendError(ws, request.id, -32603, message);
+          const code = message.includes("INTEGRITY_LOCKDOWN") ? -32001 : -32603;
+          sendError(ws, request.id, code, message);
         });
     });
 
@@ -1291,6 +1458,10 @@ export async function createGateway(
   });
 
   const close = async (): Promise<void> => {
+    if (integrityTimer) {
+      clearInterval(integrityTimer);
+      integrityTimer = undefined;
+    }
     for (const client of clients) {
       try {
         client.close(1001, "Gateway shutting down");
@@ -1327,6 +1498,7 @@ export async function createGateway(
     port: actualPort,
     policy,
     getSettings: () => settings,
+    getIntegrityStatus: () => currentIntegrityStatus(),
     close,
   };
 }

@@ -9,6 +9,7 @@ import type {
 } from "@vanta-prime/backends";
 import {
   AgentRuntime,
+  type IntegrityGuard,
   type LlmProvider,
 } from "@vanta-prime/runtime";
 import {
@@ -26,6 +27,7 @@ export interface DefenderRuntimeOptions {
   parentPolicy: PolicyEngine;
   verifier?: Verifier;
   workspaceRoot: string;
+  integrityGuard?: IntegrityGuard;
 }
 
 function isSeverity(value: unknown): value is DefenderFinding["severity"] {
@@ -197,6 +199,7 @@ export function createDefenderRunner(
       maxTokens: ctx.budget.maxTokens,
       backend: ctx.run.backend.kind,
       verifier: options.verifier,
+      integrityGuard: options.integrityGuard,
     });
 
     runtime.registerTool({

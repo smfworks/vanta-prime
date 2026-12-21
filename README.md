@@ -82,6 +82,15 @@ pnpm test:ui-smoke
 
 Set `VANTA_CHROMIUM` if Chromium is installed at a different path.
 
+## Proof Demos
+
+Four repeatable in-repo demos prove self-healing verification, the defender kill switch, provenance lockdown, and identical security enforcement across model profiles. They run against the built workspace with a built-in mock provider (no network or API keys). See [demos/README.md](demos/README.md).
+
+```bash
+pnpm build
+pnpm demos
+```
+
 Start the gateway (defaults to `ws://127.0.0.1:4110`, workspace `./workspace`, OpenAI-compatible model endpoint `http://127.0.0.1:11434/v1`):
 
 ```bash
@@ -105,7 +114,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.verify`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
