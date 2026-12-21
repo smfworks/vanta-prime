@@ -64,6 +64,9 @@ importers:
       '@vanta-prime/policy':
         specifier: workspace:*
         version: link:../policy
+      '@vanta-prime/skills':
+        specifier: workspace:*
+        version: link:../skills
       '@vanta-prime/sources':
         specifier: workspace:*
         version: link:../sources

@@ -120,6 +120,7 @@ export const FORENSIC_RPC_METHODS = new Set([
   "snapshot.list",
   "subagent.list",
   "skills.list",
+  "skills.validate",
   "sources.list",
   "memory.search",
   "sessions.list",

@@ -46,6 +46,28 @@ export const SkillFrontmatterSchema = z
 
 export type SkillFrontmatter = z.infer<typeof SkillFrontmatterSchema>;
 
+export const SKILL_LAYERS = ["bundled", "user", "workspace", "agent"] as const;
+export type SkillLayer = (typeof SKILL_LAYERS)[number];
+
+export interface ShadowedSkill {
+  layer: SkillLayer;
+  path: string;
+  description: string;
+}
+
+export interface InvalidSkill {
+  name: string;
+  layer: SkillLayer;
+  path: string;
+  errors: string[];
+}
+
+export interface SkillRootInfo {
+  layer: SkillLayer;
+  path: string;
+  present: boolean;
+}
+
 export interface SkillSummary {
   name: string;
   description: string;
@@ -54,6 +76,15 @@ export interface SkillSummary {
   metadata?: Record<string, SkillMetadataValue>;
   vanta?: VantaSkillMetadata;
   dirPath: string;
+  layer: SkillLayer;
+  rootDir: string;
+  shadowed: ShadowedSkill[];
+}
+
+export interface SkillDiscoverySnapshot {
+  skills: SkillSummary[];
+  invalidSkills: InvalidSkill[];
+  roots: SkillRootInfo[];
 }
 
 export interface LoadedSkill extends SkillSummary {
@@ -148,4 +179,11 @@ export function validateSkillContent(raw: string): string[] {
   } catch (err: unknown) {
     return [err instanceof Error ? err.message : "Invalid skill content"];
   }
+}
+
+export function isSkillLayer(value: unknown): value is SkillLayer {
+  return (
+    typeof value === "string" &&
+    (SKILL_LAYERS as readonly string[]).includes(value)
+  );
 }

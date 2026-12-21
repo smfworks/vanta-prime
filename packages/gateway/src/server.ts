@@ -30,7 +30,10 @@ import {
   type FetchLike,
 } from "@vanta-prime/policy";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
-import { SkillRegistry } from "@vanta-prime/skills";
+import {
+  SkillRegistry,
+  resolveLayeredSkillRoots,
+} from "@vanta-prime/skills";
 import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
 import {
   AgentRuntime,
@@ -138,6 +141,19 @@ export interface GatewayOptions {
   allowedOrigins?: string[];
   /** Lifetime of a single-use WebSocket session ticket. Defaults to 45 seconds. */
   ticketTtlMs?: number;
+  /** Optional shipped skills directory (lowest precedence). */
+  bundledSkillsDir?: string;
+  /** Optional user skills directory. Defaults to `<homeDir>/skills` when homeDir is set. */
+  userSkillsDir?: string;
+  /** Optional agent-scoped skills directory (highest precedence). */
+  agentSkillsDir?: string;
+  /**
+   * Watch skill roots for changes. Defaults to true. Watchers are unref'd and
+   * closed during gateway shutdown.
+   */
+  skillWatch?: boolean;
+  /** Debounce window for skill filesystem events. Defaults to 125ms. */
+  skillWatchDebounceMs?: number;
 }
 
 export interface GatewayHandle {
@@ -330,8 +346,29 @@ export async function createGateway(
     auditLog: audit,
     onTaken: (snapshot) => snapshotTakenHook?.(snapshot),
   });
-  const skills = new SkillRegistry(workspaceRoot, policy, snapshots);
+  const skills = new SkillRegistry(
+    {
+      workspaceRoot,
+      roots: resolveLayeredSkillRoots({
+        workspaceRoot,
+        homeDir,
+        bundledSkillsDir:
+          options.bundledSkillsDir ?? process.env.VANTA_BUNDLED_SKILLS,
+        userSkillsDir: options.userSkillsDir ?? process.env.VANTA_USER_SKILLS,
+        agentSkillsDir:
+          options.agentSkillsDir ?? process.env.VANTA_AGENT_SKILLS_DIR,
+      }),
+      watchDebounceMs: options.skillWatchDebounceMs,
+    },
+    policy,
+    snapshots
+  );
   await skills.reloadIndex();
+  if (options.skillWatch !== false) {
+    skills.startWatching((snapshot) => {
+      broadcast("skillsChanged", { ...snapshot });
+    });
+  }
   const memoryDbPath = options.memoryDbPath
     ? path.resolve(options.memoryDbPath)
     : path.join(workspaceRoot, "vanta.db");
@@ -1493,16 +1530,16 @@ export async function createGateway(
     },
 
     "skills.list"(ws, id) {
-      sendResult(
-        ws,
-        id,
-        skills.listSummaries().map((s) => ({
-          name: s.name,
-          description: s.description,
-          compatibility: s.compatibility,
-          allowedTools: s.allowedTools,
-        }))
-      );
+      sendResult(ws, id, skills.getDiscoverySnapshot());
+    },
+
+    async "skills.validate"(ws, id) {
+      await skills.reloadIndex();
+      const snapshot = skills.getDiscoverySnapshot();
+      sendResult(ws, id, {
+        ok: snapshot.invalidSkills.length === 0,
+        ...snapshot,
+      });
     },
 
     "sources.list"(ws, id) {
@@ -1929,6 +1966,7 @@ export async function createGateway(
     approvalStore.close();
     tickets.close();
     scheduler.close();
+    skills.close();
     await subagents.teardownAll();
     memory.close();
     registry.close();

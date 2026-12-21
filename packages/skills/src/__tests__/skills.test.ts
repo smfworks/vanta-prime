@@ -10,13 +10,16 @@ import {
   loadDefaultSettings,
 } from "@vanta-prime/policy";
 import {
+  SKILL_MD_MAX_BYTES,
   SKILL_RESOURCE_MAX_BYTES,
   SkillRegistry,
   normalizeAllowedTools,
   parseSkillMarkdown,
   serializeSkillMarkdown,
   validateSkillContent,
+  validateSkillDirectory,
   type SkillFrontmatter,
+  type SkillRegistryConfig,
 } from "../index.js";
 
 const VALID = `---
@@ -156,12 +159,18 @@ describe("SkillRegistry", () => {
       name: "release-notes",
       description: "Draft release notes from merged changes.",
       allowedTools: ["fs_read", "git_log"],
+      layer: "workspace",
     });
     expect((summaries[0] as unknown as Record<string, unknown>).body).toBeUndefined();
+    expect(reg.listInvalidSkills().map((entry) => entry.name).sort()).toEqual([
+      "broken",
+      "mismatch",
+    ]);
 
     const loaded = await reg.loadSkill("release-notes");
     expect(loaded.body).toContain("Collect merged changes");
     await expect(reg.loadSkill("ghost")).rejects.toThrow(/not found/i);
+    await expect(reg.loadSkill("broken")).rejects.toThrow(/not found/i);
   });
 
   it("blocks skill writes while skills.selfModify is OFF", async () => {
@@ -421,5 +430,247 @@ describe("SkillRegistry.readSkillResource", () => {
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected failure");
     expect(result.code).toBe("SKILL_RESOURCE_TOO_LARGE");
+  });
+});
+
+function skillMarkdown(name: string, description: string, body = "Do the work."): string {
+  return `---
+name: ${name}
+description: ${description}
+---
+
+${body}
+`;
+}
+
+function writeSkill(root: string, name: string, contents: string): string {
+  const skillDir = path.join(root, name);
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, "SKILL.md"), contents);
+  return skillDir;
+}
+
+function layeredRegistry(roots: SkillRegistryConfig["roots"]) {
+  const settings = loadDefaultSettings(dir);
+  const policy = new PolicyEngine(settings);
+  return new SkillRegistry({ workspaceRoot: dir, roots, watchDebounceMs: 50 }, policy);
+}
+
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 2000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("Timed out waiting for skill registry reload");
+}
+
+describe("SkillRegistry layered discovery", () => {
+  const registries: SkillRegistry[] = [];
+
+  afterEach(() => {
+    for (const registry of registries.splice(0)) {
+      registry.close();
+    }
+  });
+
+  it("applies bundled < user < workspace < agent precedence and records shadowing", async () => {
+    const bundled = path.join(dir, "bundled-skills");
+    const user = path.join(dir, "user-skills");
+    const workspace = path.join(dir, "skills");
+    const agent = path.join(dir, "agent-skills");
+    writeSkill(bundled, "shared-skill", skillMarkdown("shared-skill", "Bundled copy."));
+    writeSkill(user, "shared-skill", skillMarkdown("shared-skill", "User copy."));
+    writeSkill(workspace, "shared-skill", skillMarkdown("shared-skill", "Workspace copy."));
+    writeSkill(agent, "shared-skill", skillMarkdown("shared-skill", "Agent copy."));
+    writeSkill(bundled, "bundled-only", skillMarkdown("bundled-only", "Only bundled."));
+
+    const reg = layeredRegistry({ bundled, user, workspace, agent });
+    registries.push(reg);
+    const skills = await reg.reloadIndex();
+    const shared = skills.find((skill) => skill.name === "shared-skill");
+    expect(shared).toMatchObject({
+      description: "Agent copy.",
+      layer: "agent",
+      rootDir: agent,
+    });
+    expect(shared?.shadowed.map((entry) => entry.layer)).toEqual([
+      "bundled",
+      "user",
+      "workspace",
+    ]);
+    expect(reg.getShadowedSkills("shared-skill")).toHaveLength(3);
+    expect(skills.find((skill) => skill.name === "bundled-only")?.layer).toBe("bundled");
+    expect(reg.getDiscoverySnapshot().roots.map((root) => root.layer)).toEqual([
+      "bundled",
+      "user",
+      "workspace",
+      "agent",
+    ]);
+  });
+
+  it("keeps a valid lower-precedence skill active when a higher layer is invalid", async () => {
+    const workspace = path.join(dir, "skills");
+    const agent = path.join(dir, "agent-skills");
+    writeSkill(
+      workspace,
+      "shared-skill",
+      skillMarkdown("shared-skill", "Valid workspace skill.")
+    );
+    writeSkill(agent, "shared-skill", "not a skill");
+
+    const reg = layeredRegistry({ workspace, agent });
+    registries.push(reg);
+    await reg.reloadIndex();
+
+    const active = reg.listSkills().find((skill) => skill.name === "shared-skill");
+    expect(active).toMatchObject({
+      description: "Valid workspace skill.",
+      layer: "workspace",
+    });
+    expect(reg.listInvalidSkills()).toEqual([
+      expect.objectContaining({
+        name: "shared-skill",
+        layer: "agent",
+      }),
+    ]);
+    const loaded = await reg.loadSkill("shared-skill");
+    expect(loaded.description).toBe("Valid workspace skill.");
+  });
+
+  it("lists invalid skills with structured errors and excludes them from loadSkill", async () => {
+    const workspace = path.join(dir, "skills");
+    writeSkill(workspace, "release-notes", VALID);
+    writeSkill(workspace, "broken", "not a skill");
+    writeSkill(workspace, "mismatch", VALID);
+    const secretDir = writeSkill(
+      workspace,
+      "leaky-skill",
+      skillMarkdown(
+        "leaky-skill",
+        "Contains a secret.",
+        "Use sk-abcdefghijklmnopqrstuvwxyz1234 in requests."
+      )
+    );
+    const linkedDir = writeSkill(
+      workspace,
+      "broken-link",
+      skillMarkdown(
+        "broken-link",
+        "Has a missing reference.",
+        "See [guide](references/missing.md)."
+      )
+    );
+    fs.mkdirSync(path.join(linkedDir, "references"), { recursive: true });
+    writeSkill(
+      workspace,
+      "too-large",
+      skillMarkdown("too-large", "Oversized skill.", "x".repeat(SKILL_MD_MAX_BYTES))
+    );
+
+    const { registry: reg } = registry();
+    registries.push(reg);
+    await reg.reloadIndex();
+    expect(reg.listSkills().map((skill) => skill.name)).toEqual(["release-notes"]);
+    const invalid = Object.fromEntries(
+      reg.listInvalidSkills().map((entry) => [entry.name, entry])
+    );
+    expect(invalid.broken?.errors.join(" ")).toMatch(/frontmatter/i);
+    expect(invalid.mismatch?.errors.join(" ")).toMatch(/folder/i);
+    expect(invalid["leaky-skill"]?.errors.join(" ")).toMatch(/secret/i);
+    expect(invalid["broken-link"]?.errors.join(" ")).toMatch(/link/i);
+    expect(invalid["too-large"]?.errors.join(" ")).toMatch(/size cap/i);
+    expect(invalid["leaky-skill"]?.errors.join(" ")).not.toContain(
+      "sk-abcdefghijklmnopqrstuvwxyz1234"
+    );
+    await expect(reg.loadSkill("leaky-skill")).rejects.toThrow(/not found/i);
+    expect(secretDir).toContain("leaky-skill");
+  });
+
+  it("hot-reloads added, edited, and removed skills and tears down watchers", async () => {
+    const { registry: reg } = registry();
+    registries.push(reg);
+    await reg.reloadIndex();
+    const reloads: string[][] = [];
+    reg.startWatching((snapshot) => {
+      reloads.push(snapshot.skills.map((skill) => skill.name));
+    });
+    expect(reg.isWatching()).toBe(true);
+
+    writeSkill(
+      path.join(dir, "skills"),
+      "release-notes",
+      skillMarkdown("release-notes", "First draft.")
+    );
+    await waitFor(() => reg.listSkills().some((skill) => skill.name === "release-notes"));
+    expect(reg.listSkills()[0]?.description).toBe("First draft.");
+
+    writeSkill(
+      path.join(dir, "skills"),
+      "release-notes",
+      skillMarkdown("release-notes", "Edited draft.")
+    );
+    await waitFor(() =>
+      reg.listSkills().some((skill) => skill.description === "Edited draft.")
+    );
+
+    fs.rmSync(path.join(dir, "skills", "release-notes"), { recursive: true, force: true });
+    await waitFor(() => reg.listSkills().length === 0);
+
+    expect(reloads.length).toBeGreaterThan(0);
+    reg.close();
+    expect(reg.isWatching()).toBe(false);
+  });
+
+  it("does not throw when optional layered roots are missing", async () => {
+    const reg = layeredRegistry({
+      bundled: path.join(dir, "missing-bundled"),
+      user: path.join(dir, "missing-user"),
+      workspace: path.join(dir, "skills"),
+      agent: path.join(dir, "missing-agent"),
+    });
+    registries.push(reg);
+    await expect(reg.reloadIndex()).resolves.toEqual([]);
+    expect(() => reg.startWatching()).not.toThrow();
+    expect(reg.getRoots().filter((root) => !root.present).map((root) => root.layer)).toEqual(
+      ["bundled", "user", "agent"]
+    );
+  });
+});
+
+describe("validateSkillDirectory", () => {
+  it("accepts a valid skill with a resolving relative link", async () => {
+    const skillDir = writeSkill(
+      dir,
+      "release-notes",
+      skillMarkdown(
+        "release-notes",
+        "Draft release notes from merged changes.",
+        "See [guide](references/guide.md)."
+      )
+    );
+    fs.mkdirSync(path.join(skillDir, "references"), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "references", "guide.md"), "Follow the guide.");
+    const result = await validateSkillDirectory(skillDir);
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects traversal in relative Markdown links", async () => {
+    const skillDir = writeSkill(
+      dir,
+      "release-notes",
+      skillMarkdown(
+        "release-notes",
+        "Draft release notes from merged changes.",
+        "See [outside](../secret.md)."
+      )
+    );
+    const result = await validateSkillDirectory(skillDir);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected failure");
+    expect(result.errors.join(" ")).toMatch(/traversal|outside|invalid/i);
   });
 });

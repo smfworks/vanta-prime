@@ -11,6 +11,13 @@ import {
   testProviderConnection,
 } from "@vanta-prime/policy";
 import { SnapshotStore, restoreSnapshot } from "@vanta-prime/verify";
+import {
+  resolveLayeredSkillRoots,
+  resolveValidateTarget,
+  validateSkillDirectory,
+  validateSkillsRoot,
+  type SkillLayer,
+} from "@vanta-prime/skills";
 import { HELP_TEXT, parseArgs, type CliFlags } from "./args.js";
 import { fetchHealth, waitForHealth } from "./health.js";
 import {
@@ -667,6 +674,134 @@ async function cmdRollback(
   }
 }
 
+interface SkillValidateRecord {
+  name: string;
+  layer: SkillLayer | "path";
+  path: string;
+  ok: boolean;
+  errors: string[];
+}
+
+async function cmdSkillsValidate(
+  layout: HomeLayout,
+  flags: CliFlags,
+  rest: string[]
+): Promise<number> {
+  const explicitPath = rest[0]?.trim();
+  const records: SkillValidateRecord[] = [];
+  const roots: Array<{ layer: SkillLayer | "path"; path: string; present: boolean }> =
+    [];
+
+  if (explicitPath) {
+    const resolved = await resolveValidateTarget(explicitPath);
+    if (resolved.kind === "missing") {
+      return fail(`Skill path not found: ${resolved.path}`, flags.json);
+    }
+    if (resolved.kind === "skill") {
+      const validated = await validateSkillDirectory(resolved.skillDir);
+      records.push({
+        name: validated.name,
+        layer: "path",
+        path: path.join(resolved.skillDir, "SKILL.md"),
+        ok: validated.ok,
+        errors: validated.ok ? [] : validated.errors,
+      });
+      roots.push({ layer: "path", path: resolved.skillDir, present: true });
+    } else {
+      roots.push({ layer: "path", path: resolved.skillsRoot, present: true });
+      const entries = await validateSkillsRoot(resolved.skillsRoot);
+      for (const entry of entries) {
+        records.push({
+          name: entry.name,
+          layer: "path",
+          path: entry.path,
+          ok: entry.ok,
+          errors: entry.errors,
+        });
+      }
+    }
+  } else {
+    const missing = requireInitialized(layout, flags.json);
+    if (missing !== null) return missing;
+    const layered = resolveLayeredSkillRoots({
+      workspaceRoot: layout.workspace,
+      homeDir: layout.home,
+      bundledSkillsDir: process.env.VANTA_BUNDLED_SKILLS,
+      userSkillsDir: process.env.VANTA_USER_SKILLS,
+      agentSkillsDir: process.env.VANTA_AGENT_SKILLS_DIR,
+    });
+    const ordered: SkillLayer[] = ["bundled", "user", "workspace", "agent"];
+    for (const layer of ordered) {
+      const rootPath = layered[layer];
+      if (!rootPath) continue;
+      const present = fs.existsSync(rootPath);
+      roots.push({ layer, path: rootPath, present });
+      if (!present) continue;
+      const entries = await validateSkillsRoot(rootPath);
+      for (const entry of entries) {
+        records.push({
+          name: entry.name,
+          layer,
+          path: entry.path,
+          ok: entry.ok,
+          errors: entry.errors,
+        });
+      }
+    }
+  }
+
+  const invalidSkills = records
+    .filter((record) => !record.ok)
+    .map((record) => ({
+      name: record.name,
+      layer: record.layer,
+      path: record.path,
+      errors: record.errors,
+    }));
+  const skills = records
+    .filter((record) => record.ok)
+    .map((record) => ({
+      name: record.name,
+      layer: record.layer,
+      path: record.path,
+    }));
+  const ok = invalidSkills.length === 0;
+  const payload = {
+    ok,
+    roots,
+    skills,
+    invalidSkills,
+    checked: records.length,
+  };
+
+  if (flags.json) {
+    printJson(payload);
+    return ok ? 0 : 1;
+  }
+
+  if (records.length === 0) {
+    printLine("No skills found to validate.");
+    return 0;
+  }
+
+  for (const record of records) {
+    if (record.ok) {
+      printLine(`PASS  ${record.layer}  ${record.name}`);
+    } else {
+      printLine(`FAIL  ${record.layer}  ${record.name}`);
+      for (const error of record.errors) {
+        printLine(`  - ${error}`);
+      }
+    }
+  }
+  printLine(
+    ok
+      ? `Validated ${records.length} skill${records.length === 1 ? "" : "s"}.`
+      : `${invalidSkills.length} skill${invalidSkills.length === 1 ? "" : "s"} failed validation.`
+  );
+  return ok ? 0 : 1;
+}
+
 export async function runCli(argv: string[]): Promise<number> {
   let parsed;
   try {
@@ -709,12 +844,16 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdProvidersTest(layout, flags, rest);
       case "rollback":
         return await cmdRollback(layout, flags, rest);
+      case "skills validate":
+        return await cmdSkillsValidate(layout, flags, rest);
       case "token":
         return fail("Usage: vanta token rotate", flags.json);
       case "audit":
         return fail("Usage: vanta audit verify", flags.json);
       case "providers":
         return fail("Usage: vanta providers list | vanta providers test [id]", flags.json);
+      case "skills":
+        return fail("Usage: vanta skills validate [path]", flags.json);
       default: {
         return fail(`Unknown command: ${key}\n\n${HELP_TEXT}`, flags.json);
       }
