@@ -14,6 +14,8 @@ import {
   IconX,
   IconBolt,
   IconBranch,
+  IconServer,
+  IconSend,
 } from "./icons.js";
 
 function sectionIcon(id: ConsoleSectionId): ReactNode {
@@ -40,6 +42,12 @@ function sectionIcon(id: ConsoleSectionId): ReactNode {
       return <IconBolt />;
     case "workflows":
       return <IconBranch />;
+    case "providers":
+      return <IconServer />;
+    case "channels":
+      return <IconSend />;
+    case "history":
+      return <IconCalendar />;
     case "audit":
       return <IconLock />;
     default: {
