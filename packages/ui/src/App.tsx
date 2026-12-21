@@ -52,10 +52,13 @@ interface CronShape {
   lastRunAt?: string;
 }
 
+type VerdictChip = "PASS" | "REPAIRED" | "FAIL" | "POST-CHECK FAIL";
+
 interface StreamItem {
   id: number;
-  kind: "info" | "reply" | "block" | "delivery" | "error";
+  kind: "info" | "reply" | "block" | "delivery" | "error" | "verdict";
   text: string;
+  chip?: VerdictChip;
 }
 
 interface PromptResult {
@@ -159,8 +162,12 @@ export function App() {
         : "vp-button-ghost"
     }`;
 
-  function pushStream(kind: StreamItem["kind"], text: string): void {
-    setStream((prev) => [{ id: streamSeq++, kind, text }, ...prev].slice(0, 200));
+  function pushStream(
+    kind: StreamItem["kind"],
+    text: string,
+    chip?: VerdictChip
+  ): void {
+    setStream((prev) => [{ id: streamSeq++, kind, text, chip }, ...prev].slice(0, 200));
   }
 
   useEffect(() => {
@@ -214,6 +221,23 @@ export function App() {
         setApprovals((prev) =>
           prev.filter((item) => item.id !== params.approvalId)
         );
+      }
+      if (event === "agent.verdict") {
+        const status = String(params.status ?? "");
+        const toolName = String(params.toolName ?? "tool");
+        const reasons = Array.isArray(params.reasons)
+          ? params.reasons.filter((item): item is string => typeof item === "string")
+          : [];
+        const chip: VerdictChip =
+          status === "repaired"
+            ? "REPAIRED"
+            : status === "post_check_fail"
+              ? "POST-CHECK FAIL"
+              : status === "pass"
+                ? "PASS"
+                : "FAIL";
+        const detail = reasons.length > 0 ? ` — ${reasons.join("; ")}` : "";
+        pushStream("verdict", `${toolName}${detail}`, chip);
       }
     });
 
@@ -1739,6 +1763,14 @@ const STREAM_META: Record<
     iconBg: "bg-vp-block/15",
     text: "text-vp-text/90",
   },
+  verdict: {
+    label: "VERIFY",
+    tone: "text-vp-electric",
+    border: "border-vp-electric/30",
+    card: "bg-vp-electric/[0.05]",
+    iconBg: "bg-vp-electric/10",
+    text: "text-vp-text/90",
+  },
 };
 
 function StreamRow({ item }: { item: StreamItem }) {
@@ -1757,6 +1789,17 @@ function StreamRow({ item }: { item: StreamItem }) {
           className={`flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.18em] ${meta.tone}`}
         >
           {meta.label}
+          {item.chip && (
+            <span
+              className={`rounded border px-1.5 py-0.5 text-[9px] tracking-wider ${
+                item.chip === "PASS" || item.chip === "REPAIRED"
+                  ? "border-vp-verified/40 text-vp-verified"
+                  : "border-vp-block/40 text-vp-block"
+              }`}
+            >
+              {item.chip}
+            </span>
+          )}
           <span className="h-px w-5 bg-current opacity-30" />
         </div>
         <div
@@ -1774,6 +1817,7 @@ function StreamIcon({ kind }: { kind: StreamItem["kind"] }) {
   if (kind === "block") return <IconLock className="h-3.5 w-3.5" />;
   if (kind === "delivery") return <IconSend className="h-3.5 w-3.5" />;
   if (kind === "error") return <IconAlert className="h-3.5 w-3.5" />;
+  if (kind === "verdict") return <IconShield className="h-3.5 w-3.5" />;
   return <IconBolt className="h-3.5 w-3.5" />;
 }
 

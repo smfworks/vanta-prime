@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -575,6 +576,102 @@ describe("hash-chained audit log", () => {
     const check = reopened.verifyChain();
     expect(check.ok).toBe(false);
     expect(check.brokenAt).toBe(2);
+    reopened.close();
+  });
+
+  it("verifies legacy rows that have no evidenceSha256", () => {
+    const auditPath = path.join(workspace, "audit-legacy.db");
+    const raw = new Database(auditPath);
+    raw.exec(`
+      CREATE TABLE audit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        hook_id TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        code TEXT,
+        reason TEXT,
+        prev_hash TEXT NOT NULL,
+        entry_hash TEXT NOT NULL
+      );
+    `);
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const prevHash = "0".repeat(64);
+    const canonical = JSON.stringify([
+      prevHash,
+      timestamp,
+      "s1",
+      "primary",
+      "fs_read",
+      "pipeline",
+      "allow",
+      null,
+      null,
+    ]);
+    const entryHash = createHash("sha256").update(canonical).digest("hex");
+    raw
+      .prepare(
+        `INSERT INTO audit_events
+          (timestamp, session_id, agent_id, tool_name, hook_id, outcome, code, reason, prev_hash, entry_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        timestamp,
+        "s1",
+        "primary",
+        "fs_read",
+        "pipeline",
+        "allow",
+        null,
+        null,
+        prevHash,
+        entryHash
+      );
+    raw.close();
+
+    const audit = new AuditLog(auditPath);
+    expect(audit.verifyChain()).toEqual({ ok: true, count: 1 });
+    audit.append({
+      sessionId: "s1",
+      agentId: "primary",
+      toolName: "fs_read",
+      hookId: "verify",
+      outcome: "allow",
+      code: "VERIFY_PASS",
+      evidenceSha256: "a".repeat(64),
+    });
+    expect(audit.verifyChain()).toEqual({ ok: true, count: 2 });
+    audit.close();
+  });
+
+  it("detects tampering with evidenceSha256", () => {
+    const auditPath = path.join(workspace, "audit-evidence.db");
+    const audit = new AuditLog(auditPath);
+    audit.append({
+      sessionId: "s1",
+      agentId: "primary",
+      toolName: "fs_read",
+      hookId: "verify",
+      outcome: "allow",
+      code: "VERIFY_PASS",
+      evidenceSha256: "b".repeat(64),
+    });
+    expect(audit.verifyChain()).toEqual({ ok: true, count: 1 });
+    expect(audit.tail(1)[0]?.evidenceSha256).toBe("b".repeat(64));
+    audit.close();
+
+    const raw = new Database(auditPath);
+    raw
+      .prepare("UPDATE audit_events SET evidence_sha256 = ? WHERE id = 1")
+      .run("c".repeat(64));
+    raw.close();
+
+    const reopened = new AuditLog(auditPath);
+    const check = reopened.verifyChain();
+    expect(check.ok).toBe(false);
+    expect(check.brokenAt).toBe(1);
     reopened.close();
   });
 });

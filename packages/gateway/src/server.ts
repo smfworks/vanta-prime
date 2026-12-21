@@ -31,6 +31,7 @@ import {
   OpenAiCompatibleProvider,
   type LlmProvider,
   type RunTurnResult,
+  type VerificationEvent,
 } from "@vanta-prime/runtime";
 import {
   BrowserAutomation,
@@ -39,6 +40,7 @@ import {
   type SubagentManagerOptions,
 } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
+import { Verifier } from "@vanta-prime/verify";
 import {
   ApprovalBroker,
   approvalBackendForRequest,
@@ -69,6 +71,8 @@ export interface GatewayOptions {
   maxPayload?: number;
   /** Injectable web_fetch seams for tests; production uses global fetch and DNS. */
   webFetch?: WebFetchSeams;
+  /** Independent verifier. Defaults to enabled with `<workspace>/evidence/`. Pass `false` to disable. */
+  verifier?: Verifier | false;
 }
 
 export interface GatewayHandle {
@@ -202,6 +206,14 @@ export async function createGateway(
         "http://127.0.0.1:11434/v1",
       apiKey: options.llmApiKey ?? process.env.VANTA_LLM_API_KEY,
     });
+  const verifier =
+    options.verifier === false
+      ? undefined
+      : options.verifier ??
+        new Verifier({
+          policy,
+          workspaceRoot,
+        });
   const runtime = new AgentRuntime({
     workspaceRoot,
     model: options.model ?? process.env.VANTA_LLM_MODEL ?? "llama3.3",
@@ -210,6 +222,10 @@ export async function createGateway(
     skills,
     memory,
     registry,
+    verifier,
+    onVerificationEvent: (event: VerificationEvent) => {
+      broadcast("agent.verdict", { ...event });
+    },
   });
 
   const localBackend = new LocalBackend();

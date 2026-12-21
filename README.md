@@ -124,6 +124,7 @@ packages/
   backends/  @vanta-prime/backends  local/docker/ssh execution + subagent manager
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
+  verify/    @vanta-prime/verify    independent tool-proposal verification gate
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 

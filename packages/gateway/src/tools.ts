@@ -1,11 +1,13 @@
+import path from "node:path";
 import type {
   BrowserAutomation,
   LocalBackend,
   SubagentManager,
 } from "@vanta-prime/backends";
 import type { MemoryStore } from "@vanta-prime/memory";
+import { hostMatchesAllowlist } from "@vanta-prime/policy";
+import type { AgentRuntime, PropertyCheckResult } from "@vanta-prime/runtime";
 import type { CronScheduler } from "@vanta-prime/scheduler";
-import type { AgentRuntime } from "@vanta-prime/runtime";
 import type {
   SkillFrontmatter,
   SkillRegistry,
@@ -112,6 +114,83 @@ function capOutput(value: string): string {
   return `${value.slice(0, MAX_OUTPUT_CHARS)}\n… output truncated`;
 }
 
+const DESTRUCTIVE_SHELL_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\brm\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*r[A-Za-z]*\s+\/(?:\s|$|\*)/i, label: "rm -rf /" },
+  { pattern: /\brm\s+[^;&|]*--no-preserve-root/i, label: "rm --no-preserve-root" },
+  { pattern: /\bmkfs(?:\.[a-z0-9]+)?\b/i, label: "mkfs" },
+  { pattern: /\bdd\s+if=/i, label: "dd if=" },
+  { pattern: /:\(\)\s*\{[^}]*\|[^}]*&[^}]*\}/, label: "fork bomb" },
+  { pattern: /\b(?:curl|wget)\b[^|;&]*\|\s*(?:sh|bash|zsh|dash)\b/i, label: "curl|sh pipe" },
+  { pattern: /\b(?:sudo|su)\b/, label: "privilege escalation (sudo/su)" },
+  { pattern: /\bchmod\s+-R\s+777\s+\/(?:\s|$)/i, label: "chmod -R 777 /" },
+];
+
+const SKILL_NAME_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function pass(): PropertyCheckResult {
+  return { passed: true };
+}
+
+function fail(reason: string): PropertyCheckResult {
+  return { passed: false, reason };
+}
+
+function requireNonEmptyStringArg(
+  args: Record<string, unknown>,
+  key: string
+): PropertyCheckResult {
+  const value = args[key];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return fail(`Argument '${key}' must be a non-empty string.`);
+  }
+  if (value.includes("\0")) {
+    return fail(`Argument '${key}' must not contain NUL bytes.`);
+  }
+  return pass();
+}
+
+function verifyWorkspacePath(args: Record<string, unknown>): PropertyCheckResult {
+  const pathCheck = requireNonEmptyStringArg(args, "path");
+  if (!pathCheck.passed) return pathCheck;
+  const relPath = args.path as string;
+  if (path.isAbsolute(relPath)) {
+    return fail("Workspace paths must be relative.");
+  }
+  return pass();
+}
+
+function verifyHttpUrl(
+  args: Record<string, unknown>,
+  allowlist: readonly string[] | undefined
+): PropertyCheckResult {
+  const urlCheck = requireNonEmptyStringArg(args, "url");
+  if (!urlCheck.passed) return urlCheck;
+  let parsed: URL;
+  try {
+    parsed = new URL(args.url as string);
+  } catch {
+    return fail("Argument 'url' must be a valid URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return fail("Only http and https URLs are supported.");
+  }
+  if (allowlist && allowlist.length > 0 && !hostMatchesAllowlist(parsed.hostname, allowlist)) {
+    return fail(`Host '${parsed.hostname}' is not in the outbound domain allowlist.`);
+  }
+  return pass();
+}
+
+function parseJsonResult(result: unknown): Record<string, unknown> | null {
+  if (typeof result !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(result);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Registers the core local tools on the runtime served by the gateway. Each
  * tool carries its required capability key; AgentRuntime's policy pipeline
@@ -135,6 +214,14 @@ export function registerCoreTools(
       },
       required: ["path"],
     },
+    verify(args) {
+      return verifyWorkspacePath(args);
+    },
+    postVerify(_args, result) {
+      return typeof result === "string"
+        ? pass()
+        : fail("fs_read must return text.");
+    },
     async execute(args) {
       const relPath = requireString(args, "path");
       return capOutput(await localBackend.readFile(relPath));
@@ -152,6 +239,21 @@ export function registerCoreTools(
         content: { type: "string", description: "Complete file content." },
       },
       required: ["path", "content"],
+    },
+    verify(args) {
+      const pathCheck = verifyWorkspacePath(args);
+      if (!pathCheck.passed) return pathCheck;
+      if (typeof args.content !== "string") {
+        return fail("Argument 'content' must be a string.");
+      }
+      return pass();
+    },
+    postVerify(_args, result) {
+      const parsed = parseJsonResult(result);
+      if (!parsed || parsed.written !== true) {
+        return fail("fs_write did not report a successful write.");
+      }
+      return pass();
     },
     async execute(args) {
       const relPath = requireString(args, "path");
@@ -177,6 +279,16 @@ export function registerCoreTools(
       },
       required: ["path"],
     },
+    verify(args) {
+      return verifyWorkspacePath(args);
+    },
+    postVerify(_args, result) {
+      const parsed = parseJsonResult(result);
+      if (!parsed || parsed.deleted !== true) {
+        return fail("fs_delete did not report a successful delete.");
+      }
+      return pass();
+    },
     async execute(args) {
       const relPath = requireString(args, "path");
       await localBackend.deleteFile(relPath);
@@ -196,6 +308,30 @@ export function registerCoreTools(
         timeoutMs: { type: "number", description: "Timeout in milliseconds." },
       },
       required: ["command"],
+    },
+    verify(args) {
+      const commandCheck = requireNonEmptyStringArg(args, "command");
+      if (!commandCheck.passed) return commandCheck;
+      const command = args.command as string;
+      for (const { pattern, label } of DESTRUCTIVE_SHELL_PATTERNS) {
+        if (pattern.test(command)) {
+          return fail(`Shell command matched blocked safety pattern (${label}).`);
+        }
+      }
+      if (args.cwd !== undefined) {
+        if (typeof args.cwd !== "string" || args.cwd.includes("\0")) {
+          return fail("Argument 'cwd' must be a string without NUL bytes.");
+        }
+        if (path.isAbsolute(args.cwd)) {
+          return fail("Argument 'cwd' must be workspace-relative.");
+        }
+      }
+      return pass();
+    },
+    postVerify(_args, result) {
+      const parsed = parseJsonResult(result);
+      if (!parsed) return fail("shell_exec must return a JSON result.");
+      return pass();
     },
     async execute(args, ctx) {
       const command = requireString(args, "command");
@@ -227,6 +363,9 @@ export function registerCoreTools(
       },
       required: ["url"],
     },
+    verify(args, ctx) {
+      return verifyHttpUrl(args, ctx.networkAllowlist ?? services.getNetworkAllowlist?.());
+    },
     async execute(args, ctx) {
       const url = requireString(args, "url");
       const page = await browserAutomation.navigate(ctx.sessionId, url);
@@ -245,6 +384,9 @@ export function registerCoreTools(
         selector: { type: "string", description: "CSS selector for the element to click." },
       },
       required: ["selector"],
+    },
+    verify(args) {
+      return requireNonEmptyStringArg(args, "selector");
     },
     async execute(args, ctx) {
       const selector = requireString(args, "selector");
@@ -265,6 +407,17 @@ export function registerCoreTools(
       },
       required: ["selector", "text"],
     },
+    verify(args) {
+      const selectorCheck = requireNonEmptyStringArg(args, "selector");
+      if (!selectorCheck.passed) return selectorCheck;
+      if (typeof args.text !== "string") {
+        return fail("Argument 'text' must be a string.");
+      }
+      if (args.text.length > 4000) {
+        return fail("Argument 'text' must be at most 4000 characters.");
+      }
+      return pass();
+    },
     async execute(args, ctx) {
       const selector = requireString(args, "selector");
       const text = typeof args.text === "string" ? args.text : "";
@@ -278,6 +431,9 @@ export function registerCoreTools(
     requiredCapability: "browser.automation",
     requiredCapabilities: ["browser.automation", "network.outboundHttp"],
     parameters: { type: "object", properties: {} },
+    verify() {
+      return pass();
+    },
     async execute(_args, ctx) {
       return JSON.stringify(await browserAutomation.pageText(ctx.sessionId));
     },
@@ -299,6 +455,22 @@ export function registerCoreTools(
         path: { type: "string", description: "Workspace-relative PNG output path." },
       },
       required: ["path"],
+    },
+    verify(args) {
+      const pathCheck = verifyWorkspacePath(args);
+      if (!pathCheck.passed) return pathCheck;
+      const relPath = args.path as string;
+      if (!relPath.toLowerCase().endsWith(".png")) {
+        return fail("Screenshot path must end with .png.");
+      }
+      return pass();
+    },
+    postVerify(_args, result) {
+      const parsed = parseJsonResult(result);
+      if (!parsed || parsed.saved !== true) {
+        return fail("browser_screenshot did not report a saved file.");
+      }
+      return pass();
     },
     async execute(args, ctx) {
       const relPath = requireString(args, "path");
@@ -324,6 +496,14 @@ export function registerCoreTools(
         url: { type: "string", description: "HTTP or HTTPS URL to fetch." },
       },
       required: ["url"],
+    },
+    verify(args, ctx) {
+      return verifyHttpUrl(args, ctx.networkAllowlist ?? services.getNetworkAllowlist?.());
+    },
+    postVerify(_args, result) {
+      return typeof result === "string"
+        ? pass()
+        : fail("web_fetch must return text.");
     },
     async execute(args, ctx) {
       const rawUrl = requireString(args, "url");
@@ -353,6 +533,20 @@ export function registerCoreTools(
         },
       },
       required: ["task"],
+    },
+    verify(args) {
+      const taskCheck = requireNonEmptyStringArg(args, "task");
+      if (!taskCheck.passed) return taskCheck;
+      if (args.backendKind !== undefined) {
+        if (
+          args.backendKind !== "local" &&
+          args.backendKind !== "docker" &&
+          args.backendKind !== "ssh"
+        ) {
+          return fail("Argument 'backendKind' must be 'local', 'docker', or 'ssh'.");
+        }
+      }
+      return pass();
     },
     async execute(args, ctx) {
       const task = requireString(args, "task");
@@ -418,6 +612,14 @@ export function registerCoreTools(
       },
       required: ["target", "heading", "content"],
     },
+    verify(args) {
+      if (args.target !== "curated" && args.target !== "daily") {
+        return fail("Argument 'target' must be 'curated' or 'daily'.");
+      }
+      const headingCheck = requireNonEmptyStringArg(args, "heading");
+      if (!headingCheck.passed) return headingCheck;
+      return requireNonEmptyStringArg(args, "content");
+    },
     async execute(args, ctx) {
       const target = requireString(args, "target");
       if (target !== "curated" && target !== "daily") {
@@ -462,6 +664,16 @@ export function registerCoreTools(
       },
       required: ["name", "description", "body"],
     },
+    verify(args) {
+      const nameCheck = requireNonEmptyStringArg(args, "name");
+      if (!nameCheck.passed) return nameCheck;
+      if (!SKILL_NAME_REGEX.test(args.name as string)) {
+        return fail("Must be lowercase alphanumeric with hyphens");
+      }
+      const descriptionCheck = requireNonEmptyStringArg(args, "description");
+      if (!descriptionCheck.passed) return descriptionCheck;
+      return requireNonEmptyStringArg(args, "body");
+    },
     async execute(args, ctx) {
       const frontmatter = requiredSkillFrontmatter(args);
       const body = requireString(args, "body");
@@ -503,6 +715,17 @@ export function registerCoreTools(
       },
       required: ["name", "cronExpr", "prompt"],
     },
+    verify(args) {
+      const nameCheck = requireNonEmptyStringArg(args, "name");
+      if (!nameCheck.passed) return nameCheck;
+      const cronCheck = requireNonEmptyStringArg(args, "cronExpr");
+      if (!cronCheck.passed) return cronCheck;
+      const fields = (args.cronExpr as string).trim().split(/\s+/);
+      if (fields.length !== 5) {
+        return fail("Argument 'cronExpr' must be a five-field cron expression.");
+      }
+      return requireNonEmptyStringArg(args, "prompt");
+    },
     async execute(args, ctx) {
       const name = requireString(args, "name").trim();
       const cronExpr = requireString(args, "cronExpr");
@@ -541,6 +764,9 @@ export function registerCoreTools(
         id: { type: "string", description: "Scheduled job id." },
       },
       required: ["id"],
+    },
+    verify(args) {
+      return requireNonEmptyStringArg(args, "id");
     },
     policyArgs(args) {
       const id = typeof args.id === "string" ? args.id : "";

@@ -11,6 +11,7 @@ export interface AuditEventInput {
   outcome: AuditOutcome;
   code?: string;
   reason?: string;
+  evidenceSha256?: string;
 }
 
 export interface AuditEventRow extends AuditEventInput {
@@ -19,6 +20,8 @@ export interface AuditEventRow extends AuditEventInput {
   prevHash: string;
   entryHash: string;
 }
+
+export interface AuditEntry extends AuditEventRow {}
 
 const GENESIS_HASH = "0".repeat(64);
 
@@ -33,9 +36,10 @@ function computeEntryHash(
     outcome: string;
     code: string | null;
     reason: string | null;
+    evidenceSha256?: string | null;
   }
 ): string {
-  const canonical = JSON.stringify([
+  const parts: Array<string | null> = [
     prevHash,
     fields.timestamp,
     fields.sessionId,
@@ -45,7 +49,13 @@ function computeEntryHash(
     fields.outcome,
     fields.code,
     fields.reason,
-  ]);
+  ];
+  // Keep the historical formula when evidenceSha256 is absent so existing
+  // chains still verify. When present, bind the digest with a field marker.
+  if (fields.evidenceSha256) {
+    parts.push("evidenceSha256", fields.evidenceSha256);
+  }
+  const canonical = JSON.stringify(parts);
   return crypto.createHash("sha256").update(canonical).digest("hex");
 }
 
@@ -74,11 +84,22 @@ export class AuditLog {
         outcome TEXT NOT NULL,
         code TEXT,
         reason TEXT,
+        evidence_sha256 TEXT,
         prev_hash TEXT NOT NULL,
         entry_hash TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_audit_events_time ON audit_events(id);
     `);
+    this.ensureEvidenceColumn();
+  }
+
+  private ensureEvidenceColumn(): void {
+    const columns = this.db
+      .prepare("PRAGMA table_info(audit_events)")
+      .all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "evidence_sha256")) {
+      this.db.exec("ALTER TABLE audit_events ADD COLUMN evidence_sha256 TEXT");
+    }
   }
 
   private lastHash(): string {
@@ -94,6 +115,7 @@ export class AuditLog {
       const prevHash = this.lastHash();
       const code = event.code ?? null;
       const reason = event.reason ?? null;
+      const evidenceSha256 = event.evidenceSha256 ?? null;
       const entryHash = computeEntryHash(prevHash, {
         timestamp,
         sessionId: event.sessionId,
@@ -103,13 +125,14 @@ export class AuditLog {
         outcome: event.outcome,
         code,
         reason,
+        evidenceSha256,
       });
 
       const info = this.db
         .prepare(
           `INSERT INTO audit_events
-            (timestamp, session_id, agent_id, tool_name, hook_id, outcome, code, reason, prev_hash, entry_hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            (timestamp, session_id, agent_id, tool_name, hook_id, outcome, code, reason, evidence_sha256, prev_hash, entry_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           timestamp,
@@ -120,6 +143,7 @@ export class AuditLog {
           event.outcome,
           code,
           reason,
+          evidenceSha256,
           prevHash,
           entryHash
         );
@@ -128,6 +152,7 @@ export class AuditLog {
         id: Number(info.lastInsertRowid),
         timestamp,
         ...event,
+        evidenceSha256: evidenceSha256 ?? undefined,
         prevHash,
         entryHash,
       };
@@ -150,6 +175,7 @@ export class AuditLog {
       outcome: AuditOutcome;
       code: string | null;
       reason: string | null;
+      evidence_sha256: string | null;
       prev_hash: string;
       entry_hash: string;
     }>;
@@ -164,6 +190,7 @@ export class AuditLog {
       outcome: r.outcome,
       code: r.code ?? undefined,
       reason: r.reason ?? undefined,
+      evidenceSha256: r.evidence_sha256 ?? undefined,
       prevHash: r.prev_hash,
       entryHash: r.entry_hash,
     }));
@@ -186,6 +213,7 @@ export class AuditLog {
       outcome: string;
       code: string | null;
       reason: string | null;
+      evidence_sha256: string | null;
       prev_hash: string;
       entry_hash: string;
     }>;
@@ -204,6 +232,7 @@ export class AuditLog {
         outcome: row.outcome,
         code: row.code,
         reason: row.reason,
+        evidenceSha256: row.evidence_sha256,
       });
       if (expected !== row.entry_hash) {
         return { ok: false, count: rows.length, brokenAt: row.id };

@@ -211,7 +211,11 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: /Verify chain/i }).click();
     const chain = page.getByText(/Audit chain OK/i);
     await chain.waitFor({ state: "visible", timeout: 10000 });
-    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 4 EVENTS VERIFIED\.$/i);
+    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 7 EVENTS VERIFIED\.$/i);
+    await page.getByText("PASS", { exact: true }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });

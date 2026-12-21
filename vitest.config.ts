@@ -15,6 +15,7 @@ export default defineConfig({
       "@vanta-prime/memory": path.join(root, "packages/memory/src/index.ts"),
       "@vanta-prime/backends": path.join(root, "packages/backends/src/index.ts"),
       "@vanta-prime/scheduler": path.join(root, "packages/scheduler/src/index.ts"),
+      "@vanta-prime/verify": path.join(root, "packages/verify/src/index.ts"),
     },
   },
   test: {

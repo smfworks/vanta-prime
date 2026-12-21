@@ -2589,12 +2589,19 @@ describe("Phase 3 model tool surface", () => {
       sessionId: "phase3-fail",
       prompt: "run invalid arguments",
     });
-    expect((res.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
+    const blocked = (res.result as { blockedTools: Array<{ toolName: string; code: string }> })
+      .blockedTools;
+    expect(blocked.map((item) => item.toolName).sort()).toEqual([
+      "cron_create",
+      "memory_write",
+      "skill_write",
+    ]);
+    expect(blocked.every((item) => item.code === "VERIFY_EXHAUSTED")).toBe(true);
     const output = toolMessages.join("\n");
     expect(output).toContain("backends.docker");
     expect(output).toContain("Argument 'target' must be 'curated' or 'daily'.");
     expect(output).toContain("Must be lowercase alphanumeric with hyphens");
-    expect(output).toContain('"created":false');
+    expect(output).toContain("five-field cron expression");
     expect(output).toContain('"deleted":false');
     expect(output).toContain("Unknown job");
     expect(fs.existsSync(path.join(workspace, "MEMORY.md"))).toBe(false);
@@ -3235,6 +3242,7 @@ describe("web_fetch SSRF and streaming protections", () => {
     async (url) => {
       const output = await runWebFetch(url);
       expect(output).toContain("Only http and https URLs are supported");
+      expect(output).toContain("VERIFY_EXHAUSTED");
     }
   );
 });
