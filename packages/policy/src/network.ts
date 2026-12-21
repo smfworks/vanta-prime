@@ -42,7 +42,6 @@ for (const [address, prefix] of [
 for (const [address, prefix] of [
   ["::", 128],
   ["::1", 128],
-  ["::ffff:0:0", 96],
   ["fc00::", 7],
   ["fe80::", 10],
   ["ff00::", 8],
@@ -50,6 +49,8 @@ for (const [address, prefix] of [
 ] as const) {
   PRIVATE_NETWORK.addSubnet(address, prefix, "ipv6");
 }
+const MAPPED_IPV4 = new net.BlockList();
+MAPPED_IPV4.addSubnet("::ffff:0:0", 96, "ipv6");
 
 export function stripIpv6Brackets(host: string): string {
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
@@ -125,7 +126,12 @@ export function isBlockedIpAddress(address: string): boolean {
 
   const family = net.isIP(bare);
   if (family === 4) return PRIVATE_NETWORK.check(bare, "ipv4");
-  if (family === 6) return PRIVATE_NETWORK.check(bare, "ipv6");
+  if (family === 6) {
+    // Check mapped addresses only as IPv6 so Node's BlockList does not treat
+    // ordinary IPv4 literals as ::ffff:0:0/96 members.
+    if (MAPPED_IPV4.check(bare, "ipv6")) return true;
+    return PRIVATE_NETWORK.check(bare, "ipv6");
+  }
   return false;
 }
 
