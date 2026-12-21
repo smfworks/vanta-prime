@@ -338,6 +338,55 @@ describe("AgentRuntime tool loop", () => {
     expect(result.stopReason).toBe("cancelled");
     expect(result.output).toBe(CANCELLED_TURN_OUTPUT);
   });
+
+  it("forwards maxTokens and onTextDelta, and aggregates usage on TurnResult", async () => {
+    const settings = loadDefaultSettings(dir);
+    const deltas: string[] = [];
+    const { provider, seen } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "ghost", arguments: {} }],
+        usage: { promptTokens: 4, completionTokens: 2, totalTokens: 6 },
+      },
+      {
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 8, completionTokens: 3 },
+      },
+    ]);
+    const streaming: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        if (req.messages.at(-1)?.role === "tool") req.onTextDelta?.("Done.");
+        return provider.complete(req);
+      },
+    };
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      maxTokens: 256,
+      provider: streaming,
+      policy: new PolicyEngine(settings),
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "s-usage",
+      userPrompt: "call ghost",
+      settings,
+      onTextDelta: (delta) => deltas.push(delta),
+    });
+
+    expect((seen[0] as LlmCompletionRequest).maxTokens).toBe(256);
+    expect((seen[1] as LlmCompletionRequest).maxTokens).toBe(256);
+    expect(deltas).toEqual(["Done."]);
+    expect(result.output).toBe("Done.");
+    expect(result.usage).toEqual({
+      promptTokens: 12,
+      completionTokens: 5,
+      totalTokens: 17,
+    });
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe("AgentRuntime Regulatory Mode", () => {

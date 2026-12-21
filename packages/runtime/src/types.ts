@@ -39,6 +39,12 @@ export interface RegisteredTool {
   ) => Promise<string>;
 }
 
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
 export interface LlmCompletionRequest {
   model: string;
   messages: ChatMessage[];
@@ -51,12 +57,18 @@ export interface LlmCompletionRequest {
   maxTokens?: number;
   /** Optional abort signal for the in-flight completion request. */
   signal?: AbortSignal;
+  /** Optional live text callback invoked as streamed content deltas arrive. */
+  onTextDelta?: (delta: string) => void;
 }
 
 export interface LlmCompletionResponse {
   content: string;
   toolCalls: ToolCall[];
-  usage?: { promptTokens: number; completionTokens: number };
+  usage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens?: number;
+  };
 }
 
 export interface LlmProvider {
