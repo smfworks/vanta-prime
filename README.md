@@ -63,7 +63,7 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps; hardened defender mode adds a read-only workspace, non-root user, PID limit, and `no-new-privileges`), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), and `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability intersection at spawn, defender read-only role, and a kill switch that drops capabilities and verifies teardown).
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process; job creation is gated by `scheduler.cronWrite`, external channel delivery by `channels.externalSend`; jobs carry their own `regulatory_mode` flag and route output to a channel (`web` broadcast or an adapter).
 - `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update` chunks), forwarding prompts to the gateway's `agent.prompt` RPC. stdout carries protocol messages only; diagnostics go to stderr.
-- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, 13 capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, operator stream, cron job manager, and the policy audit trail with chain verification.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, operator stream, cron job manager, and the policy audit trail with chain verification.
 
 ## Quickstart
 
@@ -96,7 +96,7 @@ pnpm -r build
 pnpm test
 ```
 
-Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the approval flow and sign-out in headless Chromium):
+Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the Setup Wizard, approval flow, and sign-out in headless Chromium):
 
 ```bash
 pnpm test:ui-smoke
@@ -136,7 +136,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
