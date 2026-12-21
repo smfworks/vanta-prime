@@ -13,6 +13,7 @@ import {
   ABSTAIN_TEXT,
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
+  ITERATION_LIMIT_TURN_OUTPUT,
   type LlmCompletionRequest,
   type LlmCompletionResponse,
   type LlmProvider,
@@ -386,6 +387,138 @@ describe("AgentRuntime tool loop", () => {
       totalTokens: 17,
     });
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("returns iteration_limit instead of a silent empty completion when the tool loop is exhausted", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      {
+        capabilities: {
+          "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+        },
+      },
+      dir
+    );
+    const policy = new PolicyEngine(settings);
+    let calls = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete() {
+        calls += 1;
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: `t${calls}`,
+              name: "fs_read",
+              arguments: { path: "notes.txt" },
+            },
+          ],
+        };
+      },
+    };
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      maxToolIterations: 2,
+      provider,
+      policy,
+    });
+    runtime.registerTool({
+      name: "fs_read",
+      description: "Read a workspace file",
+      requiredCapability: "filesystem.readWorkspace",
+      parameters: { type: "object", properties: { path: { type: "string" } } },
+      execute: async () => "ok",
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "s-limit",
+      userPrompt: "keep calling tools",
+      settings,
+    });
+
+    expect(calls).toBe(2);
+    expect(result.stopReason).toBe("iteration_limit");
+    expect(result.code).toBe("ITERATION_LIMIT");
+    expect(result.iterationLimitReached).toBe(true);
+    expect(result.cancelled).not.toBe(true);
+    expect(result.output.trim().length).toBeGreaterThan(0);
+    expect(result.output).toBe(ITERATION_LIMIT_TURN_OUTPUT);
+    expect(
+      policy.getAuditLog().tail(20).some((event) => event.code === "ITERATION_LIMIT")
+    ).toBe(true);
+  });
+
+  it("redacts secrets in thrown tool errors before the model, TurnResult, and audit log", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      {
+        capabilities: {
+          "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+        },
+      },
+      dir
+    );
+    const policy = new PolicyEngine(settings);
+    const bearer = "Bearer secret-token-0123456789abcdef";
+    const apiKey = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    const { provider, seen } = providerWith([
+      {
+        content: "",
+        toolCalls: [{ id: "t1", name: "fs_read", arguments: { path: "secret.txt" } }],
+      },
+      { content: "Handled the tool error.", toolCalls: [] },
+    ]);
+    const runtime = new AgentRuntime({
+      workspaceRoot: dir,
+      model: "mock-model",
+      provider,
+      policy,
+    });
+    runtime.registerTool({
+      name: "fs_read",
+      description: "Read a workspace file",
+      requiredCapability: "filesystem.readWorkspace",
+      parameters: { type: "object", properties: { path: { type: "string" } } },
+      execute: async () => {
+        throw new Error(`upstream rejected ${bearer} ${apiKey}`);
+      },
+    });
+
+    const result = await runtime.runTurn({
+      sessionId: "s-redact-error",
+      userPrompt: "read secret",
+      settings,
+    });
+
+    const secondReq = seen[1] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const toolMessage = secondReq.messages.find((m) => m.role === "tool");
+    expect(toolMessage?.content).toContain("[REDACTED]");
+    expect(toolMessage?.content).not.toContain("secret-token-0123456789abcdef");
+    expect(toolMessage?.content).not.toContain(apiKey);
+
+    expect(result.output).toBe("Handled the tool error.");
+    expect(result.toolErrors).toEqual([
+      expect.objectContaining({
+        toolName: "fs_read",
+        message: expect.stringContaining("[REDACTED]"),
+      }),
+    ]);
+    expect(result.toolErrors?.[0]?.message).not.toContain(
+      "secret-token-0123456789abcdef"
+    );
+    expect(result.toolErrors?.[0]?.message).not.toContain(apiKey);
+
+    const failure = policy
+      .getAuditLog()
+      .tail(20)
+      .find((event) => event.code === "TOOL_EXECUTION_FAILED");
+    expect(failure?.reason).toContain("[REDACTED]");
+    expect(failure?.reason).not.toContain("secret-token-0123456789abcdef");
+    expect(failure?.reason).not.toContain(apiKey);
   });
 });
 

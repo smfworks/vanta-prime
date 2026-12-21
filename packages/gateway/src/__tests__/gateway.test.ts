@@ -129,6 +129,18 @@ async function connect(
   return c;
 }
 
+async function waitUntil(
+  predicate: () => boolean,
+  timeoutMs = 1000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
 async function waitForEvent(
   c: TestClient,
   event: string,
@@ -1539,6 +1551,181 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
         (item) => item.id === approval.id
       )
     ).toBe(false);
+
+    const idle = await c.rpc("agent.cancel", { sessionId: "web-approval-cancel" });
+    expect(idle.result).toEqual({
+      cancelled: false,
+      sessionId: "web-approval-cancel",
+    });
+  });
+
+  it("runs concurrent agent.prompt calls for the same session in FIFO order", async () => {
+    const started: string[] = [];
+    const finished: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        const prompt =
+          [...req.messages].reverse().find((m) => m.role === "user")?.content ??
+          "";
+        started.push(prompt);
+        if (prompt === "first-turn") await firstGate;
+        if (prompt === "second-turn") await secondGate;
+        finished.push(prompt);
+        return { content: `${prompt}-done`, toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+
+    const firstPromise = c.rpc("agent.prompt", {
+      sessionId: "web-fifo",
+      prompt: "first-turn",
+    });
+    await waitUntil(() => started.includes("first-turn"), 2000);
+    const secondPromise = c.rpc("agent.prompt", {
+      sessionId: "web-fifo",
+      prompt: "second-turn",
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(started).toEqual(["first-turn"]);
+
+    releaseFirst?.();
+    await waitUntil(() => started.includes("second-turn"), 2000);
+    expect(started).toEqual(["first-turn", "second-turn"]);
+    expect(finished).toEqual(["first-turn"]);
+
+    releaseSecond?.();
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect((first.result as { output: string }).output).toBe("first-turn-done");
+    expect((second.result as { output: string }).output).toBe("second-turn-done");
+    expect(finished).toEqual(["first-turn", "second-turn"]);
+
+    const idle = await c.rpc("agent.cancel", { sessionId: "web-fifo" });
+    expect(idle.result).toEqual({ cancelled: false, sessionId: "web-fifo" });
+  });
+
+  it("runs agent.prompt calls for different sessions in parallel", async () => {
+    const started: string[] = [];
+    let releaseA: (() => void) | undefined;
+    let releaseB: (() => void) | undefined;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete(req) {
+        const prompt =
+          [...req.messages].reverse().find((m) => m.role === "user")?.content ??
+          "";
+        started.push(prompt);
+        if (prompt === "session-a") await gateA;
+        if (prompt === "session-b") await gateB;
+        return { content: `${prompt}-done`, toolCalls: [] };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+
+    const promptA = c.rpc("agent.prompt", {
+      sessionId: "web-parallel-a",
+      prompt: "session-a",
+    });
+    const promptB = c.rpc("agent.prompt", {
+      sessionId: "web-parallel-b",
+      prompt: "session-b",
+    });
+    await waitUntil(
+      () => started.includes("session-a") && started.includes("session-b"),
+      2000
+    );
+
+    releaseA?.();
+    releaseB?.();
+    const [a, b] = await Promise.all([promptA, promptB]);
+    expect((a.result as { output: string }).output).toBe("session-a-done");
+    expect((b.result as { output: string }).output).toBe("session-b-done");
+  });
+
+  it("cancels an active turn and its queued successor without leaking controllers", async () => {
+    const started: string[] = [];
+    const provider: LlmProvider = {
+      id: "mock",
+      complete(req) {
+        const prompt =
+          [...req.messages].reverse().find((m) => m.role === "user")?.content ??
+          "";
+        started.push(prompt);
+        return new Promise((_resolve, reject) => {
+          const abort = (): void => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (req.signal?.aborted) {
+            abort();
+            return;
+          }
+          req.signal?.addEventListener("abort", abort, { once: true });
+        });
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+
+    const firstPromise = c.rpc("agent.prompt", {
+      sessionId: "web-queue-cancel",
+      prompt: "active-turn",
+    });
+    await waitUntil(() => started.includes("active-turn"), 2000);
+    const secondPromise = c.rpc("agent.prompt", {
+      sessionId: "web-queue-cancel",
+      prompt: "queued-turn",
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(started).toEqual(["active-turn"]);
+
+    const cancel = await c.rpc("agent.cancel", { sessionId: "web-queue-cancel" });
+    expect(cancel.result).toEqual({
+      cancelled: true,
+      sessionId: "web-queue-cancel",
+    });
+
+    const [first, second] = await Promise.race([
+      Promise.all([firstPromise, secondPromise]),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("queued cancel did not settle both turns")),
+          2000
+        )
+      ),
+    ]);
+    expect((first.result as { cancelled?: boolean; stopReason?: string }).cancelled).toBe(
+      true
+    );
+    expect((first.result as { stopReason?: string }).stopReason).toBe("cancelled");
+    expect((second.result as { cancelled?: boolean; stopReason?: string }).cancelled).toBe(
+      true
+    );
+    expect((second.result as { stopReason?: string }).stopReason).toBe("cancelled");
+    expect(started).toEqual(["active-turn"]);
+
+    const idle = await c.rpc("agent.cancel", { sessionId: "web-queue-cancel" });
+    expect(idle.result).toEqual({
+      cancelled: false,
+      sessionId: "web-queue-cancel",
+    });
   });
 
   it("scrubs fs_delete previews before the 8,000-character truncation", async () => {
