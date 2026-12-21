@@ -32,6 +32,10 @@ export function writePluginFixture(
   const entryContents =
     options.entryContents ?? "export function activate() { return true; }\n";
   fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pluginDir, "package.json"),
+    `${JSON.stringify({ type: "module" }, null, 2)}\n`
+  );
   const entryPath = path.join(pluginDir, entry);
   fs.mkdirSync(path.dirname(entryPath), { recursive: true });
   fs.writeFileSync(entryPath, entryContents);

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AuditLog, VantaSecuritySettings } from "@vanta-prime/policy";
-import { PluginError } from "./errors.js";
+import { PluginError, pluginErrorMessage } from "./errors.js";
 import { assertPluginIntegrity, verifyPluginIntegrity } from "./integrity.js";
 import {
   EMPTY_PERMISSIONS,
@@ -20,12 +20,19 @@ import {
   type PluginState,
 } from "./registry.js";
 import { assertRuntimeAllowed, assertValidPluginDir, validatePluginDir } from "./validate.js";
+import type { PluginHealth, PluginHostOptions } from "./hostTypes.js";
+import {
+  PluginHostSupervisor,
+  type PluginHealthReport,
+} from "./supervisor.js";
+import { scrubHostError } from "./stderrBuffer.js";
 
 export interface PluginManagerOptions {
   stateDir: string;
   audit: Pick<AuditLog, "append">;
   getSettings: () => VantaSecuritySettings;
   sessionId?: string;
+  host?: PluginHostOptions;
 }
 
 export interface PluginInstallOptions {
@@ -128,16 +135,26 @@ function inspectRecord(record: PluginRecord): PluginInspectResult {
 
 export class PluginManager {
   readonly registry: PluginRegistry;
+  readonly hosts: PluginHostSupervisor;
   private readonly audit: Pick<AuditLog, "append">;
   private readonly getSettings: () => VantaSecuritySettings;
   private readonly sessionId: string;
+  private readonly extraRedactionSecrets: readonly string[];
 
   constructor(options: PluginManagerOptions) {
     this.registry = new PluginRegistry(options.stateDir);
     this.audit = options.audit;
     this.getSettings = options.getSettings;
     this.sessionId = options.sessionId ?? "plugins";
+    this.extraRedactionSecrets = options.host?.extraRedactionSecrets ?? [];
     this.registry.ensureLayout();
+    this.hosts = new PluginHostSupervisor({
+      stateDir: options.stateDir,
+      ...options.host,
+      onHostFailed: async (pluginId, reason) => {
+        await this.autoDisable(pluginId, reason, "host_failed");
+      },
+    });
   }
 
   list(): PluginInspectResult[] {
@@ -215,7 +232,7 @@ export class PluginManager {
     return inspectRecord(record);
   }
 
-  enable(id: string, options: PluginEnableOptions = {}): PluginInspectResult {
+  async enable(id: string, options: PluginEnableOptions = {}): Promise<PluginInspectResult> {
     const actor = options.actor ?? "operator";
     const record = this.registry.require(id);
     if (record.state === "active") {
@@ -253,6 +270,15 @@ export class PluginManager {
         lastError: undefined,
       };
       this.registry.upsert(next);
+      try {
+        await this.hosts.start(next);
+      } catch (err: unknown) {
+        const reason = this.scrub(pluginErrorMessage(err));
+        await this.autoDisable(id, reason, "activate_failed", actor);
+        throw err instanceof PluginError
+          ? err
+          : new PluginError("PLUGIN_HOST_FAILED", reason);
+      }
       this.appendAudit({
         actor,
         toolName: "plugins.enable",
@@ -265,14 +291,14 @@ export class PluginManager {
           grantedPermissions: review.granted,
         }),
       });
-      return inspectRecord(next);
+      return inspectRecord(this.registry.require(id));
     } catch (err: unknown) {
       this.failClosed(record, actor, err);
       throw err;
     }
   }
 
-  disable(id: string, options: PluginDisableOptions = {}): PluginInspectResult {
+  async disable(id: string, options: PluginDisableOptions = {}): Promise<PluginInspectResult> {
     const actor = options.actor ?? "operator";
     const record = this.registry.require(id);
     if (record.state !== "active") {
@@ -281,6 +307,7 @@ export class PluginManager {
         `Plugin '${id}' is not active.`
       );
     }
+    await this.hosts.stop(id);
     const now = new Date().toISOString();
     const next: PluginRecord = {
       ...record,
@@ -303,11 +330,13 @@ export class PluginManager {
     return inspectRecord(next);
   }
 
-  remove(id: string, options: PluginRemoveOptions = {}): { id: string; removed: true } {
+  async remove(id: string, options: PluginRemoveOptions = {}): Promise<{ id: string; removed: true }> {
     const actor = options.actor ?? "operator";
     const record = this.registry.require(id);
     if (record.state === "active") {
-      this.disable(id, { actor, reason: "removed" });
+      await this.disable(id, { actor, reason: "removed" });
+    } else {
+      await this.hosts.stop(id);
     }
     this.registry.remove(id);
     fs.rmSync(record.installPath, { recursive: true, force: true });
@@ -319,6 +348,110 @@ export class PluginManager {
       reason: JSON.stringify({ id }),
     });
     return { id, removed: true };
+  }
+
+  async checkHealth(id?: string): Promise<PluginHealthReport[]> {
+    const records = id
+      ? [this.registry.require(id)]
+      : this.registry.list().filter((record) => record.state === "active");
+    const reports: PluginHealthReport[] = [];
+    for (const record of records) {
+      reports.push(await this.checkOneHealth(record));
+    }
+    return reports;
+  }
+
+  async startActiveHosts(): Promise<void> {
+    for (const record of this.registry.list()) {
+      if (record.state !== "active") continue;
+      if (this.hosts.isRunning(record.id)) continue;
+      try {
+        await this.hosts.start(record);
+      } catch (err: unknown) {
+        await this.autoDisable(record.id, this.scrub(pluginErrorMessage(err)), "activate_failed");
+      }
+    }
+  }
+
+  async shutdownAll(): Promise<void> {
+    await this.hosts.shutdownAll();
+  }
+
+  async call(id: string, method: string, params?: unknown): Promise<unknown> {
+    const record = this.registry.require(id);
+    if (record.state !== "active") {
+      throw new PluginError("PLUGIN_NOT_ACTIVE", `Plugin '${id}' is not active.`);
+    }
+    return this.hosts.call(id, method, params);
+  }
+
+  private async checkOneHealth(record: PluginRecord): Promise<PluginHealthReport> {
+    if (record.state !== "active") {
+      return {
+        id: record.id,
+        ok: false,
+        running: false,
+        error: `Plugin '${record.id}' is not active.`,
+      };
+    }
+    try {
+      if (!this.hosts.isRunning(record.id)) {
+        await this.hosts.start(record);
+      }
+      const health = await this.hosts.health(record.id);
+      if (!health.ok) {
+        const reason = this.scrub(
+          `Plugin health check returned ok=false${
+            health.details ? `: ${JSON.stringify(health.details)}` : ""
+          }`
+        );
+        await this.autoDisable(record.id, reason, "health_failed");
+        return { id: record.id, ok: false, running: false, health, error: reason };
+      }
+      return { id: record.id, ok: true, running: true, health };
+    } catch (err: unknown) {
+      const reason = this.scrub(pluginErrorMessage(err));
+      await this.autoDisable(record.id, reason, "health_failed");
+      return { id: record.id, ok: false, running: false, error: reason };
+    }
+  }
+
+  private async autoDisable(
+    id: string,
+    reason: string,
+    cause: string,
+    actor = "plugin-host"
+  ): Promise<void> {
+    const record = this.registry.get(id);
+    if (!record) return;
+    const scrubbed = this.scrub(reason);
+    await this.hosts.stop(id);
+    if (record.state !== "active" && record.lastError === scrubbed) {
+      return;
+    }
+    const now = new Date().toISOString();
+    this.registry.upsert({
+      ...record,
+      state: "disabled",
+      grantedPermissions: emptyGrantedPermissions(),
+      updatedAt: now,
+      disabledAt: now,
+      lastError: scrubbed,
+    });
+    this.appendAudit({
+      actor,
+      toolName: "plugins.host",
+      outcome: "block",
+      code: "PLUGIN_HOST_FAILED",
+      reason: JSON.stringify({ id, cause, error: scrubbed }),
+    });
+    this.appendAudit({
+      actor,
+      toolName: "plugins.disable",
+      outcome: "block",
+      code: "PLUGIN_DISABLED",
+      reason: JSON.stringify({ id, reason: cause, error: scrubbed }),
+    });
   }
 
   private refreshIntegrity(record: PluginRecord): PluginInspectResult {
@@ -341,6 +474,7 @@ export class PluginManager {
           lastError: "PLUGIN_INTEGRITY_MISMATCH",
         };
         this.registry.upsert(next);
+        void this.hosts.stop(record.id);
         return inspectRecord(next);
       }
       return inspectRecord({ ...record, integrity });
@@ -385,6 +519,10 @@ export class PluginManager {
     });
   }
 
+  private scrub(text: string): string {
+    return scrubHostError(text, this.extraRedactionSecrets);
+  }
+
   private appendAudit(input: {
     actor: string;
     toolName: string;
@@ -403,3 +541,5 @@ export class PluginManager {
     });
   }
 }
+
+export type { PluginHealth, PluginHealthReport };
