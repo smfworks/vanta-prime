@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: Build, typecheck, and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install native build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3 make g++
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+  chromium-smoke:
+    name: Chromium browser and UI smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install native build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3 make g++
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright-core install --with-deps chromium
+
+      - name: Resolve Chromium path
+        run: |
+          chromium_path="$(node --input-type=module -e "import { chromium } from 'playwright-core'; process.stdout.write(chromium.executablePath())")"
+          if [ ! -x "$chromium_path" ]; then
+            echo "Chromium executable not found at ${chromium_path:-<empty>}"
+            exit 1
+          fi
+          echo "VANTA_CHROMIUM=$chromium_path" >> "$GITHUB_ENV"
+          echo "Using Chromium at $chromium_path"
+
+      - name: Enable Chromium user-namespace sandbox
+        run: |
+          # BrowserAutomation launches Chromium with chromiumSandbox: true.
+          # GitHub-hosted Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            echo 1 | sudo tee /proc/sys/kernel/unprivileged_userns_clone
+          fi
+
+      - name: Browser automation tests
+        run: |
+          set -o pipefail
+          pnpm exec vitest run packages/backends/src/__tests__/browser.test.ts --reporter=verbose | tee browser-test.log
+          if grep -E "Tests[[:space:]].*skipped" browser-test.log; then
+            echo "Browser tests skipped; Chromium was not detected."
+            exit 1
+          fi
+
+      - name: Operator Console UI smoke
+        run: pnpm test:ui-smoke
