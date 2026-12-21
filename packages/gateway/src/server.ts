@@ -31,7 +31,7 @@ import {
 } from "@vanta-prime/policy";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import { SkillRegistry } from "@vanta-prime/skills";
-import { MemoryStore } from "@vanta-prime/memory";
+import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
 import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
@@ -176,6 +176,22 @@ function isCapabilityKey(value: unknown): value is CapabilityKey {
 
 function isApprovalMode(value: unknown): value is ApprovalMode {
   return value === "ask" || value === "allow";
+}
+
+function parseSessionId(
+  value: unknown,
+  fallback?: string
+): { ok: true; sessionId: string } | { ok: false; message: string } {
+  if (typeof value === "string" && value.length > 0) {
+    if (!isValidSessionId(value)) {
+      return { ok: false, message: "Invalid sessionId." };
+    }
+    return { ok: true, sessionId: value };
+  }
+  if (fallback && isValidSessionId(fallback)) {
+    return { ok: true, sessionId: fallback };
+  }
+  return { ok: false, message: "sessionId is required." };
 }
 
 function subagentOptionsFromEnv(): SubagentManagerOptions | undefined {
@@ -1225,10 +1241,12 @@ export async function createGateway(
         );
         return;
       }
-      const sessionId =
-        typeof params.sessionId === "string" && params.sessionId.length > 0
-          ? params.sessionId
-          : "web";
+      const parsedSession = parseSessionId(params.sessionId, "web");
+      if (!parsedSession.ok) {
+        sendError(ws, id, -32602, parsedSession.message);
+        return;
+      }
+      const sessionId = parsedSession.sessionId;
       const agentId = originFor(ws);
       const result = await enqueueSessionTurn(sessionId, async (controller) => {
         if (controller.signal.aborted) {
@@ -1264,12 +1282,14 @@ export async function createGateway(
     },
 
     "agent.cancel"(ws, id, params) {
-      const sessionId =
-        typeof params.sessionId === "string" ? params.sessionId.trim() : "";
-      if (!sessionId) {
-        sendError(ws, id, -32602, "sessionId is required.");
+      const parsedSession = parseSessionId(
+        typeof params.sessionId === "string" ? params.sessionId.trim() : params.sessionId
+      );
+      if (!parsedSession.ok) {
+        sendError(ws, id, -32602, parsedSession.message);
         return;
       }
+      const sessionId = parsedSession.sessionId;
       const cancelled = cancelSessionTurns(sessionId);
       if (cancelled) {
         audit.append({
@@ -1390,6 +1410,53 @@ export async function createGateway(
     },
 
     "memory.search"(ws, id, params) {
+      const query = typeof params.query === "string" ? params.query : "";
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : 10;
+      sendResult(ws, id, { hits: memory.searchSessions(query, limit) });
+    },
+
+    "sessions.list"(ws, id, params) {
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : 50;
+      sendResult(ws, id, { sessions: memory.listSessions(limit) });
+    },
+
+    async "sessions.get"(ws, id, params) {
+      const parsedSession = parseSessionId(params.sessionId);
+      if (!parsedSession.ok) {
+        sendError(ws, id, -32602, parsedSession.message);
+        return;
+      }
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : undefined;
+      const offset =
+        typeof params.offset === "number" && Number.isFinite(params.offset)
+          ? params.offset
+          : undefined;
+      try {
+        const page = await memory.getTranscript(parsedSession.sessionId, {
+          limit,
+          offset,
+        });
+        sendResult(ws, id, page);
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "Invalid sessionId."
+        );
+      }
+    },
+
+    "sessions.search"(ws, id, params) {
       const query = typeof params.query === "string" ? params.query : "";
       const limit =
         typeof params.limit === "number" && Number.isFinite(params.limit)

@@ -82,18 +82,73 @@ describe("transcript storage and FTS5 search", () => {
     expect(store.searchSessions('checklist" OR 1=1; DROP TABLE session_turns; --').length).toBeGreaterThan(0);
   });
 
-  it("sanitizes session ids used as filenames", async () => {
+  it("rejects path-traversal session ids", async () => {
+    await expect(
+      store.appendTurn({
+        sessionId: "../escape/../../sess",
+        agentId: "primary",
+        role: "user",
+        content: "Safe path test.",
+        timestamp: "2026-12-18T10:02:00.000Z",
+      })
+    ).rejects.toThrow(/Invalid session id/);
+    await expect(store.readTranscript("sess/../../etc")).rejects.toThrow(
+      /Invalid session id/
+    );
+    expect(fs.existsSync(path.join(dir, "sessions"))).toBe(false);
+  });
+
+  it("redacts secrets before writing JSONL transcripts", async () => {
     await store.appendTurn({
-      sessionId: "../escape/../../sess",
+      sessionId: "sess-secret",
       agentId: "primary",
       role: "user",
-      content: "Safe path test.",
-      timestamp: "2026-12-18T10:02:00.000Z",
+      content: "Use api_key=supersecretvalue123 for the retention export.",
+      timestamp: "2026-12-18T10:03:00.000Z",
     });
-    const files = fs.readdirSync(path.join(dir, "sessions"));
-    expect(files).toHaveLength(1);
-    expect(files[0]).not.toContain("/");
-    expect(files[0].endsWith(".jsonl")).toBe(true);
+    const jsonl = fs.readFileSync(
+      path.join(dir, "sessions", "sess-secret.jsonl"),
+      "utf8"
+    );
+    expect(jsonl).not.toContain("supersecretvalue123");
+    expect(jsonl).toContain("[REDACTED]");
+    const hits = store.searchSessions("supersecretvalue123");
+    expect(hits).toEqual([]);
+  });
+
+  it("lists sessions by recent activity and returns ordered transcripts", async () => {
+    await store.appendTurn({
+      sessionId: "sess-old",
+      agentId: "primary",
+      role: "user",
+      content: "Older session prompt",
+      timestamp: "2026-12-18T09:00:00.000Z",
+    });
+    await store.appendTurn({
+      sessionId: "sess-new",
+      agentId: "primary",
+      role: "user",
+      content: "Newer session prompt about retention",
+      timestamp: "2026-12-18T11:00:00.000Z",
+    });
+    await store.appendTurn({
+      sessionId: "sess-new",
+      agentId: "primary",
+      role: "assistant",
+      content: "Retention is seven years.",
+      timestamp: "2026-12-18T11:00:05.000Z",
+    });
+
+    const listed = store.listSessions();
+    expect(listed[0]?.sessionId).toBe("sess-new");
+    expect(listed[0]?.title).toContain("Newer session prompt");
+    expect(listed[0]?.turnCount).toBe(2);
+    expect(listed[0]?.lastPreview).toContain("seven years");
+
+    const page = await store.getTranscript("sess-new", { limit: 1, offset: 1 });
+    expect(page.total).toBe(2);
+    expect(page.entries).toHaveLength(1);
+    expect(page.entries[0]?.role).toBe("assistant");
   });
 
   it("returns no results for empty or punctuation-only queries", () => {

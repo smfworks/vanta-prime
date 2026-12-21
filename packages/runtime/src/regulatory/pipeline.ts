@@ -132,6 +132,7 @@ export class RegulatoryPipeline {
   async run(params: {
     query: string;
     context?: string;
+    history?: ChatMessage[];
     signal?: AbortSignal;
     onTextDelta?: (delta: string) => void;
   }): Promise<RegulatoryPipelineResult> {
@@ -162,8 +163,12 @@ export class RegulatoryPipeline {
       .filter(Boolean)
       .join("\n\n");
 
+    const history = (params.history ?? []).filter(
+      (message) => message.role === "user" || message.role === "assistant"
+    );
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
+      ...history,
       { role: "user", content: params.query },
     ];
 

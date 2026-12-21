@@ -334,4 +334,169 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     });
     expect(pageErrors).toEqual([]);
   }, 60_000);
+
+  it("creates and switches sessions, reloads transcripts, searches, and renders streaming tokens", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-sessions-"));
+    const provider: LlmProvider = {
+      id: "ui-session-provider",
+      async complete(req) {
+        const last = req.messages[req.messages.length - 1];
+        const prompt = last?.role === "user" ? last.content : "";
+        if (prompt.includes("STREAMTEST")) {
+          req.onTextDelta?.("STREAM-");
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          req.onTextDelta?.("PARTIAL");
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          return { content: "STREAM-PARTIAL-DONE", toolCalls: [] };
+        }
+        if (prompt.includes("HANGTEST")) {
+          req.onTextDelta?.("HANGING");
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 15_000);
+            req.signal?.addEventListener("abort", () => {
+              clearTimeout(timer);
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+          return { content: "should-not-finish", toolCalls: [] };
+        }
+        const content = `echo:${prompt}`;
+        req.onTextDelta?.(content);
+        return { content, toolCalls: [] };
+      },
+    };
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider,
+      model: "ui-session-model",
+      approvalTimeoutMs: 5000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    await page.getByRole("button", { name: "New Session" }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByPlaceholder("Give Vanta Prime a task…").fill("alpha session unique-aaa");
+    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByText("echo:alpha session unique-aaa", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+
+    const firstSessionId = await page.evaluate(() =>
+      window.localStorage.getItem("vp_active_session")
+    );
+    expect(firstSessionId).toBeTruthy();
+
+    await page.getByRole("button", { name: "New Session" }).click();
+    await page.getByPlaceholder("Give Vanta Prime a task…").fill("beta session unique-bbb");
+    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByText("echo:beta session unique-bbb", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+
+    await page.locator(`[data-session-id="${firstSessionId}"]`).click();
+    const stream = page.locator("#stream");
+    await stream.getByText("echo:alpha session unique-aaa", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(await stream.getByText("echo:beta session unique-bbb", { exact: false }).count()).toBe(0);
+
+    await page.locator("#session-search").fill("unique-bbb");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const results = page.getByLabel("Session search results");
+    await results.waitFor({ state: "visible", timeout: 10000 });
+    await results.getByRole("button").first().click();
+    await stream.getByText("echo:beta session unique-bbb", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+    await page.locator("#stream").getByText("echo:beta session unique-bbb", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+
+    await page.getByPlaceholder("Give Vanta Prime a task…").fill("STREAMTEST please");
+    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByLabel("Streaming assistant response").waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByText("STREAM-", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByRole("button", { name: /Stop/i }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await page.getByText("STREAM-PARTIAL-DONE", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByLabel("Streaming assistant response").waitFor({
+      state: "hidden",
+      timeout: 10000,
+    });
+
+    await page.getByPlaceholder("Give Vanta Prime a task…").fill("HANGTEST please");
+    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByText("HANGING", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await page.getByRole("button", { name: /Stop/i }).click();
+    await page.getByText("Turn cancelled.", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+
+    expect(pageErrors).toEqual([]);
+  }, 90_000);
 });
