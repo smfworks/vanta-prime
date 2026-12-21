@@ -1,4 +1,11 @@
 import type { PolicyEngine, ToolCallContext } from "@vanta-prime/policy";
+import {
+  isArtifactPostCheckRequest,
+  runArtifactPostCheck,
+  type ArtifactPostCheckRequest,
+  type ArtifactPostCheckResult,
+  type SkillMarkdownValidator,
+} from "./artifactPostCheck.js";
 import { writeEvidenceRecord } from "./evidence.js";
 import { MapPropertyCheckRegistry } from "./registry.js";
 import { withVerificationTimeout } from "./timeout.js";
@@ -50,6 +57,7 @@ export class Verifier {
   private readonly timeoutMs: number;
   private readonly judge?: ModelJudge;
   private readonly propertyChecks: PropertyCheckRegistry;
+  private readonly skillValidator?: SkillMarkdownValidator;
 
   constructor(options: VerifierOptions) {
     this.policy = options.policy;
@@ -57,6 +65,7 @@ export class Verifier {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.judge = options.judge;
     this.propertyChecks = options.propertyChecks ?? new MapPropertyCheckRegistry();
+    this.skillValidator = options.skillValidator;
   }
 
   getPropertyChecks(): PropertyCheckRegistry {
@@ -119,12 +128,30 @@ export class Verifier {
     }
   }
 
+  async postCheck(request: ArtifactPostCheckRequest): Promise<ArtifactPostCheckResult>;
   async postCheck(
     proposal: Proposal,
     tool: VerifiableTool,
     result: unknown,
     ctx: ToolVerificationContext
-  ): Promise<PostCheckResult> {
+  ): Promise<PostCheckResult>;
+  async postCheck(
+    proposalOrRequest: Proposal | ArtifactPostCheckRequest,
+    tool?: VerifiableTool,
+    result?: unknown,
+    ctx?: ToolVerificationContext
+  ): Promise<PostCheckResult | ArtifactPostCheckResult> {
+    if (isArtifactPostCheckRequest(proposalOrRequest) && tool === undefined) {
+      return runArtifactPostCheck(proposalOrRequest, {
+        policy: this.policy,
+        workspaceRoot: this.workspaceRoot,
+        skillValidator: this.skillValidator,
+      });
+    }
+    if (!tool || !ctx || !("argsSha256" in proposalOrRequest)) {
+      throw new Error("Tool post-check requires a proposal, tool, result, and context.");
+    }
+    const proposal = proposalOrRequest;
     try {
       if (!tool.postVerify) {
         return this.finishPostCheck(proposal, true, undefined, result);

@@ -11,8 +11,15 @@ import {
 } from "@vanta-prime/memory";
 import { createSelfModifyTicket } from "@vanta-prime/policy";
 import {
+  FallbackTracker,
+  classifyFailure,
   createProposal,
+  fallbackDirective,
+  formatFailureTelemetry,
+  isNonWideningFailure,
   restoreSnapshot,
+  type FailureClass,
+  type FallbackDirective,
   type Proposal,
   type SnapshotStore,
   type ToolVerificationContext,
@@ -180,6 +187,8 @@ export interface VerificationEvent {
   status: VerificationEventStatus;
   reasons: string[];
   evidenceSha256: string;
+  failureClass?: FailureClass;
+  fallback?: FallbackDirective;
 }
 
 export interface VerificationSummary {
@@ -189,6 +198,8 @@ export interface VerificationSummary {
   status: VerificationEventStatus;
   reasons: string[];
   evidenceSha256: string;
+  failureClass?: FailureClass;
+  fallback?: FallbackDirective;
 }
 
 export interface PostCheckFailureEvent {
@@ -197,17 +208,23 @@ export interface PostCheckFailureEvent {
   toolName: string;
   reason: string;
   evidenceSha256: string;
+  failureClass?: FailureClass;
+  fallback?: FallbackDirective;
 }
 
 export interface BlockedTool {
   toolName: string;
   code: string;
   reason: string;
+  failureClass?: FailureClass;
+  fallback?: FallbackDirective;
 }
 
 export interface ToolError {
   toolName: string;
   message: string;
+  failureClass?: FailureClass;
+  fallback?: FallbackDirective;
 }
 
 export type TurnStopReason =
@@ -303,6 +320,7 @@ export class AgentRuntime {
   private readonly maxIterations: number;
   /** Skills activated by skill_load during the current turn, keyed by session. */
   private readonly activeSkills = new Map<string, ActiveSkillConstraint[]>();
+  private readonly fallbackTrackers = new Map<string, FallbackTracker>();
 
   constructor(private readonly cfg: RuntimeConfig) {
     this.maxIterations = cfg.maxToolIterations ?? 8;
@@ -938,10 +956,21 @@ export class AgentRuntime {
     await params.turnHooks?.onToolCall?.(call);
     const tool = this.resolveTool(call.name, params.extraTools, params.omitTools);
     if (!tool) {
+      const classified = this.classifyAndAudit({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: call.name,
+        targetKey: call.name,
+        input: { message: `Unknown tool: ${call.name}`, code: "UNKNOWN_TOOL" },
+      });
       messages.push({
         role: "tool",
         toolCallId: call.id,
-        content: JSON.stringify({ error: `Unknown tool: ${call.name}` }),
+        content: JSON.stringify({
+          error: `Unknown tool: ${call.name}`,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
+        }),
       });
       return;
     }
@@ -979,11 +1008,30 @@ export class AgentRuntime {
     if (effectiveVerdict.action === "block") {
       const code = effectiveVerdict.blockedBy?.code ?? "POLICY_BLOCKED";
       const reason = effectiveVerdict.blockedBy?.reason ?? "Blocked by policy";
-      blockedTools.push({ toolName: tool.name, code, reason });
+      const classified = this.classifyAndAudit({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: tool.name,
+        targetKey: this.targetKeyFor(tool.name, call.arguments),
+        input: { code, reason },
+      });
+      blockedTools.push({
+        toolName: tool.name,
+        code,
+        reason,
+        failureClass: classified.failureClass,
+        fallback: classified.fallback,
+      });
       messages.push({
         role: "tool",
         toolCallId: call.id,
-        content: JSON.stringify({ blocked: true, code, reason }),
+        content: JSON.stringify({
+          blocked: true,
+          code,
+          reason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
+        }),
       });
       return;
     }
@@ -1005,10 +1053,19 @@ export class AgentRuntime {
         code: SKILL_TOOL_NOT_ALLOWED,
         reason,
       });
+      const classified = this.classifyAndAudit({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: tool.name,
+        targetKey: this.targetKeyFor(tool.name, call.arguments),
+        input: { code: SKILL_TOOL_NOT_ALLOWED, reason },
+      });
       blockedTools.push({
         toolName: tool.name,
         code: SKILL_TOOL_NOT_ALLOWED,
         reason,
+        failureClass: classified.failureClass,
+        fallback: classified.fallback,
       });
       messages.push({
         role: "tool",
@@ -1018,6 +1075,8 @@ export class AgentRuntime {
           code: SKILL_TOOL_NOT_ALLOWED,
           reason,
           allowedTools: skillGate.allowedTools,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
         }),
       });
       return;
@@ -1041,10 +1100,20 @@ export class AgentRuntime {
         throw err;
       }
       if (!approved) {
+        const reason = approval?.summary ?? "Operator approval required";
+        const classified = this.classifyAndAudit({
+          sessionId: params.sessionId,
+          agentId,
+          toolName: tool.name,
+          targetKey: this.targetKeyFor(tool.name, call.arguments),
+          input: { code: "APPROVAL_DENIED", reason },
+        });
         blockedTools.push({
           toolName: tool.name,
           code: "APPROVAL_REQUIRED",
-          reason: approval?.summary ?? "Operator approval required",
+          reason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
         });
         messages.push({
           role: "tool",
@@ -1053,6 +1122,8 @@ export class AgentRuntime {
             pendingApproval: true,
             code: "APPROVAL_REQUIRED",
             summary: approval?.summary,
+            failureClass: classified.failureClass,
+            fallback: classified.fallback,
           }),
         });
         return;
@@ -1081,10 +1152,19 @@ export class AgentRuntime {
       } catch (err: unknown) {
         const reason =
           err instanceof Error ? err.message : "INTEGRITY_LOCKDOWN";
+        const classified = this.classifyAndAudit({
+          sessionId: params.sessionId,
+          agentId,
+          toolName: tool.name,
+          targetKey: this.targetKeyFor(tool.name, executeArgs.args),
+          input: { code: "INTEGRITY_LOCKDOWN", reason },
+        });
         blockedTools.push({
           toolName: tool.name,
           code: "INTEGRITY_LOCKDOWN",
           reason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
         });
         messages.push({
           role: "tool",
@@ -1093,6 +1173,8 @@ export class AgentRuntime {
             blocked: true,
             code: "INTEGRITY_LOCKDOWN",
             reason,
+            failureClass: classified.failureClass,
+            fallback: classified.fallback,
           }),
         });
         return;
@@ -1158,12 +1240,81 @@ export class AgentRuntime {
         err instanceof Error ? err.message : "Tool execution failed";
       const redacted = await this.cfg.policy.redactOutput(ctx, rawMessage);
       const errorMessage = redacted.output;
-      toolErrors.push({ toolName: tool.name, message: errorMessage });
+      const classified = this.classifyAndAudit({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: tool.name,
+        targetKey: this.targetKeyFor(tool.name, executeArgs.args),
+        input: {
+          name: err instanceof Error ? err.name : undefined,
+          message: errorMessage,
+          error: err,
+        },
+      });
+      if (
+        classified.failureClass === "timeout" &&
+        this.trackerFor(params.sessionId).consume({
+          toolName: tool.name,
+          targetKey: this.targetKeyFor(tool.name, executeArgs.args),
+          failureClass: "timeout",
+        }).allowed
+      ) {
+        try {
+          const retryCtx: ToolExecutionContext = {
+            sessionId: params.sessionId,
+            agentId,
+            approvalSource: params.approvalSource,
+            signal: params.signal,
+            deadlineAt:
+              typeof params.deadlineAt === "number"
+                ? Math.min(params.deadlineAt, Date.now() + 5_000)
+                : Date.now() + 5_000,
+            proposalId: executeArgs.proposal?.id,
+            argsSha256: executeArgs.proposal?.argsSha256,
+            verificationTicket: executeArgs.ticket,
+          };
+          const retryResult = await tool.execute(executeArgs.args, retryCtx);
+          const retryRedacted = await this.cfg.policy.redactOutput(ctx, retryResult);
+          if (executeArgs.proposal && this.cfg.verifier) {
+            await this.runPostCheck({
+              proposal: executeArgs.proposal,
+              tool,
+              result: retryResult,
+              params,
+              agentId,
+              verifications,
+            });
+          }
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            content: retryRedacted.output,
+          });
+          await params.turnHooks?.afterToolExecute?.({
+            call,
+            args: executeArgs.args,
+            result: retryRedacted.output,
+          });
+          return;
+        } catch (retryErr: unknown) {
+          if (params.signal?.aborted) {
+            throw retryErr;
+          }
+        }
+      }
+      toolErrors.push({
+        toolName: tool.name,
+        message: errorMessage,
+        failureClass: classified.failureClass,
+        fallback: classified.fallback,
+      });
       messages.push({
         role: "tool",
         toolCallId: call.id,
         content: JSON.stringify({
           error: errorMessage,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
         }),
       });
       this.cfg.policy.getAuditLog().append({
@@ -1173,7 +1324,7 @@ export class AgentRuntime {
         hookId: "runtime",
         outcome: "block",
         code: "TOOL_EXECUTION_FAILED",
-        reason: errorMessage,
+        reason: formatFailureTelemetry(errorMessage, classified.failureClass),
       });
       await params.turnHooks?.afterToolExecute?.({
         call,
@@ -1195,9 +1346,62 @@ export class AgentRuntime {
       status: event.status,
       reasons: event.reasons,
       evidenceSha256: event.evidenceSha256,
+      failureClass: event.failureClass,
+      fallback: event.fallback,
     });
     params.onVerificationEvent?.(event);
     this.cfg.onVerificationEvent?.(event);
+  }
+
+  private trackerFor(sessionId: string): FallbackTracker {
+    const existing = this.fallbackTrackers.get(sessionId);
+    if (existing) return existing;
+    const created = new FallbackTracker(sessionId);
+    this.fallbackTrackers.set(sessionId, created);
+    return created;
+  }
+
+  private targetKeyFor(toolName: string, args: Record<string, unknown>): string {
+    if (typeof args.path === "string" && args.path.length > 0) return args.path;
+    if (typeof args.name === "string" && args.name.length > 0) return args.name;
+    if (typeof args.command === "string" && args.command.length > 0) {
+      return args.command.slice(0, 120);
+    }
+    return toolName;
+  }
+
+  private classifyAndAudit(input: {
+    sessionId: string;
+    agentId: string;
+    toolName: string;
+    targetKey: string;
+    input: Parameters<typeof classifyFailure>[0];
+  }): { failureClass: FailureClass; fallback: FallbackDirective } {
+    const failureClass = classifyFailure(input.input);
+    const fallback = fallbackDirective(failureClass);
+    this.trackerFor(input.sessionId).peek({
+      toolName: input.toolName,
+      targetKey: input.targetKey,
+      failureClass,
+    });
+    this.cfg.policy.getAuditLog().append({
+      sessionId: input.sessionId,
+      agentId: input.agentId,
+      toolName: input.toolName,
+      hookId: "verify",
+      outcome: isNonWideningFailure(failureClass) ? "block" : "allow",
+      code: "FAILURE_CLASSIFIED",
+      reason: formatFailureTelemetry(
+        typeof input.input === "object" &&
+          input.input &&
+          "reason" in input.input &&
+          typeof input.input.reason === "string"
+          ? input.input.reason
+          : failureClass,
+        failureClass
+      ),
+    });
+    return { failureClass, fallback };
   }
 
   private verificationContext(
@@ -1338,6 +1542,18 @@ export class AgentRuntime {
         };
       }
 
+      const failReason = verdict.reasons.join("; ") || "Verification failed";
+      const classified = this.classifyAndAudit({
+        sessionId: input.params.sessionId,
+        agentId: input.agentId,
+        toolName: input.tool.name,
+        targetKey: this.targetKeyFor(input.tool.name, args),
+        input: {
+          status: "VERIFY_FAIL",
+          reasons: verdict.reasons,
+          reason: failReason,
+        },
+      });
       this.cfg.policy.getAuditLog().append({
         sessionId: input.params.sessionId,
         agentId: input.agentId,
@@ -1345,7 +1561,7 @@ export class AgentRuntime {
         hookId: "verify",
         outcome: "block",
         code: "VERIFY_FAIL",
-        reason: verdict.reasons.join("; ") || "Verification failed",
+        reason: formatFailureTelemetry(failReason, classified.failureClass),
         evidenceSha256: verdict.evidenceSha256,
       });
       this.emitVerification(
@@ -1358,9 +1574,33 @@ export class AgentRuntime {
           status: "fail",
           reasons: verdict.reasons,
           evidenceSha256: verdict.evidenceSha256,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
         },
         input.verifications
       );
+
+      if (isNonWideningFailure(classified.failureClass)) {
+        input.blockedTools.push({
+          toolName: input.tool.name,
+          code: "VERIFY_FAIL",
+          reason: failReason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
+        });
+        input.messages.push({
+          role: "tool",
+          toolCallId: input.call.id,
+          content: JSON.stringify({
+            blocked: true,
+            code: "VERIFY_FAIL",
+            reasons: verdict.reasons,
+            failureClass: classified.failureClass,
+            fallback: classified.fallback,
+          }),
+        });
+        return null;
+      }
 
       if (repairsUsed >= maxRepairs) {
         const exhaustedEvidence = verdict.evidenceSha256;
@@ -1525,6 +1765,17 @@ export class AgentRuntime {
     if (post.passed) return;
 
     const reason = post.reason ?? "Post-check failed";
+    const classified = this.classifyAndAudit({
+      sessionId: input.params.sessionId,
+      agentId: input.agentId,
+      toolName: input.tool.name,
+      targetKey: this.targetKeyFor(input.tool.name, input.proposal.args),
+      input: {
+        status: "POST_CHECK_FAIL",
+        postCheckFailed: true,
+        reason,
+      },
+    });
     this.cfg.policy.getAuditLog().append({
       sessionId: input.params.sessionId,
       agentId: input.agentId,
@@ -1532,7 +1783,7 @@ export class AgentRuntime {
       hookId: "verify",
       outcome: "block",
       code: "POST_CHECK_FAIL",
-      reason,
+      reason: formatFailureTelemetry(reason, classified.failureClass),
       evidenceSha256: post.evidenceSha256,
     });
     this.emitVerification(
@@ -1545,6 +1796,8 @@ export class AgentRuntime {
         status: "post_check_fail",
         reasons: [reason],
         evidenceSha256: post.evidenceSha256,
+        failureClass: classified.failureClass,
+        fallback: classified.fallback,
       },
       input.verifications
     );
@@ -1554,6 +1807,8 @@ export class AgentRuntime {
       toolName: input.tool.name,
       reason,
       evidenceSha256: post.evidenceSha256,
+      failureClass: classified.failureClass,
+      fallback: classified.fallback,
     });
 
     const snapshot = this.cfg.snapshots?.findByProposalId(input.proposal.id);

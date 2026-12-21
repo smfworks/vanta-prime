@@ -1,4 +1,5 @@
 import type { CapabilityKey, PolicyEngine } from "@vanta-prime/policy";
+import type { SkillMarkdownValidator } from "./artifactPostCheck.js";
 
 export interface Proposal {
   id: string;
@@ -97,6 +98,8 @@ export interface VerifierOptions {
   timeoutMs?: number;
   judge?: ModelJudge;
   propertyChecks?: PropertyCheckRegistry;
+  /** Optional SKILL.md validator hook. Avoids a circular dependency on @vanta-prime/skills. */
+  skillValidator?: SkillMarkdownValidator;
 }
 
 export type RegisteredPropertyCheck = (
