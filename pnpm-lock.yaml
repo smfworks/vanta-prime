@@ -61,9 +61,6 @@ importers:
 
   packages/cli:
     dependencies:
-      '@vanta-prime/backends':
-        specifier: workspace:*
-        version: link:../backends
       '@vanta-prime/create-vanta-plugin':
         specifier: workspace:*
         version: link:../create-vanta-plugin

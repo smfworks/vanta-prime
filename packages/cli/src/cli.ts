@@ -5,13 +5,13 @@ import path from "node:path";
 import {
   AuditLog,
   SettingsStore,
+  assertDeclaredOutboundHost,
   listProviders,
   listProviderRoles,
   loadDefaultSettings,
   resolveActiveProvider,
   testProviderConnection,
 } from "@vanta-prime/policy";
-import { ProviderRegistry } from "@vanta-prime/backends";
 import { SnapshotStore, restoreSnapshot } from "@vanta-prime/verify";
 import {
   resolveLayeredSkillRoots,
@@ -588,12 +588,11 @@ async function cmdProvidersTest(
     });
   }
   if (resolved.kind !== "mock") {
-    const registry = ProviderRegistry.fromSettings(settings, {
-      homeDir: layout.home,
-      env: process.env,
-    });
-    const entry = registry.get(resolved.id);
-    if (entry) registry.assertDeclaredHost(entry, resolved.baseUrl);
+    assertDeclaredOutboundHost(
+      resolved.baseUrl,
+      resolved.declaredHosts,
+      resolved.id
+    );
   }
   const result = await testProviderConnection({
     baseUrl: resolved.baseUrl,
