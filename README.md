@@ -161,7 +161,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
@@ -180,7 +180,7 @@ packages/
   backends/  @vanta-prime/backends  local/docker/ssh execution + subagent manager
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
-  verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots
+  verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots, failure classification, artifact post-checks
   plugins/   @vanta-prime/plugins   plugin manifest, host isolation, and extension points
   plugin-sdk/@vanta-prime/plugin-sdk author-facing plugin SDK and test harness
   create-vanta-plugin  create-vanta-plugin  plugin scaffold (`vanta plugins init`)

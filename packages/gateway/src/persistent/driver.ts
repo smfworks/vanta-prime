@@ -58,7 +58,10 @@ import {
   type VerificationGate,
 } from "@vanta-prime/persistent";
 import {
+  classifyFailure,
   createProposal,
+  fallbackDirective,
+  formatFailureTelemetry,
   restoreWorkspaceCheckpoint,
   type SnapshotStore,
   type Verifier,
@@ -989,6 +992,16 @@ export class PersistentDriver {
     });
 
     if (verdict.action === "block") {
+      const code = verdict.blockedBy?.code ?? "POLICY_BLOCKED";
+      const reason = verdict.blockedBy?.reason ?? "Gate blocked by policy";
+      const failureClass = classifyFailure({ code, reason });
+      const fallback = fallbackDirective(failureClass);
+      this.audit(
+        run,
+        "FAILURE_CLASSIFIED",
+        "block",
+        formatFailureTelemetry(reason, failureClass)
+      );
       return {
         needsOperator: true,
         result: {
@@ -996,8 +1009,8 @@ export class PersistentDriver {
           round: run.usage.roundsCompleted,
           at,
           status: "blocked",
-          outputExcerpt: verdict.blockedBy?.reason ?? "Gate blocked by policy",
-          policyCode: verdict.blockedBy?.code,
+          outputExcerpt: `${reason} [${failureClass}; retryable=${fallback.retryable}; maxFallbacks=${fallback.maxFallbacks}]`,
+          policyCode: code,
         },
       };
     }
@@ -1014,6 +1027,16 @@ export class PersistentDriver {
         source: "persistent.gate",
       });
       if (!approved) {
+        const failureClass = classifyFailure({
+          code: "APPROVAL_DENIED",
+          reason: "Operator denied persistent gate approval",
+        });
+        this.audit(
+          run,
+          "FAILURE_CLASSIFIED",
+          "block",
+          formatFailureTelemetry("Operator denied persistent gate approval", failureClass)
+        );
         return {
           needsOperator: true,
           result: {

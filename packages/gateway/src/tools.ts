@@ -7,13 +7,17 @@ import type {
 import type { GeneralSubagentManager } from "./subagents/manager.js";
 import type { MemoryStore } from "@vanta-prime/memory";
 import { verifyMemoryNoteContent } from "@vanta-prime/memory";
-import { hostMatchesAllowlist } from "@vanta-prime/policy";
+import { hostMatchesAllowlist, type PolicyEngine } from "@vanta-prime/policy";
 import type { AgentRuntime, PropertyCheckResult } from "@vanta-prime/runtime";
 import {
   isProtectedControlPath,
   protectedControlPathReason,
   readWorkspaceFileBytes,
+  FallbackTracker,
+  type ArtifactPostCheckResult,
+  type SkillMarkdownValidator,
   type SnapshotStore,
+  type Verifier,
 } from "@vanta-prime/verify";
 import type { CronScheduler } from "@vanta-prime/scheduler";
 import type {
@@ -50,6 +54,9 @@ export interface ToolSurfaceServices {
   webFetch?: WebFetchSeams;
   snapshots?: SnapshotStore;
   workspaceRoot?: string;
+  verifier?: Verifier;
+  policy?: PolicyEngine;
+  skillValidator?: SkillMarkdownValidator;
 }
 
 function requireString(
@@ -171,6 +178,60 @@ function verifyWorkspacePath(args: Record<string, unknown>): PropertyCheckResult
     return fail(protectedControlPathReason(relPath));
   }
   return pass();
+}
+
+async function postCheckWrittenArtifact(
+  services: ToolSurfaceServices,
+  input: {
+    path: string;
+    sessionId: string;
+    agentId: string;
+    toolName: string;
+  }
+): Promise<ArtifactPostCheckResult | undefined> {
+  if (!services.verifier || !services.workspaceRoot) return undefined;
+  const request = {
+    path: input.path,
+    workspaceRoot: services.workspaceRoot,
+    sessionId: input.sessionId,
+    agentId: input.agentId,
+    toolName: input.toolName,
+    regulatoryMode: services.isRegulatoryMode?.() ?? false,
+    skillValidator: services.skillValidator,
+  };
+  let result = await services.verifier.postCheck(request);
+  if (!result.ok && result.failureClass === "unread_output") {
+    const tracker = new FallbackTracker(input.sessionId);
+    const decision = tracker.consume({
+      toolName: input.toolName,
+      targetKey: input.path,
+      failureClass: "unread_output",
+    });
+    if (decision.allowed) {
+      result = await services.verifier.postCheck(request);
+    }
+  }
+  if (services.policy) {
+    const excerpt = JSON.stringify({
+      status: result.status,
+      path: result.path,
+      artifactSha256: result.artifactSha256,
+      failureClass: result.failureClass,
+      summary: result.summary,
+    });
+    await services.policy.redactOutput(
+      {
+        agentId: input.agentId,
+        sessionId: input.sessionId,
+        toolName: input.toolName,
+        args: { path: input.path },
+        backend: "local",
+        regulatoryMode: services.isRegulatoryMode?.() ?? false,
+      },
+      excerpt
+    );
+  }
+  return result;
 }
 
 function recordWriteSnapshot(
@@ -306,10 +367,29 @@ export function registerCoreTools(
         toolName: "fs_write",
         proposalId: ctx.proposalId,
       });
+      const postCheck = await postCheckWrittenArtifact(services, {
+        path: relPath,
+        sessionId: ctx.sessionId,
+        agentId: ctx.agentId,
+        toolName: "fs_write",
+      });
       return JSON.stringify({
         written: true,
         path: relPath,
         bytes: Buffer.byteLength(content, "utf8"),
+        ...(postCheck
+          ? {
+              postCheck: {
+                ok: postCheck.ok,
+                status: postCheck.status,
+                path: postCheck.path,
+                artifactSha256: postCheck.artifactSha256,
+                failureClass: postCheck.failureClass,
+                checks: postCheck.checks,
+                summary: postCheck.summary,
+              },
+            }
+          : {}),
       });
     },
   });
@@ -843,7 +923,37 @@ export function registerCoreTools(
         proposalArgs: args,
         proposalId: ctx.proposalId,
       });
-      return JSON.stringify(result);
+      const skillPath =
+        typeof result.path === "string" && result.path.length > 0
+          ? path.isAbsolute(result.path) && services.workspaceRoot
+            ? path.relative(services.workspaceRoot, result.path)
+            : result.path
+          : `skills/${frontmatter.name}/SKILL.md`;
+      const postCheck =
+        result.saved === true
+          ? await postCheckWrittenArtifact(services, {
+              path: skillPath,
+              sessionId: ctx.sessionId,
+              agentId: ctx.agentId,
+              toolName: "skill_write",
+            })
+          : undefined;
+      return JSON.stringify({
+        ...result,
+        ...(postCheck
+          ? {
+              postCheck: {
+                ok: postCheck.ok,
+                status: postCheck.status,
+                path: postCheck.path,
+                artifactSha256: postCheck.artifactSha256,
+                failureClass: postCheck.failureClass,
+                checks: postCheck.checks,
+                summary: postCheck.summary,
+              },
+            }
+          : {}),
+      });
     },
   });
 

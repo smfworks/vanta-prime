@@ -37,6 +37,7 @@ import {
   isSkillLayer,
   parseSkillMarkdown,
   resolveLayeredSkillRoots,
+  validateSkillMarkdown,
 } from "@vanta-prime/skills";
 import {
   PluginManager,
@@ -73,7 +74,9 @@ import { CronScheduler } from "@vanta-prime/scheduler";
 import {
   SnapshotStore,
   Verifier,
+  classifyFailure,
   createProposal,
+  fallbackDirective,
   restoreSnapshot,
   type SnapshotRecord,
 } from "@vanta-prime/verify";
@@ -430,6 +433,12 @@ export async function createGateway(
         new Verifier({
           policy,
           workspaceRoot,
+          skillValidator: (raw, folderName) => {
+            const validated = validateSkillMarkdown(raw, folderName);
+            return validated.ok
+              ? { ok: true }
+              : { ok: false, errors: validated.errors };
+          },
         });
   const runtime = new AgentRuntime({
     workspaceRoot,
@@ -1158,6 +1167,12 @@ export async function createGateway(
     webFetch: options.webFetch,
     snapshots,
     workspaceRoot,
+    verifier,
+    policy,
+    skillValidator: (raw, folderName) => {
+      const validated = validateSkillMarkdown(raw, folderName);
+      return validated.ok ? { ok: true } : { ok: false, errors: validated.errors };
+    },
   });
   registerSkillTools(runtime, {
     skills,
@@ -1432,6 +1447,23 @@ export async function createGateway(
     if (result.saved) {
       broadcast("skillsChanged", { ...skills.getDiscoverySnapshot() });
     }
+    const skillRelPath =
+      typeof result.path === "string" && result.path.length > 0
+        ? path.isAbsolute(result.path)
+          ? path.relative(workspaceRoot, result.path)
+          : result.path
+        : path.join("skills", name, "SKILL.md");
+    const postCheck =
+      result.saved && verifier
+        ? await verifier.postCheck({
+            path: skillRelPath,
+            workspaceRoot,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+            toolName: "skill_write",
+            regulatoryMode: settings.regulatory.enabled,
+          })
+        : undefined;
     sendResult(ws, id, {
       ...result,
       verification: {
@@ -1439,6 +1471,7 @@ export async function createGateway(
         proposalId: proposal.id,
         evidenceSha256: verdict.evidenceSha256,
       },
+      ...(postCheck ? { postCheck } : {}),
     });
   }
 
@@ -1730,6 +1763,14 @@ export async function createGateway(
 
     "audit.verify"(ws, id) {
       sendResult(ws, id, audit.verifyChain());
+    },
+
+    "verify.classifyFailure"(ws, id, params) {
+      const failureClass = classifyFailure(params);
+      sendResult(ws, id, {
+        failureClass,
+        fallback: fallbackDirective(failureClass),
+      });
     },
 
     "integrity.status"(ws, id) {
