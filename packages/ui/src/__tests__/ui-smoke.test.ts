@@ -203,9 +203,10 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Read notes.txt");
     await page.getByRole("button", { name: /Execute/i }).click();
 
-    const pending = page.locator("section", { hasText: "Pending approvals" });
+    const pending = page.locator("#approval-banner");
     await pending.waitFor({ state: "visible", timeout: 10000 });
     const pendingText = await pending.innerText();
+    expect(pendingText).toContain("Pending approvals");
     expect(pendingText).toContain("fs_read");
     expect(pendingText).toContain("notes.txt");
     expect(pendingText).toContain("filesystem.readWorkspace");
@@ -499,4 +500,178 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
 
     expect(pageErrors).toEqual([]);
   }, 90_000);
+
+  it("renders labelled navigation, grouped capabilities, a pinned write preview, and a narrow layout", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-polish-"));
+    const writeBody = "VANTA UI WRITE PREVIEW\nsecond preview line\n";
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "ui-polish-provider",
+      async complete(req) {
+        if (call++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tc-ui-write",
+                name: "fs_write",
+                arguments: { path: "draft.txt", content: writeBody },
+              },
+            ],
+          };
+        }
+        const last = req.messages[req.messages.length - 1];
+        return {
+          content: last?.role === "tool" ? "UI WRITE OK" : "missing",
+          toolCalls: [],
+        };
+      },
+    };
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider,
+      model: "ui-polish-model",
+      approvalTimeoutMs: 15000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    const rail = page.getByRole("navigation", { name: "Console sections" });
+    await rail.waitFor({ state: "visible", timeout: 10000 });
+    for (const label of [
+      "Operator Stream",
+      "Sessions",
+      "Capabilities",
+      "Sources",
+      "Snapshots",
+      "Schedules",
+      "Audit",
+    ]) {
+      await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
+    }
+
+    await rail.getByRole("link", { name: "Audit" }).click();
+    await page.locator("#audit").waitFor({ state: "visible", timeout: 5000 });
+    await expect
+      .poll(async () =>
+        page.locator("#audit").evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          return rect.top < window.innerHeight && rect.bottom > 0;
+        })
+      )
+      .toBe(true);
+
+    await rail.getByRole("link", { name: "Capabilities" }).click();
+    await page.getByRole("heading", { name: "Workspace & Files" }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await page.getByRole("heading", { name: "Execution & Backends" }).waitFor({
+      state: "visible",
+    });
+    await page.getByRole("heading", { name: "Network & Research" }).waitFor({
+      state: "visible",
+    });
+    await page.getByRole("heading", { name: "Autonomy & Self-Modification" }).waitFor({
+      state: "visible",
+    });
+    await page.getByRole("heading", { name: "Channels & Schedules" }).waitFor({
+      state: "visible",
+    });
+
+    await page.getByRole("switch", { name: "Enable Write workspace files" }).click();
+    await page.getByRole("switch", { name: "Disable Write workspace files" }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    const writeCard = page.locator("[data-capability-group='workspace']");
+    await writeCard.locator("select").selectOption("ask");
+
+    await page.getByPlaceholder("Give Vanta Prime a task…").fill("Write draft.txt");
+    await page.getByRole("button", { name: /Execute/i }).click();
+
+    const banner = page.locator("#approval-banner");
+    await banner.waitFor({ state: "visible", timeout: 10000 });
+    const bannerText = await banner.innerText();
+    expect(bannerText).toContain("fs_write");
+    expect(bannerText).toContain("filesystem.writeWorkspace");
+    expect(bannerText).toContain("draft.txt");
+    expect(bannerText).toContain("VANTA UI WRITE PREVIEW");
+    expect(
+      await banner.evaluate((node) => getComputedStyle(node.parentElement!).position)
+    ).toBe("sticky");
+
+    await page.locator("#audit").scrollIntoViewIfNeeded();
+    await expect.poll(async () => banner.isVisible()).toBe(true);
+
+    await banner.getByRole("button", { name: /Approve/i }).click();
+    await banner.waitFor({ state: "detached", timeout: 10000 });
+    await page.getByText("UI WRITE OK", { exact: false }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe(writeBody);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Open navigation" }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    const overflow = await page.evaluate(() => {
+      const root = document.documentElement;
+      return {
+        scrollWidth: root.scrollWidth,
+        clientWidth: root.clientWidth,
+      };
+    });
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    const drawer = page.getByRole("dialog", { name: "Console navigation" });
+    await drawer.waitFor({ state: "visible", timeout: 5000 });
+    await drawer.getByRole("link", { name: "Sessions" }).click();
+    await drawer.waitFor({ state: "hidden", timeout: 5000 });
+    await page.locator("#sessions").waitFor({ state: "visible", timeout: 5000 });
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  }, 90_000);
 });
+

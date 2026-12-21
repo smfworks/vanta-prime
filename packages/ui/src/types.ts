@@ -1,0 +1,172 @@
+import type { WizardProviderEntry } from "./OnboardingWizard.js";
+
+export interface CapMeta {
+  key: string;
+  label: string;
+  description: string;
+  risk: "low" | "medium" | "high";
+  defaultApproval: "ask" | "allow";
+}
+
+export interface CapState {
+  enabled: boolean;
+  approval: "ask" | "allow";
+}
+
+export interface SettingsShape {
+  capabilities: Record<string, CapState>;
+  regulatory: { enabled: boolean; validatedSources: unknown[] };
+  providers?: {
+    activeId?: string;
+    entries?: WizardProviderEntry[];
+  };
+}
+
+export interface SourceShape {
+  id: string;
+  title: string;
+  uri: string;
+  version: string;
+  sha256: string;
+  approvedBy: string;
+  approvedAt: string;
+}
+
+export interface AuditShape {
+  id: number;
+  timestamp: string;
+  toolName: string;
+  hookId: string;
+  outcome: string;
+  code?: string;
+  reason?: string;
+}
+
+export interface CronShape {
+  id: string;
+  name: string;
+  cronExpr: string;
+  timezone: string;
+  prompt: string;
+  regulatoryMode: boolean;
+  targetChannel: string;
+  enabled: boolean;
+  lastRunAt?: string;
+}
+
+export type VerdictChip = "PASS" | "REPAIRED" | "FAIL" | "POST-CHECK FAIL";
+
+export interface StreamItem {
+  id: number;
+  kind: "info" | "reply" | "block" | "delivery" | "error" | "verdict";
+  text: string;
+  chip?: VerdictChip;
+}
+
+export interface PromptResult {
+  output: string;
+  regulatoryPassed?: boolean;
+  blockedTools?: Array<{ toolName: string; code: string; reason: string }>;
+  cancelled?: boolean;
+  stopReason?: string;
+}
+
+export interface TranscriptEntry {
+  sessionId: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  timestamp: string;
+  toolName?: string;
+  verdict?: string;
+}
+
+export interface CapResult {
+  settings?: SettingsShape;
+  effectiveMode?: string;
+}
+
+export interface IngestResult {
+  source: SourceShape;
+  chunkCount: number;
+  sources: SourceShape[];
+}
+
+export interface CronCreateResult {
+  created: boolean;
+  blockedReason?: string;
+  job?: CronShape;
+}
+
+export interface TriggerResult {
+  executed: boolean;
+  delivered: boolean;
+  output?: string;
+  blockedReason?: string;
+}
+
+export interface SnapshotShape {
+  id: string;
+  path: string;
+  beforeSha256: string | null;
+  afterSha256: string | null;
+  proposalId?: string;
+  sessionId: string;
+  toolName: string;
+  createdAt: string;
+  evidenceSha256: string;
+}
+
+export interface RestoreResult {
+  restored: boolean;
+  snapshotId?: string;
+  path?: string;
+  code?: string;
+  reason?: string;
+}
+
+export interface SubagentShape {
+  id: string;
+  role: "worker" | "defender";
+  status: "running" | "completed" | "killed" | "failed";
+  backend: "local" | "docker" | "ssh";
+  capabilities: string[];
+  createdAt: string;
+  killedAt?: string;
+  terminationVerified?: boolean;
+  task: string;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  summary: string;
+  riskLevel: "medium" | "high";
+  agentId?: string;
+  sessionId?: string;
+  backend?: string;
+  source?: string;
+  status?: string;
+  createdAt?: string;
+  expiresAt?: string;
+  diffPreview?: string;
+}
+
+export interface IntegrityLockdownShape {
+  active: boolean;
+  reason: string;
+  detectedAt: string;
+  auditBrokenAtId?: number;
+  badSourceIds?: string[];
+}
+
+export interface IntegrityStatusShape {
+  ok: boolean;
+  lockdown: IntegrityLockdownShape;
+  auditChainValid: boolean;
+  sourcesValid: boolean;
+  brokenAtId: number | null;
+  badSourceIds: string[];
+}
+
+export type ConsoleStatus = "idle" | "connecting" | "online" | "offline";
