@@ -188,6 +188,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "improve" && positional[1] === "probes" && positional[2]) {
     command.push(positional[2]);
   }
+  if (positional[0] === "improve" && positional[1] === "candidates" && positional[2]) {
+    command.push(positional[2]);
+  }
 
   const consumed = command.length;
   return {
@@ -282,6 +285,12 @@ Commands:
                        Kill one running probe
   improve probes kill-all
                        Kill every active probe
+  improve candidates list
+                       List scoped improve candidates
+  improve candidates get <id>
+                       Show one scoped improve candidate
+  improve candidates reject <id>
+                       Reject one scoped improve candidate
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

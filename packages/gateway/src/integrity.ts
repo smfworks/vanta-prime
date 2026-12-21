@@ -126,6 +126,8 @@ export const FORENSIC_RPC_METHODS = new Set([
   "improve.probe.status",
   "improve.probe.kill",
   "improve.probe.killAll",
+  "improve.candidates.list",
+  "improve.candidates.get",
   "integrity.status",
   "integrity.check",
   "snapshot.list",

@@ -85,11 +85,17 @@ import {
   type SnapshotRecord,
 } from "@vanta-prime/verify";
 import {
+  CandidateError,
+  CandidateManager,
   LessonsStore,
   LessonStoreError,
   ProbeRunner,
   ProbeRunnerError,
   validateCandidatePatches,
+  type CandidateChange,
+  type CandidateEvidenceRef,
+  type CandidateProposeInput,
+  type CandidateTargetKind,
   type LessonEvidenceRef,
   type LessonListFilter,
   type LessonScope,
@@ -99,6 +105,7 @@ import {
   type ProbeFixture,
   type ProbeIsolationMode,
   type ProbeRun,
+  type TightenVerifyCheckProposal,
 } from "@vanta-prime/improve";
 import {
   ApprovalBroker,
@@ -398,6 +405,18 @@ export async function createGateway(
   });
   const evidenceStore = new EvidenceStore({ workspaceRoot });
   const evidenceServices = { store: evidenceStore, policy, audit };
+  const verifyStoredEvidence = (ref: { evidenceId: string; evidenceSha256: string; auditHash?: string }): boolean => {
+    const row = evidenceStore.get(ref.evidenceId);
+    if (!row || !row.integrity.ok) return false;
+    if (row.record.evidenceSha256 !== ref.evidenceSha256) return false;
+    if (!evidenceStore.verifyIntegrity(row.record).ok) return false;
+    if (ref.auditHash) {
+      const inEvidence = row.record.auditRefs.some((auditRef) => auditRef.hash === ref.auditHash);
+      const inAudit = audit.tail(200).some((event) => event.entryHash === ref.auditHash);
+      if (!inEvidence && !inAudit) return false;
+    }
+    return true;
+  };
   const lessonsStore = new LessonsStore({
     workspaceRoot,
     snapshots,
@@ -408,18 +427,19 @@ export async function createGateway(
       agentId: "operator",
       toolName: "improve.lessons",
     }),
-    verifyEvidence: (ref) => {
-      const row = evidenceStore.get(ref.evidenceId);
-      if (!row || !row.integrity.ok) return false;
-      if (row.record.evidenceSha256 !== ref.evidenceSha256) return false;
-      if (!evidenceStore.verifyIntegrity(row.record).ok) return false;
-      if (ref.auditHash) {
-        const inEvidence = row.record.auditRefs.some((auditRef) => auditRef.hash === ref.auditHash);
-        const inAudit = audit.tail(200).some((event) => event.entryHash === ref.auditHash);
-        if (!inEvidence && !inAudit) return false;
-      }
-      return true;
-    },
+    verifyEvidence: verifyStoredEvidence,
+  });
+  const candidateManager = new CandidateManager({
+    workspaceRoot,
+    snapshots,
+    audit,
+    isLockdownActive: () => lockdown.active,
+    scrubFn: createPolicyScrubber(policy, {
+      sessionId: "gateway",
+      agentId: "operator",
+      toolName: "improve.candidates",
+    }),
+    verifyEvidence: verifyStoredEvidence,
   });
   const evidenceJobs: Array<Promise<unknown>> = [];
   const enqueueEvidence = (
@@ -1835,6 +1855,122 @@ export async function createGateway(
     );
   }
 
+  function parseCandidateEvidenceRefs(value: unknown): CandidateEvidenceRef[] {
+    if (!Array.isArray(value)) return [];
+    const refs: CandidateEvidenceRef[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const row = item as Record<string, unknown>;
+      if (typeof row.evidenceId !== "string" || typeof row.evidenceSha256 !== "string") {
+        continue;
+      }
+      refs.push({
+        evidenceId: row.evidenceId.trim(),
+        evidenceSha256: row.evidenceSha256.trim(),
+      });
+    }
+    return refs;
+  }
+
+  function parseTightenCheck(value: unknown): TightenVerifyCheckProposal | undefined {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new CandidateError("INVALID_CANDIDATE", "tightenCheck must be an object.");
+    }
+    const row = value as Record<string, unknown>;
+    const proposal: TightenVerifyCheckProposal = {
+      checkId: typeof row.checkId === "string" ? row.checkId : "",
+      description: typeof row.description === "string" ? row.description : "",
+      targetTool: typeof row.targetTool === "string" ? row.targetTool : "",
+      assertion: (typeof row.assertion === "string"
+        ? row.assertion
+        : "") as TightenVerifyCheckProposal["assertion"],
+      tightenOnly: true,
+    };
+    if (typeof row.value === "string" || typeof row.value === "number") {
+      proposal.value = row.value;
+    }
+    if (row.tightenOnly !== true) {
+      proposal.tightenOnly = true;
+      throw new CandidateError(
+        "INVALID_CANDIDATE",
+        "tightenCheck.tightenOnly must be true."
+      );
+    }
+    return proposal;
+  }
+
+  function parseCandidateProposeInput(params: Record<string, unknown>): CandidateProposeInput {
+    const targetKind = typeof params.targetKind === "string" ? params.targetKind : "";
+    const input: CandidateProposeInput = {
+      targetKind: targetKind as CandidateTargetKind,
+      targetPath: typeof params.targetPath === "string" ? params.targetPath : "",
+      candidateContent:
+        typeof params.candidateContent === "string" ? params.candidateContent : "",
+      evidenceRefs: parseCandidateEvidenceRefs(params.evidenceRefs),
+    };
+    if (Array.isArray(params.lessonIds)) {
+      input.lessonIds = params.lessonIds.filter((item): item is string => typeof item === "string");
+    }
+    const tightenCheck = parseTightenCheck(params.tightenCheck);
+    if (tightenCheck) input.tightenCheck = tightenCheck;
+    if (typeof params.priorProseFailureCount === "number") {
+      input.priorProseFailureCount = params.priorProseFailureCount;
+    }
+    return input;
+  }
+
+  function sendCandidateError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown
+  ): void {
+    if (err instanceof CandidateError) {
+      const code = err.message.includes("INTEGRITY_LOCKDOWN") ? -32001 : -32602;
+      sendError(ws, id, code, err.message);
+      return;
+    }
+    sendError(
+      ws,
+      id,
+      -32603,
+      err instanceof Error ? err.message : "Candidate operation failed."
+    );
+  }
+
+  function auditCandidate(
+    ws: WebSocket,
+    toolName: string,
+    code: string,
+    candidate: CandidateChange | { candidateId?: string; targetPath?: string; status?: string },
+    outcome: "allow" | "block" = "allow"
+  ): void {
+    audit.append({
+      sessionId: "gateway",
+      agentId: originFor(ws),
+      toolName,
+      hookId: "improve",
+      outcome,
+      code,
+      reason: JSON.stringify({
+        candidateId: candidate.candidateId ?? null,
+        targetPath: candidate.targetPath ?? null,
+        status: candidate.status ?? null,
+      }),
+    });
+  }
+
+  function defaultCandidateFixtures(candidate: CandidateChange): ProbeFixture[] {
+    const quoted = candidate.targetPath.replaceAll("'", "");
+    return [
+      {
+        id: "candidate-target-present",
+        description: "candidate target remains readable in the isolated copy",
+        command: `test -f '${quoted}' || test ! -e '${quoted}'`,
+      },
+    ];
+  }
+
   function auditProbe(
     ws: WebSocket,
     toolName: string,
@@ -2446,6 +2582,195 @@ export async function createGateway(
         sendResult(ws, id, result);
       } catch (err: unknown) {
         sendProbeError(ws, id, err);
+      }
+    },
+
+    async "improve.candidates.propose"(ws, id, params) {
+      try {
+        if (lockdown.active) {
+          throw new CandidateError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: candidate propose refused."
+          );
+        }
+        const input = parseCandidateProposeInput(params);
+        const candidate = await candidateManager.propose(input);
+        broadcast("improve.candidate.updated", { candidate });
+        if (candidate.status === "validated") {
+          auditCandidate(ws, "improve.candidates.propose", "IMPROVE_CANDIDATE_PROPOSED", candidate);
+        } else {
+          auditCandidate(
+            ws,
+            "improve.candidates.propose",
+            "IMPROVE_CANDIDATE_VALIDATION_FAILED",
+            candidate,
+            "block"
+          );
+        }
+        sendResult(ws, id, { candidate });
+      } catch (err: unknown) {
+        if (err instanceof CandidateError) {
+          auditCandidate(
+            ws,
+            "improve.candidates.propose",
+            "IMPROVE_CANDIDATE_REJECTED",
+            {
+              targetPath: typeof params.targetPath === "string" ? params.targetPath : undefined,
+              status: "rejected",
+            },
+            "block"
+          );
+        }
+        sendCandidateError(ws, id, err);
+      }
+    },
+
+    async "improve.candidates.retry"(ws, id, params) {
+      const candidateId =
+        typeof params.candidateId === "string" ? params.candidateId.trim() : "";
+      const revisedContent =
+        typeof params.candidateContent === "string"
+          ? params.candidateContent
+          : typeof params.revisedContent === "string"
+            ? params.revisedContent
+            : "";
+      if (!candidateId) {
+        sendError(ws, id, -32602, "candidateId is required.");
+        return;
+      }
+      try {
+        if (lockdown.active) {
+          throw new CandidateError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: candidate retry refused."
+          );
+        }
+        const candidate = await candidateManager.retryValidation(candidateId, revisedContent);
+        broadcast("improve.candidate.updated", { candidate });
+        if (candidate.status === "fallback") {
+          auditCandidate(ws, "improve.candidates.retry", "IMPROVE_CANDIDATE_FALLBACK", candidate, "block");
+        } else if (candidate.status === "validated") {
+          auditCandidate(ws, "improve.candidates.retry", "IMPROVE_CANDIDATE_PROPOSED", candidate);
+        } else {
+          auditCandidate(
+            ws,
+            "improve.candidates.retry",
+            "IMPROVE_CANDIDATE_VALIDATION_FAILED",
+            candidate,
+            "block"
+          );
+        }
+        sendResult(ws, id, { candidate });
+      } catch (err: unknown) {
+        sendCandidateError(ws, id, err);
+      }
+    },
+
+    async "improve.candidates.probe"(ws, id, params) {
+      const candidateId =
+        typeof params.candidateId === "string" ? params.candidateId.trim() : "";
+      if (!candidateId) {
+        sendError(ws, id, -32602, "candidateId is required.");
+        return;
+      }
+      try {
+        if (lockdown.active) {
+          throw new CandidateError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: candidate probe refused."
+          );
+        }
+        const current = candidateManager.get(candidateId);
+        if (!current) {
+          throw new CandidateError("CANDIDATE_NOT_FOUND", `Unknown candidate '${candidateId}'.`);
+        }
+        if (current.status !== "validated") {
+          throw new CandidateError(
+            "INVALID_CANDIDATE",
+            `Candidate '${candidateId}' must be validated before probing.`
+          );
+        }
+        const fixtures =
+          params.fixtures === undefined
+            ? defaultCandidateFixtures(current)
+            : parseProbeFixtures(params.fixtures);
+        const isolation = parseProbeIsolation(params.isolation);
+        const budget = parseProbeBudget(params.budget);
+        const candidatePatches =
+          current.targetKind === "tighten_verify_check"
+            ? []
+            : validateCandidatePatches([
+                { path: current.targetPath, content: current.candidateContent },
+              ]);
+        const probe = await probeRunner!.run({
+          fixtures,
+          candidatePatches,
+          isolation,
+          budget,
+          evidenceRefs: current.evidenceRefs.map((ref) => ref.evidenceId),
+        });
+        const candidate = candidateManager.attachProbeResult(candidateId, probe);
+        broadcast("improve.candidate.updated", { candidate });
+        auditCandidate(
+          ws,
+          "improve.candidates.probe",
+          candidate.status === "probed" ? "IMPROVE_CANDIDATE_PROBED" : "IMPROVE_CANDIDATE_REJECTED",
+          candidate,
+          candidate.status === "probed" ? "allow" : "block"
+        );
+        sendResult(ws, id, { candidate, probe });
+      } catch (err: unknown) {
+        if (err instanceof ProbeRunnerError) {
+          sendProbeError(ws, id, err);
+          return;
+        }
+        sendCandidateError(ws, id, err);
+      }
+    },
+
+    "improve.candidates.list"(ws, id) {
+      sendResult(ws, id, { candidates: candidateManager.list() });
+    },
+
+    "improve.candidates.get"(ws, id, params) {
+      const candidateId =
+        typeof params.candidateId === "string" ? params.candidateId.trim() : "";
+      if (!candidateId) {
+        sendError(ws, id, -32602, "candidateId is required.");
+        return;
+      }
+      const candidate = candidateManager.get(candidateId);
+      if (!candidate) {
+        sendError(ws, id, -32602, `Unknown candidate '${candidateId}'.`);
+        return;
+      }
+      sendResult(ws, id, { candidate });
+    },
+
+    "improve.candidates.reject"(ws, id, params) {
+      const candidateId =
+        typeof params.candidateId === "string" ? params.candidateId.trim() : "";
+      const reason =
+        typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "rejected by operator";
+      if (!candidateId) {
+        sendError(ws, id, -32602, "candidateId is required.");
+        return;
+      }
+      try {
+        if (lockdown.active) {
+          throw new CandidateError(
+            "INTEGRITY_LOCKDOWN",
+            "INTEGRITY_LOCKDOWN: candidate reject refused."
+          );
+        }
+        const candidate = candidateManager.reject(candidateId, reason);
+        broadcast("improve.candidate.updated", { candidate });
+        auditCandidate(ws, "improve.candidates.reject", "IMPROVE_CANDIDATE_REJECTED", candidate, "block");
+        sendResult(ws, id, { candidate });
+      } catch (err: unknown) {
+        sendCandidateError(ws, id, err);
       }
     },
 
