@@ -1,5 +1,7 @@
 # Vanta Prime
 
+[![CI](https://github.com/smfworks/vanta-prime/actions/workflows/ci.yml/badge.svg)](https://github.com/smfworks/vanta-prime/actions/workflows/ci.yml)
+
 <p align="center">
   <img src="docs/assets/vanta-prime-hero.jpg" alt="Vanta Prime by SMF Works: a matte black sphere above a glowing blue pedestal, with pillars for local-first Linux native, secure-by-default, and autonomous agents." width="100%">
 </p>
