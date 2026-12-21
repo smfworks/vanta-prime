@@ -14,6 +14,7 @@ describe("CallerOrigin", () => {
       "verifier",
       "defender:1",
       "defender:watch-2",
+      "channel:ops",
     ];
     for (const origin of accepted) {
       expect(isCallerOrigin(origin)).toBe(true);

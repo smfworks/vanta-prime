@@ -42,7 +42,12 @@ export interface ToolPolicyHook {
   afterToolCall?(
     ctx: ToolResultContext,
     settings: VantaSecuritySettings
-  ): Promise<{ redactedOutput?: string; auditFlags?: string[] }>;
+  ): Promise<{
+    redactedOutput?: string;
+    auditFlags?: string[];
+    blocked?: boolean;
+    reason?: string;
+  }>;
 }
 
 export interface PolicyVerdict {
@@ -529,8 +534,17 @@ export class PolicyEngine {
   }
 
   registerHook(hook: ToolPolicyHook): void {
+    this.hooks = this.hooks.filter((existing) => existing.id !== hook.id);
     this.hooks.push(hook);
     this.hooks.sort((a, b) => a.priority - b.priority);
+  }
+
+  unregisterHook(hookId: string): void {
+    this.hooks = this.hooks.filter((hook) => hook.id !== hookId);
+  }
+
+  listHooks(): ToolPolicyHook[] {
+    return [...this.hooks];
   }
 
   updateSettings(next: VantaSecuritySettings): void {
@@ -558,6 +572,13 @@ export class PolicyEngine {
     options: PolicyEvaluateOptions = {}
   ): Promise<PolicyVerdict> {
     let currentArgs = { ...ctx.args };
+    let pendingApproval:
+      | {
+          hookId: string;
+          summary: string;
+          riskLevel: "medium" | "high";
+        }
+      | undefined;
 
     for (const hook of this.hooks) {
       if (!hook.beforeToolCall) continue;
@@ -621,25 +642,28 @@ export class PolicyEngine {
         if (options.approvalSatisfied) {
           continue;
         }
-        this.audit.append({
-          sessionId: ctx.sessionId,
-          agentId: ctx.agentId,
-          toolName: ctx.toolName,
-          hookId: hook.id,
-          outcome: "require_approval",
-          code: "APPROVAL_REQUIRED",
-          reason: decision.summary,
-        });
-        return {
-          action: "require_approval",
-          args: currentArgs,
-          approval: {
+        if (!pendingApproval) {
+          pendingApproval = {
             hookId: hook.id,
-            capability: ctx.requiredCapability ?? ctx.requiredCapabilities?.[0],
             summary: decision.summary,
             riskLevel: decision.riskLevel,
-          },
-        };
+          };
+          this.audit.append({
+            sessionId: ctx.sessionId,
+            agentId: ctx.agentId,
+            toolName: ctx.toolName,
+            hookId: hook.id,
+            outcome: "require_approval",
+            code: "APPROVAL_REQUIRED",
+            reason: decision.summary,
+          });
+        } else if (decision.riskLevel === "high") {
+          pendingApproval = {
+            ...pendingApproval,
+            riskLevel: "high",
+          };
+        }
+        continue;
       }
 
       if (decision.action === "modify") {
@@ -654,6 +678,19 @@ export class PolicyEngine {
           reason: decision.note,
         });
       }
+    }
+
+    if (pendingApproval) {
+      return {
+        action: "require_approval",
+        args: currentArgs,
+        approval: {
+          hookId: pendingApproval.hookId,
+          capability: ctx.requiredCapability ?? ctx.requiredCapabilities?.[0],
+          summary: pendingApproval.summary,
+          riskLevel: pendingApproval.riskLevel,
+        },
+      };
     }
 
     this.audit.append({
@@ -684,6 +721,21 @@ export class PolicyEngine {
           hook.afterToolCall({ ...ctx, output: current }, this.settings),
           this.hookTimeoutMs
         );
+        if (result.blocked) {
+          this.audit.append({
+            sessionId: ctx.sessionId,
+            agentId: ctx.agentId,
+            toolName: ctx.toolName,
+            hookId: hook.id,
+            outcome: "block",
+            code: "PLUGIN_OUTPUT_BLOCKED",
+            reason: result.reason ?? "Policy hook blocked tool output.",
+          });
+          return {
+            output: "[output withheld: policy hook blocked]",
+            auditFlags: [...flags, "output_blocked"],
+          };
+        }
         if (typeof result.redactedOutput === "string") {
           current = result.redactedOutput;
         }

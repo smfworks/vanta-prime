@@ -70,6 +70,11 @@ export interface RegisteredTool {
   verify?: ToolVerifyFn;
   /** Deterministic post-execution property check. */
   postVerify?: ToolPostVerifyFn;
+  /**
+   * When true, an otherwise-allowed policy verdict is upgraded to ask.
+   * Plugin tools without verify declarations set this.
+   */
+  askOnly?: boolean;
 }
 
 export interface TokenUsage {

@@ -26,6 +26,8 @@ import {
   type PluginHealthReport,
 } from "./supervisor.js";
 import { scrubHostError } from "./stderrBuffer.js";
+import { PluginExtensionRegistry } from "./extensions.js";
+import type { PluginToolDescriptor } from "./extensionTypes.js";
 
 export interface PluginManagerOptions {
   stateDir: string;
@@ -136,6 +138,7 @@ function inspectRecord(record: PluginRecord): PluginInspectResult {
 export class PluginManager {
   readonly registry: PluginRegistry;
   readonly hosts: PluginHostSupervisor;
+  readonly extensions: PluginExtensionRegistry;
   private readonly audit: Pick<AuditLog, "append">;
   private readonly getSettings: () => VantaSecuritySettings;
   private readonly sessionId: string;
@@ -148,6 +151,7 @@ export class PluginManager {
     this.sessionId = options.sessionId ?? "plugins";
     this.extraRedactionSecrets = options.host?.extraRedactionSecrets ?? [];
     this.registry.ensureLayout();
+    this.extensions = new PluginExtensionRegistry(this.audit, this.sessionId);
     this.hosts = new PluginHostSupervisor({
       stateDir: options.stateDir,
       ...options.host,
@@ -272,8 +276,12 @@ export class PluginManager {
       this.registry.upsert(next);
       try {
         await this.hosts.start(next);
+        await this.extensions.activate(next, (pluginId, method, params) =>
+          this.hosts.call(pluginId, method, params)
+        );
       } catch (err: unknown) {
         const reason = this.scrub(pluginErrorMessage(err));
+        this.extensions.deactivate(id, actor);
         await this.autoDisable(id, reason, "activate_failed", actor);
         throw err instanceof PluginError
           ? err
@@ -307,6 +315,7 @@ export class PluginManager {
         `Plugin '${id}' is not active.`
       );
     }
+    this.extensions.deactivate(id, actor);
     await this.hosts.stop(id);
     const now = new Date().toISOString();
     const next: PluginRecord = {
@@ -367,7 +376,11 @@ export class PluginManager {
       if (this.hosts.isRunning(record.id)) continue;
       try {
         await this.hosts.start(record);
+        await this.extensions.activate(record, (pluginId, method, params) =>
+          this.hosts.call(pluginId, method, params)
+        );
       } catch (err: unknown) {
+        this.extensions.deactivate(record.id);
         await this.autoDisable(record.id, this.scrub(pluginErrorMessage(err)), "activate_failed");
       }
     }
@@ -383,6 +396,41 @@ export class PluginManager {
       throw new PluginError("PLUGIN_NOT_ACTIVE", `Plugin '${id}' is not active.`);
     }
     return this.hosts.call(id, method, params);
+  }
+
+  async executeTool(
+    toolName: string,
+    args: Record<string, unknown>
+  ): Promise<string> {
+    const tool = this.extensions.tools.get(toolName);
+    if (!tool) {
+      throw new PluginError(
+        "PLUGIN_TOOL_UNDECLARED",
+        `Plugin tool '${toolName}' is not registered.`
+      );
+    }
+    const record = this.registry.require(tool.pluginId);
+    if (record.state !== "active") {
+      throw new PluginError(
+        "PLUGIN_NOT_ACTIVE",
+        `Plugin '${tool.pluginId}' is not active.`
+      );
+    }
+    this.extensions.tools.assertExecutable(record, toolName, args);
+    const result = await this.hosts.call(record.id, "tools.execute", {
+      name: toolName,
+      args,
+    });
+    if (typeof result === "string") return result;
+    if (result && typeof result === "object" && "output" in result) {
+      const output = (result as { output: unknown }).output;
+      return typeof output === "string" ? output : JSON.stringify(output ?? null);
+    }
+    return JSON.stringify(result ?? null);
+  }
+
+  listAskOnlyTools(): PluginToolDescriptor[] {
+    return this.extensions.tools.list().filter((tool) => tool.askOnly);
   }
 
   private async checkOneHealth(record: PluginRecord): Promise<PluginHealthReport> {
@@ -425,6 +473,7 @@ export class PluginManager {
     const record = this.registry.get(id);
     if (!record) return;
     const scrubbed = this.scrub(reason);
+    this.extensions.deactivate(id, actor);
     await this.hosts.stop(id);
     if (record.state !== "active" && record.lastError === scrubbed) {
       return;

@@ -4,6 +4,7 @@ export type ConsoleSectionId =
   | "capabilities"
   | "sources"
   | "skills"
+  | "plugins"
   | "snapshots"
   | "scheduler"
   | "subagents"
@@ -21,6 +22,7 @@ export const CONSOLE_SECTIONS: readonly ConsoleSection[] = [
   { id: "capabilities", label: "Capabilities", href: "#capabilities" },
   { id: "sources", label: "Sources", href: "#sources" },
   { id: "skills", label: "Skills", href: "#skills" },
+  { id: "plugins", label: "Plugins", href: "#plugins" },
   { id: "snapshots", label: "Snapshots", href: "#snapshots" },
   { id: "scheduler", label: "Schedules", href: "#scheduler" },
   { id: "subagents", label: "Subagents", href: "#subagents" },

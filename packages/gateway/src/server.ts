@@ -40,9 +40,14 @@ import {
 } from "@vanta-prime/skills";
 import {
   PluginManager,
+  handleUiBridgeMessage,
   isPluginError,
   type PluginPermissions,
 } from "@vanta-prime/plugins";
+import {
+  createPluginBindingState,
+  syncPluginRuntimeBindings,
+} from "./pluginBindings.js";
 import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
 import {
   AgentRuntime,
@@ -335,6 +340,7 @@ export async function createGateway(
   const policy = new PolicyEngine(settings, {
     audit,
     redactionSecrets,
+    hookTimeoutMs: 8_000,
   });
   const clients = new Set<WebSocket>();
 
@@ -1095,6 +1101,16 @@ export async function createGateway(
     policy,
     isRegulatoryMode: () => settings.regulatory.enabled,
   });
+  const pluginBindings = createPluginBindingState();
+  const syncPlugins = (): void => {
+    syncPluginRuntimeBindings({
+      runtime,
+      policy,
+      plugins,
+      state: pluginBindings,
+    });
+  };
+  syncPlugins();
 
   snapshotTakenHook = (snapshot) => {
     broadcast("snapshot.taken", { snapshot });
@@ -1910,6 +1926,7 @@ export async function createGateway(
           approvedPermissions,
           actor: originFor(ws),
         });
+        syncPlugins();
         sendResult(ws, id, { ok: true, plugin, review });
       } catch (err: unknown) {
         sendPluginError(ws, id, err);
@@ -1927,6 +1944,7 @@ export async function createGateway(
           reason: typeof params.reason === "string" ? params.reason : "operator_disabled",
           actor: originFor(ws),
         });
+        syncPlugins();
         sendResult(ws, id, { ok: true, plugin });
       } catch (err: unknown) {
         sendPluginError(ws, id, err);
@@ -1941,6 +1959,7 @@ export async function createGateway(
       }
       try {
         const result = await plugins.remove(pluginId, { actor: originFor(ws) });
+        syncPlugins();
         sendResult(ws, id, { ok: true, ...result });
       } catch (err: unknown) {
         sendPluginError(ws, id, err);
@@ -1951,8 +1970,71 @@ export async function createGateway(
       const pluginId = typeof params.id === "string" ? params.id.trim() : "";
       try {
         const reports = await plugins.checkHealth(pluginId || undefined);
+        syncPlugins();
         const ok = reports.every((report) => report.ok);
         sendResult(ws, id, { ok, reports });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    "plugins.extensions"(ws, id) {
+      sendResult(ws, id, { ok: true, extensions: plugins.extensions.snapshot() });
+    },
+
+    "plugins.providers.list"(ws, id) {
+      sendResult(ws, id, {
+        ok: true,
+        providers: plugins.extensions.providers.list(),
+      });
+    },
+
+    "plugins.ui.list"(ws, id) {
+      sendResult(ws, id, { ok: true, panels: plugins.extensions.ui.list() });
+    },
+
+    "plugins.ui.get"(ws, id, params) {
+      const pluginId = typeof params.pluginId === "string" ? params.pluginId.trim() : "";
+      const panelId =
+        typeof params.panelId === "string"
+          ? params.panelId.trim()
+          : typeof params.id === "string"
+            ? params.id.trim()
+            : "";
+      if (!pluginId || !panelId) {
+        sendError(ws, id, -32602, "pluginId and panelId are required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, {
+          ok: true,
+          panel: plugins.extensions.ui.get(pluginId, panelId),
+        });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    "plugins.ui.message"(ws, id, params) {
+      const pluginId = typeof params.pluginId === "string" ? params.pluginId.trim() : "";
+      const panelId = typeof params.panelId === "string" ? params.panelId.trim() : "";
+      const method = typeof params.method === "string" ? params.method.trim() : "";
+      if (!pluginId || !panelId || !method) {
+        sendError(ws, id, -32602, "pluginId, panelId, and method are required.");
+        return;
+      }
+      try {
+        const panel = plugins.extensions.ui.find(pluginId, panelId);
+        if (!panel) {
+          sendResult(ws, id, {
+            ok: false,
+            code: "PLUGIN_EXTENSION_INVALID",
+            error: `UI panel '${panelId}' is not active.`,
+          });
+          return;
+        }
+        const result = handleUiBridgeMessage(panel, method, params.params);
+        sendResult(ws, id, { ok: true, result });
       } catch (err: unknown) {
         sendPluginError(ws, id, err);
       }
