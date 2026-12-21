@@ -6,10 +6,12 @@ import {
   AuditLog,
   SettingsStore,
   listProviders,
+  listProviderRoles,
   loadDefaultSettings,
   resolveActiveProvider,
   testProviderConnection,
 } from "@vanta-prime/policy";
+import { ProviderRegistry } from "@vanta-prime/backends";
 import { SnapshotStore, restoreSnapshot } from "@vanta-prime/verify";
 import {
   resolveLayeredSkillRoots,
@@ -523,7 +525,10 @@ async function cmdProvidersList(layout: HomeLayout, flags: CliFlags): Promise<nu
       model: active.model,
       source: active.source,
       secretStatus: active.secretStatus,
+      roles: active.roles,
+      declaredHosts: active.declaredHosts,
     },
+    fallbackChains: listed.fallbackChains,
     entries: listed.entries,
   };
   if (flags.json) {
@@ -534,7 +539,24 @@ async function cmdProvidersList(layout: HomeLayout, flags: CliFlags): Promise<nu
   for (const entry of listed.entries) {
     const marker = entry.id === listed.activeId ? "*" : " ";
     printLine(
-      `${marker} ${entry.id}  ${entry.label}  ${entry.kind}  ${entry.model}  secret=${entry.secretStatus}`
+      `${marker} ${entry.id}  ${entry.label}  ${entry.kind}  ${entry.model}  roles=${entry.roles.join(",")}  secret=${entry.secretStatus}`
+    );
+  }
+  return 0;
+}
+
+async function cmdProvidersRoles(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const settings = loadHomeSettings(layout);
+  const listed = listProviderRoles(settings);
+  if (flags.json) {
+    printJson({ ok: true, home: layout.home, ...listed });
+    return 0;
+  }
+  for (const [role, info] of Object.entries(listed.roles)) {
+    printLine(
+      `${role}: chain=${info.chain.join(" -> ") || "(none)"} providers=${info.providers.join(",") || "(none)"}`
     );
   }
   return 0;
@@ -565,10 +587,18 @@ async function cmdProvidersTest(
       secretStatus: resolved.secretStatus,
     });
   }
+  if (resolved.kind !== "mock") {
+    const registry = ProviderRegistry.fromSettings(settings, {
+      homeDir: layout.home,
+      env: process.env,
+    });
+    const entry = registry.get(resolved.id);
+    if (entry) registry.assertDeclaredHost(entry, resolved.baseUrl);
+  }
   const result = await testProviderConnection({
     baseUrl: resolved.baseUrl,
     model: resolved.model,
-    kind: resolved.kind,
+    kind: resolved.kind === "mock" ? "mock" : "openai-compatible",
     apiKey: resolved.apiKey,
     timeoutMs: resolved.timeoutMs ?? 5_000,
   });
@@ -865,6 +895,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdAuditVerify(layout, flags);
       case "providers list":
         return await cmdProvidersList(layout, flags);
+      case "providers roles":
+        return await cmdProvidersRoles(layout, flags);
       case "providers test":
         return await cmdProvidersTest(layout, flags, rest);
       case "rollback":
@@ -966,7 +998,10 @@ export async function runCli(argv: string[]): Promise<number> {
       case "audit":
         return fail("Usage: vanta audit verify", flags.json);
       case "providers":
-        return fail("Usage: vanta providers list | vanta providers test [id]", flags.json);
+        return fail(
+          "Usage: vanta providers list | vanta providers roles | vanta providers test [id]",
+          flags.json
+        );
       case "skills":
         return fail("Usage: vanta skills validate [path]", flags.json);
       case "plugins":

@@ -26,15 +26,17 @@ import {
   type VerificationVerdict,
   type Verifier,
 } from "@vanta-prime/verify";
-import type {
-  ChatMessage,
-  ExecutionBackendName,
-  LlmCompletionResponse,
-  LlmProvider,
-  RegisteredTool,
-  TokenUsage,
-  ToolCall,
-  ToolExecutionContext,
+import {
+  formatImageAuditSummary,
+  type ChatContentPart,
+  type ChatMessage,
+  type ExecutionBackendName,
+  type LlmCompletionResponse,
+  type LlmProvider,
+  type RegisteredTool,
+  type TokenUsage,
+  type ToolCall,
+  type ToolExecutionContext,
 } from "./types.js";
 import {
   evaluateSkillAllowedTools,
@@ -266,6 +268,8 @@ export interface RunTurnParams {
   sessionId: string;
   agentId?: string;
   userPrompt: string;
+  /** Optional multimodal parts for the current user turn. Image payloads are not persisted. */
+  userParts?: ChatContentPart[];
   settings: VantaSecuritySettings;
   /** Source label for nested approvals requested inside tool execution. */
   approvalSource?: string;
@@ -313,6 +317,17 @@ export interface TurnHooks {
     result?: string;
     error?: string;
   }) => void | Promise<void>;
+}
+
+function persistableUserContent(params: RunTurnParams): string {
+  const summaries =
+    params.userParts
+      ?.filter((part) => part.type === "image")
+      .map((part) =>
+        part.type === "image" ? formatImageAuditSummary(part) : ""
+      )
+      .filter(Boolean) ?? [];
+  return [params.userPrompt, ...summaries].filter((part) => part.trim()).join("\n");
 }
 
 export class AgentRuntime {
@@ -645,7 +660,12 @@ export class AgentRuntime {
 
     const priorHistory = await this.loadPriorHistory(params);
 
-    await this.persistTurn(params, agentId, "user", params.userPrompt);
+    await this.persistTurn(
+      params,
+      agentId,
+      "user",
+      persistableUserContent(params)
+    );
 
     if (params.signal?.aborted) {
       return this.finishCancelled(
@@ -737,7 +757,11 @@ export class AgentRuntime {
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
       ...priorHistory,
-      { role: "user", content: params.userPrompt },
+      {
+        role: "user",
+        content: params.userPrompt,
+        ...(params.userParts?.length ? { parts: params.userParts } : {}),
+      },
     ];
 
     const toolSpecs = this.listTurnTools(params.extraTools, params.omitTools).map((t) => ({

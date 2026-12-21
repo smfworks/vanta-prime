@@ -378,6 +378,12 @@ export function applySettingsPatch(
       ? {
           activeId: patch.providers.activeId ?? current.providers.activeId,
           entries: patch.providers.entries ?? current.providers.entries,
+          fallbackChains:
+            patch.providers.fallbackChains ??
+            (patch.providers.entries || patch.providers.activeId
+              ? undefined
+              : current.providers.fallbackChains),
+          multimodal: patch.providers.multimodal ?? current.providers.multimodal,
         }
       : current.providers,
   };

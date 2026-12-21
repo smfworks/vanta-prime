@@ -17,9 +17,17 @@ export class MockProvider implements LlmProvider {
 
   async complete(req: LlmCompletionRequest): Promise<LlmCompletionResponse> {
     const last = req.messages[req.messages.length - 1];
+    const imageNote = last?.parts
+      ?.filter((part) => part.type === "image")
+      .map((part) =>
+        part.type === "image"
+          ? ` image:${part.mimeType}:${part.imageSha256.slice(0, 12)}`
+          : ""
+      )
+      .join("");
     const content =
       last?.role === "user"
-        ? `mock:${req.model}:${last.content}`
+        ? `mock:${req.model}:${last.content}${imageNote ?? ""}`
         : `mock:${req.model}`;
     req.onTextDelta?.(content);
     return { content, toolCalls: [] };
