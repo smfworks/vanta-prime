@@ -14,6 +14,7 @@
     "dev:gateway": "pnpm --filter @vanta-prime/gateway dev",
     "dev:acp": "pnpm --filter @vanta-prime/acp-server dev",
     "dev:ui": "pnpm --filter @vanta-prime/ui dev",
+    "vanta": "node packages/cli/dist/bin.js",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:ui-smoke": "pnpm --filter @vanta-prime/ui build && VANTA_UI_SMOKE=1 vitest run packages/ui/src/__tests__/ui-smoke.test.ts",

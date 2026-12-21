@@ -1,0 +1,173 @@
+export interface CliFlags {
+  home?: string;
+  port?: number;
+  host: string;
+  json: boolean;
+  help: boolean;
+  force: boolean;
+  showToken: boolean;
+  foreground: boolean;
+  restart: boolean;
+  list: boolean;
+  db?: string;
+}
+
+export interface ParsedArgs {
+  command: string[];
+  flags: CliFlags;
+  rest: string[];
+}
+
+const DEFAULT_HOST = "127.0.0.1";
+
+function takeValue(argv: string[], index: number, flag: string): string {
+  const value = argv[index + 1];
+  if (!value || value.startsWith("-")) {
+    throw new Error(`Missing value for ${flag}.`);
+  }
+  return value;
+}
+
+export function parseArgs(argv: string[]): ParsedArgs {
+  const flags: CliFlags = {
+    host: DEFAULT_HOST,
+    json: false,
+    help: false,
+    force: false,
+    showToken: false,
+    foreground: false,
+    restart: false,
+    list: false,
+  };
+  const positional: string[] = [];
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--") {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === "-h" || arg === "--help") {
+      flags.help = true;
+      continue;
+    }
+    if (arg === "--json") {
+      flags.json = true;
+      continue;
+    }
+    if (arg === "--force") {
+      flags.force = true;
+      continue;
+    }
+    if (arg === "--show-token") {
+      flags.showToken = true;
+      continue;
+    }
+    if (arg === "--foreground") {
+      flags.foreground = true;
+      continue;
+    }
+    if (arg === "--restart") {
+      flags.restart = true;
+      continue;
+    }
+    if (arg === "--list") {
+      flags.list = true;
+      continue;
+    }
+    if (arg === "--home") {
+      flags.home = takeValue(argv, i, "--home");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--home=")) {
+      flags.home = arg.slice("--home=".length);
+      continue;
+    }
+    if (arg === "--port") {
+      flags.port = parsePort(takeValue(argv, i, "--port"));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--port=")) {
+      flags.port = parsePort(arg.slice("--port=".length));
+      continue;
+    }
+    if (arg === "--host") {
+      flags.host = takeValue(argv, i, "--host");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--host=")) {
+      flags.host = arg.slice("--host=".length);
+      continue;
+    }
+    if (arg === "--db") {
+      flags.db = takeValue(argv, i, "--db");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--db=")) {
+      flags.db = arg.slice("--db=".length);
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+    positional.push(arg);
+  }
+
+  const command: string[] = [];
+  if (positional[0]) command.push(positional[0]);
+  if (positional[0] === "token" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "audit" && positional[1]) command.push(positional[1]);
+
+  const consumed = command.length;
+  return {
+    command,
+    flags,
+    rest: positional.slice(consumed),
+  };
+}
+
+function parsePort(raw: string): number {
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Invalid port '${raw}'. Use an integer between 0 and 65535.`);
+  }
+  return port;
+}
+
+export const HELP_TEXT = `Vanta Prime CLI
+
+Usage:
+  vanta [--home <dir>] [--port <n>] [--host <addr>] [--json] <command>
+
+Commands:
+  init                 Initialize the home directory, token, and settings
+  start                Start the loopback gateway
+  stop                 Stop the gateway
+  status               Show gateway process and health status
+  doctor               Run baseline environment and installation checks
+  token rotate         Rotate the gateway token
+  acp                  Launch the stdio ACP server against this home
+  audit verify         Verify the audit hash chain (and sources if present)
+  rollback --list      List workspace snapshots
+  rollback <id>        Restore a snapshot after integrity verification
+
+Global options:
+  --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)
+  --port <n>           Gateway port (default: 18789)
+  --host <addr>        Bind address (default: 127.0.0.1)
+  --json               Emit machine-readable JSON
+  --help, -h           Show this help
+
+Command options:
+  init --force         Replace an existing gateway token
+  init --show-token    Print the raw token after initialization
+  start --foreground   Run the gateway in the foreground
+  stop --force         SIGKILL if the process does not exit after SIGTERM
+  token rotate --show-token
+  token rotate --restart
+  audit verify --db <path>
+`;
