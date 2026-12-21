@@ -141,6 +141,23 @@ interface ApprovalRecord {
   diffPreview?: string;
 }
 
+interface IntegrityLockdownShape {
+  active: boolean;
+  reason: string;
+  detectedAt: string;
+  auditBrokenAtId?: number;
+  badSourceIds?: string[];
+}
+
+interface IntegrityStatusShape {
+  ok: boolean;
+  lockdown: IntegrityLockdownShape;
+  auditChainValid: boolean;
+  sourcesValid: boolean;
+  brokenAtId: number | null;
+  badSourceIds: string[];
+}
+
 const RISK_STYLES: Record<string, string> = {
   low: "border-vp-verified/50 text-vp-verified",
   medium: "border-vp-warn/60 text-vp-warn",
@@ -168,6 +185,11 @@ export function App() {
   const [snapshots, setSnapshots] = useState<SnapshotShape[]>([]);
   const [subagents, setSubagents] = useState<SubagentShape[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [integrityLockdown, setIntegrityLockdown] = useState<IntegrityLockdownShape>({
+    active: false,
+    reason: "",
+    detectedAt: "",
+  });
   const [stream, setStream] = useState<StreamItem[]>([
     { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
   ]);
@@ -281,6 +303,26 @@ export function App() {
               : "spawned";
         pushStream("info", `Subagent ${String(next?.id ?? "")} ${label}.`);
       }
+      if (event === "integrity.lockdown") {
+        const next = (params.lockdown ?? params) as IntegrityLockdownShape;
+        if (next && typeof next === "object") {
+          setIntegrityLockdown({
+            active: next.active !== false,
+            reason: typeof next.reason === "string" ? next.reason : "Integrity verification failed",
+            detectedAt:
+              typeof next.detectedAt === "string" ? next.detectedAt : new Date().toISOString(),
+            auditBrokenAtId:
+              typeof next.auditBrokenAtId === "number" ? next.auditBrokenAtId : undefined,
+            badSourceIds: Array.isArray(next.badSourceIds)
+              ? next.badSourceIds.filter((item): item is string => typeof item === "string")
+              : undefined,
+          });
+          pushStream(
+            "error",
+            `INTEGRITY LOCKDOWN: ${typeof next.reason === "string" ? next.reason : "Integrity verification failed"}`
+          );
+        }
+      }
       if (event === "agent.verdict") {
         const status = String(params.status ?? "");
         const toolName = String(params.toolName ?? "tool");
@@ -304,7 +346,7 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids] = await Promise.all([
+        const [caps, st, src, aud, cron, pending, snaps, kids, integrity] = await Promise.all([
           client.request<CapMeta[]>("policy.capabilities"),
           client.request<SettingsShape>("settings.get"),
           client.request<{ sources: SourceShape[] }>("sources.list"),
@@ -313,6 +355,7 @@ export function App() {
           client.request<{ approvals: ApprovalRecord[] }>("approval.list"),
           client.request<{ snapshots: SnapshotShape[] }>("snapshot.list"),
           client.request<{ subagents: SubagentShape[] }>("subagent.list"),
+          client.request<IntegrityStatusShape>("integrity.status"),
         ]);
         setMeta(caps);
         setSettings(st);
@@ -322,6 +365,7 @@ export function App() {
         setApprovals(pending.approvals);
         setSnapshots(snaps.snapshots);
         setSubagents(kids.subagents);
+        if (integrity?.lockdown) setIntegrityLockdown(integrity.lockdown);
       })
       .catch((err: unknown) => {
         setStatus("offline");
@@ -848,6 +892,32 @@ export function App() {
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
+          {integrityLockdown.active ? (
+            <div
+              role="alert"
+              className="border-b-4 border-vp-block bg-vp-block px-4 py-3 text-vp-void shadow-[0_0_32px_rgba(255,51,102,0.45)]"
+            >
+              <div className="mx-auto flex max-w-[1640px] flex-col gap-1 sm:px-2">
+                <p className="font-mono text-sm font-black uppercase tracking-[0.22em]">
+                  INTEGRITY LOCKDOWN
+                </p>
+                <p className="text-sm font-semibold">
+                  {integrityLockdown.reason || "Audit or validated-source integrity verification failed."}
+                </p>
+                <p className="font-mono text-[11px] uppercase tracking-[0.12em]">
+                  {integrityLockdown.detectedAt
+                    ? `Detected ${integrityLockdown.detectedAt}`
+                    : "Detection time unavailable"}
+                  {typeof integrityLockdown.auditBrokenAtId === "number"
+                    ? ` · Broken audit id ${integrityLockdown.auditBrokenAtId}`
+                    : ""}
+                  {integrityLockdown.badSourceIds && integrityLockdown.badSourceIds.length > 0
+                    ? ` · Bad source ids ${integrityLockdown.badSourceIds.join(", ")}`
+                    : ""}
+                </p>
+              </div>
+            </div>
+          ) : null}
           <header className="sticky top-0 z-30 border-b border-vp-border/70 bg-vp-void/80 backdrop-blur-2xl">
             <div className="mx-auto flex max-w-[1640px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
               <div className="flex min-w-0 items-center gap-3">

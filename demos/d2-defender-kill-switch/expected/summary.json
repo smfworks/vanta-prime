@@ -1,0 +1,24 @@
+{
+  "demo": "d2-defender-kill-switch",
+  "capabilityNarrowed": true,
+  "dockerFlags": {
+    "networkNone": true,
+    "readOnlyRootfs": true,
+    "capDropAll": true,
+    "workspaceRo": true,
+    "nonRootUser": true,
+    "pidsLimit": true,
+    "noNewPrivileges": true
+  },
+  "writeBlocked": true,
+  "networkBlocked": true,
+  "defenderFinding": true,
+  "findingAccepted": true,
+  "killSwitch": {
+    "killed": true,
+    "terminationVerified": true,
+    "status": true,
+    "subagentKilled": true,
+    "terminationAudit": true
+  }
+}

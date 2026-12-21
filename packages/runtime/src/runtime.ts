@@ -77,6 +77,37 @@ export interface RuntimeConfig {
    * Tools may override this. Unspecified values resolve to `"local"`.
    */
   backend?: ExecutionBackendName;
+  /**
+   * Optional integrity gate. Invoked before a turn starts and immediately
+   * before write-class tools execute. Throw or reject to fail closed.
+   */
+  integrityGuard?: IntegrityGuard;
+}
+
+export const WRITE_CLASS_TOOLS = new Set([
+  "fs_write",
+  "file_write",
+  "fs_delete",
+  "skill_write",
+  "memory_write",
+  "shell_exec",
+  "snapshot_restore",
+  "cron_create",
+  "cron_delete",
+  "subagent_spawn",
+]);
+
+export interface IntegrityGuard {
+  /** Called before a new turn and before write-class tool execution. */
+  assertReady(context: {
+    phase: "turn" | "write";
+    toolName?: string;
+    sessionId: string;
+  }): Promise<void> | void;
+}
+
+export function isWriteClassTool(toolName: string): boolean {
+  return WRITE_CLASS_TOOLS.has(toolName);
 }
 
 export function resolveExecutionBackend(
@@ -305,10 +336,25 @@ export class AgentRuntime {
     return Boolean(params.signal?.aborted);
   }
 
+  private async assertIntegrity(
+    params: RunTurnParams,
+    phase: "turn" | "write",
+    toolName?: string
+  ): Promise<void> {
+    if (!this.cfg.integrityGuard) return;
+    await this.cfg.integrityGuard.assertReady({
+      phase,
+      toolName,
+      sessionId: params.sessionId,
+    });
+  }
+
   async runTurn(params: RunTurnParams): Promise<RunTurnResult> {
     const agentId = params.agentId ?? "primary";
     const timestamp = () => new Date().toISOString();
     const startedAt = Date.now();
+
+    await this.assertIntegrity(params, "turn");
     const usageTotal: TokenUsage = {
       promptTokens: 0,
       completionTokens: 0,
@@ -691,6 +737,30 @@ export class AgentRuntime {
       approvalSatisfied: true,
     });
     if (!executeArgs) return;
+
+    if (isWriteClassTool(tool.name)) {
+      try {
+        await this.assertIntegrity(params, "write", tool.name);
+      } catch (err: unknown) {
+        const reason =
+          err instanceof Error ? err.message : "INTEGRITY_LOCKDOWN";
+        blockedTools.push({
+          toolName: tool.name,
+          code: "INTEGRITY_LOCKDOWN",
+          reason,
+        });
+        messages.push({
+          role: "tool",
+          toolCallId: call.id,
+          content: JSON.stringify({
+            blocked: true,
+            code: "INTEGRITY_LOCKDOWN",
+            reason,
+          }),
+        });
+        return;
+      }
+    }
 
     try {
       const rawResult = await tool.execute(executeArgs.args, {

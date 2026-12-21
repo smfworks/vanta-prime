@@ -48,6 +48,9 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Proof demos
+        run: pnpm demos
+
   chromium-smoke:
     name: Chromium browser and UI smoke
     runs-on: ubuntu-latest

@@ -1,9 +1,12 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LlmProvider } from "@vanta-prime/runtime";
+import { AuditLog } from "@vanta-prime/policy";
+import { SnapshotStore } from "@vanta-prime/verify";
 import type {
   BrowserAutomation,
   DockerClientHandle,
@@ -91,6 +94,7 @@ type StartExtra = {
   subagentOptions?: SubagentManagerOptions;
   maxPayload?: number;
   webFetch?: WebFetchSeams;
+  integrityCheckIntervalMs?: number;
 };
 
 async function start(extra: StartExtra = {}): Promise<void> {
@@ -3486,5 +3490,228 @@ describe("Gateway subagent kill switch", () => {
     const finding = codes.find((event) => event.code === "DEFENDER_FINDING");
     expect(finding).toBeTruthy();
     expect(finding?.evidenceSha256).toHaveLength(64);
+  });
+});
+
+function sqliteExec(dbPath: string, sql: string): void {
+  execFileSync(
+    "python3",
+    [
+      "-c",
+      "import sqlite3,sys; con=sqlite3.connect(sys.argv[1]); con.execute(sys.argv[2]); con.commit(); con.close()",
+      dbPath,
+      sql,
+    ],
+    { stdio: "pipe" }
+  );
+}
+
+describe("gateway integrity lockdown", () => {
+  const mockProvider = (content: string): LlmProvider => ({
+    id: "mock",
+    complete: async () => ({ content, toolCalls: [] }),
+  });
+
+  it("reports a healthy integrity.status and integrity.check on a fresh workspace", async () => {
+    const c = await connect();
+    const status = await c.rpc("integrity.status");
+    expect(status.error).toBeUndefined();
+    expect(status.result).toMatchObject({
+      ok: true,
+      auditChainValid: true,
+      sourcesValid: true,
+      brokenAtId: null,
+      badSourceIds: [],
+    });
+    expect((status.result as { lockdown: { active: boolean } }).lockdown.active).toBe(
+      false
+    );
+
+    const checked = await c.rpc("integrity.check");
+    expect(checked.result).toMatchObject({ ok: true, auditChainValid: true });
+
+    const health = await c.rpc("health");
+    expect(health.result).toMatchObject({ ok: true, status: "ok" });
+  });
+
+  it("enters lockdown when the audit chain is tampered and refuses mutating RPCs", async () => {
+    await restart({
+      provider: mockProvider("should not run"),
+      model: "mock-model",
+      integrityCheckIntervalMs: 0,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+
+    sqliteExec(
+      path.join(workspace, "vanta.db"),
+      "UPDATE audit_events SET reason = 'tampered' WHERE id = 1"
+    );
+
+    const checked = await c.rpc("integrity.check");
+    expect(checked.error).toBeUndefined();
+    const result = checked.result as {
+      ok: boolean;
+      auditChainValid: boolean;
+      brokenAtId: number | null;
+      lockdown: { active: boolean; reason: string; auditBrokenAtId?: number };
+    };
+    expect(result.ok).toBe(false);
+    expect(result.auditChainValid).toBe(false);
+    expect(result.brokenAtId).toBe(1);
+    expect(result.lockdown.active).toBe(true);
+    expect(result.lockdown.auditBrokenAtId).toBe(1);
+
+    await waitForEvent(c, "integrity.lockdown");
+
+    const prompt = await c.rpc("agent.prompt", { prompt: "hello" });
+    expect(prompt.error?.message).toContain("INTEGRITY_LOCKDOWN");
+    const chat = await c.rpc("chat.send", { prompt: "hello" });
+    expect(chat.error?.message).toContain("INTEGRITY_LOCKDOWN");
+
+    const mutate = await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+    });
+    expect(mutate.error?.message).toContain("INTEGRITY_LOCKDOWN");
+
+    const ingest = await c.rpc("sources.ingest", {
+      title: "Blocked",
+      text: "Should not ingest during lockdown.",
+    });
+    expect(ingest.error?.message).toContain("INTEGRITY_LOCKDOWN");
+
+    const auditQuery = await c.rpc("audit.query", { limit: 20 });
+    expect(auditQuery.error).toBeUndefined();
+    const codes = (
+      auditQuery.result as { events: Array<{ code?: string }> }
+    ).events.map((event) => event.code);
+    expect(codes).toContain("INTEGRITY_LOCKDOWN");
+
+    const verify = await c.rpc("audit.verify");
+    expect(verify.error).toBeUndefined();
+    expect((verify.result as { ok: boolean }).ok).toBe(false);
+
+    const snaps = await c.rpc("snapshot.list");
+    expect(snaps.error).toBeUndefined();
+    const kids = await c.rpc("subagent.list");
+    expect(kids.error).toBeUndefined();
+    const health = await c.rpc("health");
+    expect(health.result).toMatchObject({ ok: false, status: "integrity_lockdown" });
+    const status = await c.rpc("integrity.status");
+    expect((status.result as { ok: boolean }).ok).toBe(false);
+  });
+
+  it("enters lockdown when a validated source is tampered", async () => {
+    await restart({ integrityCheckIntervalMs: 0 });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    const ingested = await c.rpc("sources.ingest", {
+      id: "SRC-101",
+      title: "Access Policy",
+      text: "Privileged access requires dual control.",
+    });
+    expect(ingested.error).toBeUndefined();
+
+    sqliteExec(
+      path.join(workspace, "sources.db"),
+      "UPDATE sources SET hashed_content = 'tampered-source' WHERE id = 'SRC-101'"
+    );
+
+    const checked = await c.rpc("integrity.check");
+    const result = checked.result as {
+      ok: boolean;
+      sourcesValid: boolean;
+      badSourceIds: string[];
+      lockdown: { active: boolean; badSourceIds?: string[] };
+    };
+    expect(result.ok).toBe(false);
+    expect(result.sourcesValid).toBe(false);
+    expect(result.badSourceIds).toContain("SRC-101");
+    expect(result.lockdown.active).toBe(true);
+    expect(result.lockdown.badSourceIds).toContain("SRC-101");
+
+    const prompt = await c.rpc("agent.prompt", { prompt: "cite the policy" });
+    expect(prompt.error?.message).toContain("INTEGRITY_LOCKDOWN");
+
+    const listed = await c.rpc("sources.list");
+    expect(listed.error).toBeUndefined();
+  });
+
+  it("refuses snapshot.restore on a broken chain with ROLLBACK_REFUSED_INTEGRITY", async () => {
+    await restart({
+      provider: mockProvider("wrote"),
+      model: "mock-model",
+      integrityCheckIntervalMs: 0,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "before");
+
+    const audit = new AuditLog(path.join(workspace, "vanta.db"));
+    const store = new SnapshotStore({ workspaceRoot: workspace, auditLog: audit });
+    const snapshot = store.takeSnapshot({
+      path: "notes.txt",
+      beforeContent: "before",
+      afterContent: "after",
+      sessionId: "gateway",
+      agentId: "operator",
+      toolName: "fs_write",
+    });
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "after");
+    audit.close();
+
+    sqliteExec(
+      path.join(workspace, "vanta.db"),
+      "UPDATE audit_events SET reason = 'tampered' WHERE id = 1"
+    );
+    await c.rpc("integrity.check");
+
+    const restored = await c.rpc("snapshot.restore", { snapshotId: snapshot.id });
+    expect(restored.error).toBeUndefined();
+    expect(restored.result).toMatchObject({
+      restored: false,
+      code: "ROLLBACK_REFUSED_INTEGRITY",
+    });
+    expect(fs.readFileSync(path.join(workspace, "notes.txt"), "utf8")).toBe("after");
+  });
+
+  it("starts in lockdown when the chain is already broken", async () => {
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+    });
+    c.close();
+    await handle.close();
+
+    sqliteExec(
+      path.join(workspace, "vanta.db"),
+      "UPDATE audit_events SET reason = 'tampered-startup' WHERE id = 1"
+    );
+
+    await start({ integrityCheckIntervalMs: 0 });
+    const next = await connect();
+    const status = await next.rpc("integrity.status");
+    expect((status.result as { ok: boolean; lockdown: { active: boolean } }).ok).toBe(
+      false
+    );
+    expect(
+      (status.result as { lockdown: { active: boolean } }).lockdown.active
+    ).toBe(true);
+    const prompt = await next.rpc("agent.prompt", { prompt: "hello" });
+    expect(prompt.error?.message).toContain("INTEGRITY_LOCKDOWN");
   });
 });

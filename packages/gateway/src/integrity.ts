@@ -1,0 +1,133 @@
+import type { AuditLog } from "@vanta-prime/policy";
+import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
+
+export const INTEGRITY_LOCKDOWN_CODE = "INTEGRITY_LOCKDOWN";
+export const DEFAULT_INTEGRITY_CHECK_INTERVAL_MS = 30_000;
+
+export interface IntegrityLockdownState {
+  active: boolean;
+  reason: string;
+  detectedAt: string;
+  auditBrokenAtId?: number;
+  badSourceIds?: string[];
+}
+
+export interface IntegrityCheckResult {
+  ok: boolean;
+  lockdown: IntegrityLockdownState;
+  auditChainValid: boolean;
+  sourcesValid: boolean;
+  brokenAtId: number | null;
+  badSourceIds: string[];
+}
+
+export interface IntegrityCheckInput {
+  audit: AuditLog;
+  registry?: ValidatedSourceRegistry;
+}
+
+const INACTIVE_LOCKDOWN: IntegrityLockdownState = {
+  active: false,
+  reason: "",
+  detectedAt: "",
+};
+
+export function inactiveLockdown(): IntegrityLockdownState {
+  return { ...INACTIVE_LOCKDOWN };
+}
+
+export function runIntegrityChecks(input: IntegrityCheckInput): IntegrityCheckResult {
+  const chain = input.audit.verifyChain();
+  const sources = input.registry
+    ? input.registry.verifyIntegrity()
+    : { ok: true, badSourceIds: [] as string[] };
+  const auditChainValid = chain.ok;
+  const sourcesValid = sources.ok;
+  const brokenAtId = chain.ok ? null : (chain.brokenAt ?? null);
+  const badSourceIds = sources.ok ? [] : [...sources.badSourceIds];
+  const ok = auditChainValid && sourcesValid;
+
+  if (ok) {
+    return {
+      ok: true,
+      lockdown: inactiveLockdown(),
+      auditChainValid,
+      sourcesValid,
+      brokenAtId,
+      badSourceIds,
+    };
+  }
+
+  const reasons: string[] = [];
+  if (!auditChainValid) {
+    reasons.push(
+      brokenAtId !== null
+        ? `Audit chain verification failed at row ${brokenAtId}`
+        : "Audit chain verification failed"
+    );
+  }
+  if (!sourcesValid) {
+    reasons.push(
+      badSourceIds.length > 0
+        ? `Validated source integrity failed for ${badSourceIds.join(", ")}`
+        : "Validated source integrity failed"
+    );
+  }
+
+  return {
+    ok: false,
+    lockdown: {
+      active: true,
+      reason: reasons.join("; "),
+      detectedAt: new Date().toISOString(),
+      ...(brokenAtId !== null ? { auditBrokenAtId: brokenAtId } : {}),
+      ...(badSourceIds.length > 0 ? { badSourceIds } : {}),
+    },
+    auditChainValid,
+    sourcesValid,
+    brokenAtId,
+    badSourceIds,
+  };
+}
+
+export function integrityLockdownMessage(lockdown: IntegrityLockdownState): string {
+  const details = [
+    lockdown.reason || "Integrity verification failed",
+    lockdown.auditBrokenAtId !== undefined
+      ? `auditBrokenAtId=${lockdown.auditBrokenAtId}`
+      : null,
+    lockdown.badSourceIds && lockdown.badSourceIds.length > 0
+      ? `badSourceIds=${lockdown.badSourceIds.join(",")}`
+      : null,
+  ].filter((part): part is string => Boolean(part));
+  return `${INTEGRITY_LOCKDOWN_CODE}: ${details.join("; ")}`;
+}
+
+export const FORENSIC_RPC_METHODS = new Set([
+  "ping",
+  "health",
+  "system.status",
+  "settings.get",
+  "policy.capabilities",
+  "policy.testToolCall",
+  "regulatory.verify",
+  "audit.tail",
+  "audit.query",
+  "audit.verify",
+  "integrity.status",
+  "integrity.check",
+  "snapshot.list",
+  "subagent.list",
+  "skills.list",
+  "sources.list",
+  "memory.search",
+  "cron.list",
+  "approval.list",
+  "agent.cancel",
+  "subagent.kill",
+  "snapshot.restore",
+]);
+
+export function isForensicOrRecoveryRpc(method: string): boolean {
+  return FORENSIC_RPC_METHODS.has(method);
+}

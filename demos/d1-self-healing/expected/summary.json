@@ -1,0 +1,18 @@
+{
+  "demo": "d1-self-healing",
+  "verifyFail": true,
+  "verifyPass": true,
+  "repairedWrite": true,
+  "unsafeWriteBlocked": true,
+  "chainOk": true,
+  "evidenceBound": true,
+  "prevHashPresent": true,
+  "turnOutput": true,
+  "rollback": {
+    "snapshotTaken": true,
+    "rollbackApplied": true,
+    "postCheckFail": true,
+    "skillRemoved": true,
+    "chainOk": true
+  }
+}

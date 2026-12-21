@@ -1,0 +1,14 @@
+{
+  "demo": "d3-provenance-lockdown",
+  "validTurn": true,
+  "chainOkBeforeTamper": true,
+  "tamperDetected": true,
+  "brokenAtId": 1,
+  "lockdownActive": true,
+  "refusedTurn": true,
+  "refusedMutatingRpc": true,
+  "forensicAvailable": true,
+  "rollbackRefused": true,
+  "fileUnchanged": true,
+  "sourceTamperVisible": true
+}
