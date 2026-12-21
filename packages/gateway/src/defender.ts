@@ -24,6 +24,8 @@ const FINDING_SEVERITIES = new Set(["low", "medium", "high", "critical"]);
 export interface DefenderRuntimeOptions {
   provider: LlmProvider;
   model: string;
+  getProvider?: () => LlmProvider;
+  getModel?: () => string;
   parentPolicy: PolicyEngine;
   verifier?: Verifier;
   workspaceRoot: string;
@@ -192,8 +194,8 @@ export function createDefenderRunner(
   return async (ctx: SubagentRunnerContext): Promise<DefenderReport> => {
     const runtime = new AgentRuntime({
       workspaceRoot: ctx.run.workspacePath,
-      model: options.model,
-      provider: options.provider,
+      model: options.getModel?.() ?? options.model,
+      provider: options.getProvider?.() ?? options.provider,
       policy: ctx.policy,
       maxToolIterations: ctx.budget.maxTurns,
       maxTokens: ctx.budget.maxTokens,

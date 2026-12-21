@@ -238,6 +238,22 @@ export class AgentRuntime {
     this.maxIterations = cfg.maxToolIterations ?? 8;
   }
 
+  setProvider(provider: LlmProvider): void {
+    this.cfg.provider = provider;
+  }
+
+  setModel(model: string): void {
+    this.cfg.model = model;
+  }
+
+  getProvider(): LlmProvider {
+    return this.cfg.provider;
+  }
+
+  getModel(): string {
+    return this.cfg.model;
+  }
+
   registerTool(tool: RegisteredTool): void {
     this.tools.set(tool.name, tool);
   }

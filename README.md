@@ -78,10 +78,14 @@ vanta start
 vanta status
 vanta doctor
 vanta audit verify
+vanta providers list
+vanta providers test
 vanta rollback --list
 ```
 
 `vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. The gateway binds to `127.0.0.1:18789` by default. Pass `--show-token` only when you need the raw token on stdout.
+
+Model providers live in `<home>/settings.json` under `providers`. Each entry stores an optional `apiKeyRef` (`env:NAME`, `file:PATH`, or `none`) and never a raw API key. `vanta start` reads that file; `VANTA_LLM_URL` / `VANTA_LLM_BASE_URL`, `VANTA_LLM_MODEL`, and `VANTA_LLM_API_KEY` still override when set. Use `vanta providers list` and `vanta providers test [id]` to inspect secret status and reachability.
 
 From a development tree without installing the wrapper:
 
@@ -131,7 +135,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `skills.list`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
 
 ## Security posture
 
@@ -151,7 +155,7 @@ packages/
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
   verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots
-  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor
+  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 

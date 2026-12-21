@@ -512,7 +512,7 @@ export class PolicyEngine {
   private settings: VantaSecuritySettings;
   private readonly audit: AuditLog;
   private readonly hookTimeoutMs: number;
-  private readonly redactionSecrets: readonly string[];
+  private readonly redactionSecrets: string[];
 
   constructor(settings: VantaSecuritySettings, options: PolicyEngineOptions = {}) {
     this.settings = settings;
@@ -535,6 +535,14 @@ export class PolicyEngine {
 
   updateSettings(next: VantaSecuritySettings): void {
     this.settings = next;
+  }
+
+  addRedactionSecrets(secrets: readonly string[]): void {
+    for (const secret of secrets) {
+      if (typeof secret === "string" && secret.length >= 8 && !this.redactionSecrets.includes(secret)) {
+        this.redactionSecrets.push(secret);
+      }
+    }
   }
 
   getSettings(): VantaSecuritySettings {
