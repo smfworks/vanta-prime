@@ -6,11 +6,12 @@
   <img src="docs/assets/vanta-prime-hero.jpg" alt="Vanta Prime by SMF Works: a matte black sphere above a glowing blue pedestal, with pillars for local-first Linux native, secure-by-default, and autonomous agents." width="100%">
 </p>
 
-Vanta Prime is an autonomous AI agent platform that **SMF Works** is building from scratch as a proof of concept. It is an original, Linux-first codebase — not a fork, wrapper, or add-on — designed to run on your machine, start locked down, and act only through capabilities an operator turns on.
+> [!WARNING]
+> **Early development — not yet suited for regular use.** Vanta Prime (`v0.1.0`) is an active, pre-release proof of concept. APIs, storage schemas, CLI commands, and capability defaults will change without notice. Treat it as a reference design and testbed for autonomous-agent security, not production software.
 
-This is early development work. The repository is at v0.1.0, with four implementation phases behind it. The architecture, APIs, storage formats, and capability set will change. Treat it as a reference design and a testbed for autonomous-agent security, not as production software.
+Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 13 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
 
-The platform pairs an OpenAI-compatible model provider with a local control plane: a loopback-only gateway, a policy engine, a validated source registry, disk skills, memory with search, execution backends, a cron scheduler, a stdio ACP server, and a React Operator Console. The agent reads and writes workspace files, runs shell commands, fetches URLs, delegates work to subagents, and produces citation-verified Regulatory Mode replies — each action behind a named permission an operator sets.
+Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, a stdio ACP server, an operator CLI (`vanta`), and a React Operator Console.
 
 ## Operator Console
 
