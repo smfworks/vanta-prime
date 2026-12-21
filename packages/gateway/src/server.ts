@@ -110,6 +110,7 @@ import {
   type ProbeRun,
   type TightenVerifyCheckProposal,
 } from "@vanta-prime/improve";
+import { WorkflowError, WorkflowRunner } from "@vanta-prime/workflows";
 import { buildCandidateView, buildPromotionView } from "./improveViews.js";
 import {
   ApprovalBroker,
@@ -400,6 +401,7 @@ export async function createGateway(
   };
   let snapshotTakenHook: ((snapshot: SnapshotRecord) => void) | undefined;
   let persistentDriver: PersistentDriver | undefined;
+  let workflowRunner: WorkflowRunner | undefined;
   let generalSubagents: GeneralSubagentManager | undefined;
   let probeRunner: ProbeRunner | undefined;
   let promotionManager: PromotionManager | undefined;
@@ -1315,6 +1317,32 @@ export async function createGateway(
     snapshots,
   });
   persistentDriver.recoverOnBoot();
+
+  const workflowVerifier =
+    verifier ??
+    new Verifier({
+      policy,
+      workspaceRoot,
+    });
+  workflowRunner = new WorkflowRunner({
+    workspaceRoot,
+    policy,
+    audit,
+    verifier: workflowVerifier,
+    snapshots,
+    isLockdownActive: () => lockdown.active,
+    requestApproval: (request) =>
+      approvals.request({
+        toolName: request.toolName,
+        args: request.args,
+        summary: request.summary,
+        riskLevel: request.riskLevel,
+        agentId: "operator",
+        sessionId: "gateway",
+        backend: "local",
+        source: "workflows.run",
+      }),
+  });
 
   scheduler.startAll();
 
@@ -3283,6 +3311,115 @@ export async function createGateway(
       }
     },
 
+    "workflows.discover"(ws, id) {
+      sendResult(ws, id, { workflows: workflowRunner!.discover() });
+    },
+
+    "workflows.validate"(ws, id, params) {
+      const filePath =
+        typeof params.path === "string"
+          ? params.path
+          : typeof params.file === "string"
+            ? params.file
+            : "";
+      if (!filePath) {
+        sendError(ws, id, -32602, "path is required.");
+        return;
+      }
+      const inputs =
+        params.inputs && typeof params.inputs === "object" && !Array.isArray(params.inputs)
+          ? (params.inputs as Record<string, unknown>)
+          : undefined;
+      sendResult(ws, id, workflowRunner!.validate(filePath, inputs));
+    },
+
+    async "workflows.run"(ws, id, params) {
+      const filePath =
+        typeof params.path === "string"
+          ? params.path
+          : typeof params.file === "string"
+            ? params.file
+            : "";
+      if (!filePath) {
+        sendError(ws, id, -32602, "path is required.");
+        return;
+      }
+      const inputs =
+        params.inputs && typeof params.inputs === "object" && !Array.isArray(params.inputs)
+          ? (params.inputs as Record<string, unknown>)
+          : {};
+      try {
+        const run = await workflowRunner!.run({
+          path: filePath,
+          inputs,
+          sessionId: "gateway",
+          agentId: originFor(ws),
+        });
+        sendResult(ws, id, run);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : "workflows.run failed";
+        const code =
+          err instanceof WorkflowError && err.code === "INTEGRITY_LOCKDOWN"
+            ? -32001
+            : -32602;
+        sendError(ws, id, code, message);
+      }
+    },
+
+    "workflows.status"(ws, id, params) {
+      const runId =
+        typeof params.runId === "string"
+          ? params.runId
+          : typeof params.id === "string"
+            ? params.id
+            : "";
+      if (!runId) {
+        sendError(ws, id, -32602, "runId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, workflowRunner!.status(runId));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "workflows.status failed"
+        );
+      }
+    },
+
+    "workflows.listRuns"(ws, id, params) {
+      const limit =
+        typeof params.limit === "number" && Number.isFinite(params.limit)
+          ? params.limit
+          : undefined;
+      sendResult(ws, id, { runs: workflowRunner!.listRuns(limit) });
+    },
+
+    "workflows.cancel"(ws, id, params) {
+      const runId =
+        typeof params.runId === "string"
+          ? params.runId
+          : typeof params.id === "string"
+            ? params.id
+            : "";
+      if (!runId) {
+        sendError(ws, id, -32602, "runId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, workflowRunner!.cancel(runId));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "workflows.cancel failed"
+        );
+      }
+    },
+
     async "chat.send"(ws, id, params) {
       await handlers["agent.prompt"](ws, id, params);
     },
@@ -4043,6 +4180,7 @@ export async function createGateway(
     }
     activeTurns.clear();
     await persistentDriver?.close();
+    workflowRunner?.close();
     await generalSubagents?.close();
     await probeRunner?.close();
     approvals.close();

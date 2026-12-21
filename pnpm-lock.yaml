@@ -138,6 +138,9 @@ importers:
       '@vanta-prime/verify':
         specifier: workspace:*
         version: link:../verify
+      '@vanta-prime/workflows':
+        specifier: workspace:*
+        version: link:../workflows
       better-sqlite3:
         specifier: ^13.2.0
         version: 13.2.0
@@ -372,6 +375,34 @@ importers:
       better-sqlite3:
         specifier: ^13.2.0
         version: 13.2.0
+
+  packages/workflows:
+    dependencies:
+      '@vanta-prime/persistent':
+        specifier: workspace:*
+        version: link:../persistent
+      '@vanta-prime/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@vanta-prime/verify':
+        specifier: workspace:*
+        version: link:../verify
+      better-sqlite3:
+        specifier: ^13.2.0
+        version: 13.2.0
+      yaml:
+        specifier: ^2.7.0
+        version: 2.9.1
+      zod:
+        specifier: ^3.24.1
+        version: 3.25.76
+    devDependencies:
+      '@types/better-sqlite3':
+        specifier: ^7.6.12
+        version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
 
 packages:
 

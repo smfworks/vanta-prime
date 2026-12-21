@@ -45,7 +45,7 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 | `acp.remoteTransport` | Expose the ACP server beyond local stdio over WebSocket/HTTP. | high | ask |
 | `memory.autoPersist` | Write durable notes to `MEMORY.md` and the notes directory. | low | allow |
 
-## What exists today (Phases 1–4.5)
+## What exists today (Phases 1–5)
 
 - `@vanta-prime/policy` — the security core.
   - Thirteen capability selectors (see the table above). Every selector is **OFF** on a fresh install.
@@ -68,6 +68,7 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/plugin-sdk` — author-facing TypeScript SDK: `definePlugin`, typed contribution builders, `createPluginManifest` with a deterministic `integrity.sha256` helper, and `@vanta-prime/plugin-sdk/testing` with a real PolicyEngine / Verifier / AuditLog harness plus verifier fixtures.
 - `create-vanta-plugin` — scaffolds a self-contained plugin (`vanta plugins init <dir>`) with a valid manifest, ready-to-run `dist/main.js`, sample verified tool, optional tighten-only hook and sandboxed UI panel, and a harness-based test file.
 - `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, a durable task ledger with plan/steps and evidence links, per-round workspace checkpoints via `SnapshotStore`, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
+- `@vanta-prime/workflows` — declarative `*.vanta.yaml` workflows (`vanta.workflows/v1`) with typed inputs, deny-by-default capabilities, bounded `local`/`frontier` budgets, deterministic step interpolation, JSON-Schema output checks, and a `WorkflowRunner` that persists content-addressed receipts. Pre-execution validation rejects invalid YAML, unknown fields, cyclic or unresolved step references, invalid JSON Schemas, missing inputs, undeclared capabilities, and budget violations before any step runs. Step and workflow outputs pass only after Phase 1 `Verifier` gates (`VERIFY_PASS` / `VERIFY_FAIL`). Integrity lockdown blocks new runs. Lifecycle events (`WORKFLOW_RUN_START`, `WORKFLOW_STEP_DONE`, `WORKFLOW_GATE_PASS`/`FAIL`, `WORKFLOW_RUN_COMPLETE`/`FAIL`) append to the hash-chained audit log. Gateway RPCs `workflows.discover|validate|run|status|listRuns|cancel` and `vanta workflow list|validate|run|runs|status` expose the same path.
 - `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, Improve (RAI) panel for proposals, promotions, evidence, and lessons, cron job manager, and the policy audit trail with chain verification.
 
 Phase 4 adds Persistent Mode: a human-started run continues across rounds until its completion contract is met, paused, or stopped. The model can call `persistent_wait` for a bounded interruptible pause, consult read-only specialists, and spawn general subagents with capability subsets and a kill switch. `persistent_plan_update` keeps a durable task ledger of plan, steps, and evidence links. Before each round the gateway captures a `SnapshotStore` workspace checkpoint so an operator can roll back to the pre-round state with `persistent.rollback`.
@@ -160,6 +161,10 @@ vanta persistent checkpoints <sessionId>
 vanta persistent rollback <sessionId> --round 1
 vanta improve candidates list
 vanta improve demo
+vanta workflow list
+vanta workflow validate echo.vanta.yaml
+vanta workflow run echo.vanta.yaml --input message=hello
+vanta workflow runs
 ```
 
 Skills and plugins follow the same local authoring loop: `vanta skills validate` checks disk skills, and `vanta plugins init|validate|install|enable|health` scaffolds and runs a plugin through the isolated host.
@@ -216,7 +221,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`, `evidence.list`, `evidence.get`, `evidence.verify`, `improve.lessons.list`, `improve.lessons.get`, `improve.lessons.search`, `improve.lessons.record`, `improve.lessons.archive`, `improve.probe.run`, `improve.probe.list`, `improve.probe.status`, `improve.probe.kill`, `improve.probe.killAll`, `improve.candidates.propose`, `improve.candidates.list`, `improve.candidates.get`, `improve.candidates.probe`, `improve.candidates.retry`, `improve.candidates.reject`, `improve.promotions.list`, `improve.promotions.get`, `improve.promotions.promote`, `improve.promotions.recordOutcome`, `improve.promotions.rollback`, `improve.promotions.noChange`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`, `evidence.list`, `evidence.get`, `evidence.verify`, `improve.lessons.list`, `improve.lessons.get`, `improve.lessons.search`, `improve.lessons.record`, `improve.lessons.archive`, `improve.probe.run`, `improve.probe.list`, `improve.probe.status`, `improve.probe.kill`, `improve.probe.killAll`, `improve.candidates.propose`, `improve.candidates.list`, `improve.candidates.get`, `improve.candidates.probe`, `improve.candidates.retry`, `improve.candidates.reject`, `improve.promotions.list`, `improve.promotions.get`, `improve.promotions.promote`, `improve.promotions.recordOutcome`, `improve.promotions.rollback`, `improve.promotions.noChange`, `workflows.discover`, `workflows.validate`, `workflows.run`, `workflows.status`, `workflows.listRuns`, `workflows.cancel`.
 
 ## Security posture
 
@@ -241,7 +246,8 @@ packages/
   create-vanta-plugin  create-vanta-plugin  plugin scaffold (`vanta plugins init`)
   persistent/@vanta-prime/persistent durable persistent-run records, task ledger, and subagent state
   improve/   @vanta-prime/improve  lessons library, sandboxed probes, scoped candidates, and promotion
-  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins
+  workflows/ @vanta-prime/workflows declarative *.vanta.yaml workflows, validator, and deterministic runner
+  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins, workflows
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 
