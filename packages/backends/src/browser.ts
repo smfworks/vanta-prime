@@ -69,6 +69,18 @@ export function selectBlockedEntry(
   blocked: readonly string[],
   target: URL
 ): string | undefined {
+  return selectBlockedNavigationError(blocked, target);
+}
+
+/**
+ * Attribute a blocked proxy request to a navigation only when it matches the
+ * navigation URL/host. Unrelated background CONNECT traffic must not poison
+ * an otherwise successful or independently failed navigation.
+ */
+export function selectBlockedNavigationError(
+  blocked: readonly string[],
+  target: URL
+): string | undefined {
   if (blocked.length === 0) return undefined;
   const href = scrubSecrets(target.toString());
   const exact = blocked.find((entry) => {
@@ -94,10 +106,30 @@ export function selectBlockedEntry(
   if (pathMatch) return pathMatch;
 
   const authority = scrubSecrets(target.host);
-  const connect = blocked.find((entry) =>
-    entry.startsWith(`CONNECT ${authority}:`)
-  );
-  return connect ?? blocked[0];
+  return blocked.find((entry) => entry.startsWith(`CONNECT ${authority}:`));
+}
+
+function parseHttpUrl(raw: string): URL | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed;
+  } catch {
+    // Ignore non-navigation URLs such as about:blank.
+  }
+  return undefined;
+}
+
+function selectNavigationBlock(
+  blocked: readonly string[],
+  requested: URL,
+  currentUrl?: string
+): string | undefined {
+  const direct = selectBlockedNavigationError(blocked, requested);
+  if (direct) return direct;
+  const landed = currentUrl ? parseHttpUrl(currentUrl) : undefined;
+  if (!landed) return undefined;
+  if (landed.toString() === requested.toString()) return undefined;
+  return selectBlockedNavigationError(blocked, landed);
 }
 
 export function sanitizeBlockedRequests(entries: readonly string[]): string[] {
@@ -481,7 +513,11 @@ export class BrowserAutomation {
           waitUntil: "domcontentloaded",
           timeout: BROWSER_NAVIGATION_TIMEOUT_MS,
         });
-        const blocked = selectBlockedEntry(current.blocked, parsed);
+        const blocked = selectNavigationBlock(
+          current.blocked,
+          parsed,
+          current.page.url()
+        );
         if (blocked) {
           throw new Error(`Browser navigation blocked: ${blocked}`);
         }
@@ -490,8 +526,9 @@ export class BrowserAutomation {
         if (current.redirectError) {
           throw new Error(current.redirectError);
         }
+        const landed = current.page.url();
         await current.page.goto("about:blank", { timeout: 2000 }).catch(() => {});
-        const blocked = selectBlockedEntry(current.blocked, parsed);
+        const blocked = selectNavigationBlock(current.blocked, parsed, landed);
         if (blocked) {
           throw new Error(`Browser navigation blocked: ${blocked}`);
         }
@@ -595,6 +632,7 @@ export class BrowserAutomation {
         args: [
           "--disable-background-networking",
           "--disable-component-update",
+          "--disable-features=AutofillServerCommunication",
           "--disable-sync",
           "--disable-default-apps",
           "--no-first-run",

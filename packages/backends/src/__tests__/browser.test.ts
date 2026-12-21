@@ -8,6 +8,7 @@ import {
   BROWSER_CHROMIUM_PATH,
   sanitizeBlockedRequests,
   selectBlockedEntry,
+  selectBlockedNavigationError,
 } from "../browser.js";
 
 const executablePath = process.env.VANTA_CHROMIUM ?? BROWSER_CHROMIUM_PATH;
@@ -166,6 +167,14 @@ describe("blocked navigation error selection", () => {
       "GET http://localhost:40161/favicon.ico: Host 'localhost' is not in the outbound domain allowlist.";
     expect(selectBlockedEntry([targetEntry, faviconEntry], target)).toBe(targetEntry);
     expect(selectBlockedEntry([faviconEntry, targetEntry], target)).toBe(targetEntry);
+  });
+
+  it("ignores unrelated background CONNECT blocks", () => {
+    const target = new URL("http://127.0.0.1:40161/");
+    const autofill =
+      "CONNECT content-autofill.googleapis.com:443: Host 'content-autofill.googleapis.com' is not in the outbound domain allowlist.";
+    expect(selectBlockedNavigationError([autofill], target)).toBeUndefined();
+    expect(selectBlockedEntry([autofill], target)).toBeUndefined();
   });
 });
 
