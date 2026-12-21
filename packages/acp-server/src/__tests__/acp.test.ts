@@ -43,6 +43,10 @@ describe("ACP stdio server", () => {
       result: {
         protocolVersion: 1,
         agentInfo: { name: "Vanta Prime", vendor: "SMF Works" },
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { embeddedContext: true },
+        },
       },
     });
   });
@@ -90,7 +94,7 @@ describe("ACP stdio server", () => {
     expect(final?.result).toEqual({ stopReason: "end_turn" });
   });
 
-  it("returns cancelled without a chunk when session/cancel arrives mid-prompt", async () => {
+  it("returns cancelled and emits a cancellation update when session/cancel arrives mid-prompt", async () => {
     let resolveRequest: ((value: unknown) => void) | undefined;
     const request = vi.fn((method: string) => {
       if (method === "agent.cancel") {
@@ -123,7 +127,13 @@ describe("ACP stdio server", () => {
 
     expect(request).toHaveBeenCalledWith("agent.cancel", { sessionId });
     const out = parsed();
-    expect(out.some((m) => m.method === "session/update")).toBe(false);
+    const cancelUpdate = out.find((m) => {
+      if (m.method !== "session/update") return false;
+      const update = (m.params as { update?: { sessionUpdate?: string; status?: string } })
+        .update;
+      return update?.status === "cancelled" || update?.sessionUpdate === "agent_message_chunk";
+    });
+    expect(cancelUpdate).toBeTruthy();
     expect(out.find((m) => m.id === 2)?.result).toEqual({ stopReason: "cancelled" });
   });
 
