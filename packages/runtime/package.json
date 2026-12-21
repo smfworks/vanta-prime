@@ -12,6 +12,7 @@
   "dependencies": {
     "@vanta-prime/memory": "workspace:*",
     "@vanta-prime/policy": "workspace:*",
+    "@vanta-prime/skills": "workspace:*",
     "@vanta-prime/sources": "workspace:*",
     "@vanta-prime/verify": "workspace:*"
   },

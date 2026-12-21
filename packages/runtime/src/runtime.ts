@@ -29,6 +29,11 @@ import type {
   ToolCall,
 } from "./types.js";
 import {
+  evaluateSkillAllowedTools,
+  SKILL_TOOL_NOT_ALLOWED,
+  type ActiveSkillConstraint,
+} from "./skillTools.js";
+import {
   ABSTAIN_TEXT,
   RegulatoryPipeline,
   type CitationsManifest,
@@ -38,6 +43,12 @@ import {
 export interface SkillSummaryLike {
   name: string;
   description: string;
+  allowedTools?: string[];
+  vanta?: {
+    regulatory?: string;
+    requestedCapabilities?: string[];
+    agentScope?: string | string[];
+  };
 }
 
 export interface SkillProvider {
@@ -250,6 +261,8 @@ export interface RunTurnParams {
 export class AgentRuntime {
   private readonly tools = new Map<string, RegisteredTool>();
   private readonly maxIterations: number;
+  /** Skills activated by skill_load during the current turn, keyed by session. */
+  private readonly activeSkills = new Map<string, ActiveSkillConstraint[]>();
 
   constructor(private readonly cfg: RuntimeConfig) {
     this.maxIterations = cfg.maxToolIterations ?? 8;
@@ -273,6 +286,25 @@ export class AgentRuntime {
 
   registerTool(tool: RegisteredTool): void {
     this.tools.set(tool.name, tool);
+  }
+
+  getRegisteredTool(name: string): RegisteredTool | undefined {
+    return this.tools.get(name);
+  }
+
+  activateSkill(sessionId: string, skill: ActiveSkillConstraint): void {
+    const current = this.activeSkills.get(sessionId) ?? [];
+    if (!current.some((entry) => entry.name === skill.name)) {
+      current.push({
+        name: skill.name,
+        allowedTools: [...skill.allowedTools],
+      });
+    }
+    this.activeSkills.set(sessionId, current);
+  }
+
+  listActiveSkills(sessionId: string): ActiveSkillConstraint[] {
+    return [...(this.activeSkills.get(sessionId) ?? [])];
   }
 
   private async buildSystemPrompt(): Promise<string> {
@@ -426,6 +458,7 @@ export class AgentRuntime {
   async runTurn(params: RunTurnParams): Promise<RunTurnResult> {
     const agentId = params.agentId ?? "primary";
     const startedAt = Date.now();
+    this.activeSkills.set(params.sessionId, []);
 
     await this.assertIntegrity(params, "turn");
     const usageTotal: TokenUsage = {
@@ -735,6 +768,41 @@ export class AgentRuntime {
         role: "tool",
         toolCallId: call.id,
         content: JSON.stringify({ blocked: true, code, reason }),
+      });
+      return;
+    }
+
+    const skillGate = evaluateSkillAllowedTools(
+      tool.name,
+      this.activeSkills.get(params.sessionId) ?? []
+    );
+    if (!skillGate.allowed) {
+      const reason =
+        skillGate.reason ??
+        `Tool '${tool.name}' is not permitted by the active skill allowed-tools list.`;
+      this.cfg.policy.getAuditLog().append({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: tool.name,
+        hookId: "runtime",
+        outcome: "block",
+        code: SKILL_TOOL_NOT_ALLOWED,
+        reason,
+      });
+      blockedTools.push({
+        toolName: tool.name,
+        code: SKILL_TOOL_NOT_ALLOWED,
+        reason,
+      });
+      messages.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: JSON.stringify({
+          blocked: true,
+          code: SKILL_TOOL_NOT_ALLOWED,
+          reason,
+          allowedTools: skillGate.allowedTools,
+        }),
       });
       return;
     }

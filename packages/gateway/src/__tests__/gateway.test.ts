@@ -958,6 +958,9 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
       "skill_write",
       "cron_create",
       "cron_delete",
+      "skill_list",
+      "skill_load",
+      "skill_resource_read",
     ]);
     expect(toolMessages[0]).toContain("alpha");
     expect(toolMessages[0]).toContain("beta");
