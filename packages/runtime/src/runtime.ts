@@ -2,7 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
 import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
-import { wrapQuotedMemory } from "@vanta-prime/memory";
+import {
+  DEFAULT_HISTORY_BUDGET,
+  selectHistoryTurns,
+  wrapQuotedMemory,
+  type HistoryBudget,
+  type HistoryTurn,
+} from "@vanta-prime/memory";
 import { createSelfModifyTicket } from "@vanta-prime/policy";
 import {
   createProposal,
@@ -47,6 +53,15 @@ export interface MemoryProvider {
     content: string;
     timestamp: string;
   }): Promise<void>;
+  readTranscript?(sessionId: string): Promise<HistoryTurn[]> | HistoryTurn[];
+  loadHistory?(
+    sessionId: string,
+    budget?: Partial<HistoryBudget>,
+    currentUserMessage?: string
+  ): Promise<Array<{ role: "user" | "assistant"; content: string }>> | Array<{
+    role: "user" | "assistant";
+    content: string;
+  }>;
 }
 
 export interface RuntimeConfig {
@@ -72,6 +87,8 @@ export interface RuntimeConfig {
   onPostCheckFailure?: (event: PostCheckFailureEvent) => void;
   /** Content-addressed snapshot store used for post-check rollback. */
   snapshots?: SnapshotStore;
+  /** Bounded prior-turn window loaded into the model on later turns. */
+  historyBudget?: Partial<HistoryBudget>;
   /**
    * Default execution backend for policy evaluation and verification.
    * Tools may override this. Unspecified values resolve to `"local"`.
@@ -331,6 +348,53 @@ export class AgentRuntime {
     };
   }
 
+  private async persistTurn(
+    params: RunTurnParams,
+    agentId: string,
+    role: "user" | "assistant" | "tool",
+    content: string
+  ): Promise<void> {
+    const redacted = await this.cfg.policy.redactOutput(
+      {
+        agentId,
+        sessionId: params.sessionId,
+        toolName: "runtime.persistTurn",
+        args: {},
+        backend: this.cfg.backend ?? "local",
+        regulatoryMode: params.settings.regulatory.enabled,
+      },
+      content
+    );
+    await this.cfg.memory?.appendTurn?.({
+      sessionId: params.sessionId,
+      agentId,
+      role,
+      content: redacted.output,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  private async loadPriorHistory(
+    params: RunTurnParams
+  ): Promise<ChatMessage[]> {
+    const budget = {
+      ...DEFAULT_HISTORY_BUDGET,
+      ...this.cfg.historyBudget,
+    };
+    let history: Array<{ role: "user" | "assistant"; content: string }> = [];
+    if (this.cfg.memory?.loadHistory) {
+      history = await this.cfg.memory.loadHistory(
+        params.sessionId,
+        budget,
+        params.userPrompt
+      );
+    } else if (this.cfg.memory?.readTranscript) {
+      const turns = await this.cfg.memory.readTranscript(params.sessionId);
+      history = selectHistoryTurns(turns, budget, params.userPrompt);
+    }
+    return history.map((turn) => ({ role: turn.role, content: turn.content }));
+  }
+
   private async finishCancelled(
     params: RunTurnParams,
     agentId: string,
@@ -338,13 +402,7 @@ export class AgentRuntime {
     extras: Pick<RunTurnResult, "usage" | "durationMs"> = {}
   ): Promise<RunTurnResult> {
     const result = this.cancelledResult(blockedTools, extras);
-    await this.cfg.memory?.appendTurn?.({
-      sessionId: params.sessionId,
-      agentId,
-      role: "assistant",
-      content: result.output,
-      timestamp: new Date().toISOString(),
-    });
+    await this.persistTurn(params, agentId, "assistant", result.output);
     return result;
   }
 
@@ -367,7 +425,6 @@ export class AgentRuntime {
 
   async runTurn(params: RunTurnParams): Promise<RunTurnResult> {
     const agentId = params.agentId ?? "primary";
-    const timestamp = () => new Date().toISOString();
     const startedAt = Date.now();
 
     await this.assertIntegrity(params, "turn");
@@ -378,13 +435,9 @@ export class AgentRuntime {
     };
     let seenUsage = false;
 
-    await this.cfg.memory?.appendTurn?.({
-      sessionId: params.sessionId,
-      agentId,
-      role: "user",
-      content: params.userPrompt,
-      timestamp: timestamp(),
-    });
+    const priorHistory = await this.loadPriorHistory(params);
+
+    await this.persistTurn(params, agentId, "user", params.userPrompt);
 
     if (params.signal?.aborted) {
       return this.finishCancelled(
@@ -401,13 +454,7 @@ export class AgentRuntime {
         const output = params.settings.regulatory.failClosedOnNoSources
           ? ABSTAIN_TEXT
           : "REGULATORY_HOLD: No validated source registry is configured.";
-        await this.cfg.memory?.appendTurn?.({
-          sessionId: params.sessionId,
-          agentId,
-          role: "assistant",
-          content: output,
-          timestamp: timestamp(),
-        });
+        await this.persistTurn(params, agentId, "assistant", output);
         return {
           output,
           regulatoryPassed: false,
@@ -430,6 +477,7 @@ export class AgentRuntime {
       try {
         const result = await pipeline.run({
           query: params.userPrompt,
+          history: priorHistory,
           signal: params.signal,
           onTextDelta: params.onTextDelta,
         });
@@ -443,13 +491,7 @@ export class AgentRuntime {
           );
         }
 
-        await this.cfg.memory?.appendTurn?.({
-          sessionId: params.sessionId,
-          agentId,
-          role: "assistant",
-          content: result.output,
-          timestamp: timestamp(),
-        });
+        await this.persistTurn(params, agentId, "assistant", result.output);
 
         return {
           output: result.output,
@@ -478,6 +520,7 @@ export class AgentRuntime {
     const systemPrompt = await this.buildSystemPrompt();
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
+      ...priorHistory,
       { role: "user", content: params.userPrompt },
     ];
 
@@ -608,13 +651,7 @@ export class AgentRuntime {
       });
     }
 
-    await this.cfg.memory?.appendTurn?.({
-      sessionId: params.sessionId,
-      agentId,
-      role: "assistant",
-      content: finalOutput,
-      timestamp: timestamp(),
-    });
+    await this.persistTurn(params, agentId, "assistant", finalOutput);
 
     return {
       output: finalOutput,

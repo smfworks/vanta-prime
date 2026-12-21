@@ -11,6 +11,13 @@ import {
   markWizardDismissed,
   needsProviderOnboarding,
 } from "./wizardStorage.js";
+import {
+  ACTIVE_SESSION_STORAGE_KEY,
+  SessionsPanel,
+  createSessionId,
+  type SessionSearchHit,
+  type SessionSummary,
+} from "./SessionsPanel.js";
 
 interface CapMeta {
   key: string;
@@ -81,6 +88,35 @@ interface PromptResult {
   blockedTools?: Array<{ toolName: string; code: string; reason: string }>;
   cancelled?: boolean;
   stopReason?: string;
+}
+
+interface TranscriptEntry {
+  sessionId: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  timestamp: string;
+  toolName?: string;
+  verdict?: string;
+}
+
+function readStoredSessionId(): string {
+  try {
+    const stored = window.localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    if (stored && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(stored) && !stored.includes("..")) {
+      return stored;
+    }
+  } catch {
+    // Storage can be unavailable in restricted browser contexts.
+  }
+  return createSessionId();
+}
+
+function persistSessionId(sessionId: string): void {
+  try {
+    window.localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
+  } catch {
+    // ignore
+  }
 }
 
 interface CapResult {
@@ -211,6 +247,14 @@ export function App() {
   const [prompt, setPrompt] = useState("");
   const [turnRunning, setTurnRunning] = useState(false);
   const [auditCheck, setAuditCheck] = useState<string>("");
+  const [sessionId, setSessionId] = useState<string>(() => readStoredSessionId());
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
+  const [sessionSearch, setSessionSearch] = useState("");
+  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
+  const [sessionSearching, setSessionSearching] = useState(false);
+  const [streamingText, setStreamingText] = useState("");
+  const [streaming, setStreaming] = useState(false);
 
   const [srcTitle, setSrcTitle] = useState("");
   const [srcVersion, setSrcVersion] = useState("1");
@@ -232,6 +276,8 @@ export function App() {
   const [presets, setPresets] = useState<WizardPreset[]>([]);
 
   const clientRef = useRef<GatewayClient | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const railClass = (id: string) =>
     `flex h-10 w-10 items-center justify-center rounded-xl transition ${
       rail === id
@@ -245,6 +291,56 @@ export function App() {
     chip?: VerdictChip
   ): void {
     setStream((prev) => [{ id: streamSeq++, kind, text, chip }, ...prev].slice(0, 200));
+  }
+
+  async function refreshSessions(): Promise<void> {
+    try {
+      const listed = await clientRef.current?.request<{ sessions: SessionSummary[] }>(
+        "sessions.list"
+      );
+      if (listed) setSessions(listed.sessions);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadSessionTranscript(nextSessionId: string): Promise<void> {
+    try {
+      const page = await clientRef.current?.request<{
+        entries: TranscriptEntry[];
+      }>("sessions.get", { sessionId: nextSessionId });
+      setTranscript(page?.entries ?? []);
+    } catch (err: unknown) {
+      setTranscript([]);
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load session transcript"
+      );
+    }
+  }
+
+  async function activateSession(nextSessionId: string): Promise<void> {
+    setSessionId(nextSessionId);
+    persistSessionId(nextSessionId);
+    setStreaming(false);
+    setStreamingText("");
+    setStream([
+      { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
+    ]);
+    await loadSessionTranscript(nextSessionId);
+  }
+
+  function startNewSession(): void {
+    const next = createSessionId();
+    setSessionId(next);
+    persistSessionId(next);
+    setTranscript([]);
+    setStreaming(false);
+    setStreamingText("");
+    setSessionHits([]);
+    setStream([
+      { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
+    ]);
   }
 
   useEffect(() => {
@@ -345,6 +441,22 @@ export function App() {
           );
         }
       }
+      if (event === "agent.delta") {
+        const deltaSession =
+          typeof params.sessionId === "string" ? params.sessionId : "";
+        if (deltaSession && deltaSession !== sessionIdRef.current) return;
+        const delta = typeof params.delta === "string" ? params.delta : "";
+        if (!delta) return;
+        setStreaming(true);
+        setStreamingText((prev) => prev + delta);
+      }
+      if (event === "agent.cancelled") {
+        const cancelledSession =
+          typeof params.sessionId === "string" ? params.sessionId : "";
+        if (!cancelledSession || cancelledSession === sessionIdRef.current) {
+          setStreaming(false);
+        }
+      }
       if (event === "agent.verdict") {
         const status = String(params.status ?? "");
         const toolName = String(params.toolName ?? "tool");
@@ -368,7 +480,7 @@ export function App() {
       .connect()
       .then(async () => {
         setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture] =
+        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions] =
           await Promise.all([
             client.request<CapMeta[]>("policy.capabilities"),
             client.request<SettingsShape>("settings.get"),
@@ -383,6 +495,7 @@ export function App() {
               "providers.list"
             ),
             client.request<{ presets: WizardPreset[] }>("policy.posturePresets"),
+            client.request<{ sessions: SessionSummary[] }>("sessions.list"),
           ]);
         setMeta(caps);
         setSettings(st);
@@ -394,6 +507,17 @@ export function App() {
         setSubagents(kids.subagents);
         setProviders(listed);
         setPresets(posture.presets);
+        setSessions(listedSessions.sessions);
+        persistSessionId(sessionIdRef.current);
+        try {
+          const page = await client.request<{ entries: TranscriptEntry[] }>(
+            "sessions.get",
+            { sessionId: sessionIdRef.current }
+          );
+          setTranscript(page.entries ?? []);
+        } catch {
+          setTranscript([]);
+        }
         if (integrity?.lockdown) setIntegrityLockdown(integrity.lockdown);
       })
       .catch((err: unknown) => {
@@ -555,10 +679,21 @@ export function App() {
     if (!text) return;
     setPrompt("");
     setTurnRunning(true);
+    setStreaming(true);
+    setStreamingText("");
+    setTranscript((prev) => [
+      ...prev,
+      {
+        sessionId,
+        role: "user",
+        content: text,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
     pushStream("info", `You: ${text}`);
     try {
       const res = await clientRef.current?.request<PromptResult>("agent.prompt", {
-        sessionId: "web",
+        sessionId,
         prompt: text,
       });
       if (res) {
@@ -571,10 +706,14 @@ export function App() {
           pushStream("block", `Blocked ${blocked.toolName}: ${blocked.code} — ${blocked.reason}`);
         }
       }
+      await loadSessionTranscript(sessionId);
+      await refreshSessions();
       await refreshAudit();
     } catch (err: unknown) {
       pushStream("error", err instanceof Error ? err.message : "Prompt failed");
     } finally {
+      setStreaming(false);
+      setStreamingText("");
       setTurnRunning(false);
     }
   }
@@ -584,7 +723,7 @@ export function App() {
       const res = await clientRef.current?.request<{
         cancelled: boolean;
         sessionId: string;
-      }>("agent.cancel", { sessionId: "web" });
+      }>("agent.cancel", { sessionId });
       if (res && !res.cancelled) {
         pushStream("info", "No active turn to cancel.");
       }
@@ -1179,6 +1318,41 @@ export function App() {
                 </section>
 
               <div className="flex flex-col gap-5 xl:col-span-7">
+                <SessionsPanel
+                  sessions={sessions}
+                  activeSessionId={sessionId}
+                  searchQuery={sessionSearch}
+                  searchHits={sessionHits}
+                  searching={sessionSearching}
+                  disabled={!online}
+                  onNewSession={() => startNewSession()}
+                  onSelectSession={(next) => void activateSession(next)}
+                  onSearchQuery={setSessionSearch}
+                  onSearch={(event) => {
+                    event.preventDefault();
+                    void (async () => {
+                      const query = sessionSearch.trim();
+                      if (!query) {
+                        setSessionHits([]);
+                        return;
+                      }
+                      setSessionSearching(true);
+                      try {
+                        const result = await clientRef.current?.request<{
+                          hits: SessionSearchHit[];
+                        }>("sessions.search", { query });
+                        setSessionHits(result?.hits ?? []);
+                      } catch (err: unknown) {
+                        pushStream(
+                          "error",
+                          err instanceof Error ? err.message : "Session search failed"
+                        );
+                      } finally {
+                        setSessionSearching(false);
+                      }
+                    })();
+                  }}
+                />
                 <section
                   id="stream"
                   className="vp-panel vp-panel-top-line flex flex-1 flex-col overflow-hidden rounded-2xl"
@@ -1191,14 +1365,44 @@ export function App() {
                     />
                     <div className="flex items-center gap-2 rounded-full border border-vp-border/80 bg-vp-void/50 px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.16em] text-vp-muted">
                       <span className="vp-pulse h-1.5 w-1.5 rounded-full bg-vp-electric shadow-[0_0_8px_#00D2FF]" />
-                      live
+                      {streaming ? "streaming" : "live"}
                     </div>
                   </div>
                   <div className="vp-scroll flex min-h-[320px] flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-4 sm:px-5">
+                    {transcript.map((entry, index) => (
+                      <StreamRow
+                        key={`${entry.timestamp}-${entry.role}-${index}`}
+                        item={{
+                          id: index,
+                          kind: entry.role === "assistant" ? "reply" : "info",
+                          text:
+                            entry.role === "user"
+                              ? `You: ${entry.content}`
+                              : entry.content,
+                        }}
+                      />
+                    ))}
+                    {streaming && (
+                      <div
+                        aria-live="polite"
+                        aria-label="Streaming assistant response"
+                        className="flex gap-3 rounded-xl border border-vp-electric/30 bg-vp-electric/[0.06] px-3.5 py-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 font-mono text-[9px] uppercase tracking-[0.18em] text-vp-electric">
+                            <span className="vp-pulse h-1.5 w-1.5 rounded-full bg-vp-electric" />
+                            Streaming
+                          </div>
+                          <div className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-vp-text">
+                            {streamingText || "Waiting for model tokens…"}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     {stream.map((item) => (
                       <StreamRow key={item.id} item={item} />
                     ))}
-                    {stream.length === 1 && (
+                    {stream.length === 1 && transcript.length === 0 && !streaming && (
                       <div className="flex flex-1 flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-vp-border/70 bg-vp-void/20 px-6 py-10 text-center">
                         <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-vp-electric/25 bg-vp-electric/[0.06] text-vp-electric shadow-[0_0_30px_rgba(0,210,255,0.12)]">
                           <IconTerminal className="h-5 w-5" />

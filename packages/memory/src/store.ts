@@ -17,6 +17,13 @@ import {
   formatMemoryProvenanceHeader,
   verifyMemoryNoteContent,
 } from "./content.js";
+import { assertValidSessionId } from "./sessionId.js";
+import {
+  DEFAULT_HISTORY_BUDGET,
+  selectHistoryTurns,
+  type HistoryBudget,
+  type HistoryMessage,
+} from "./history.js";
 
 export interface SessionTurnRecord {
   sessionId: string;
@@ -24,6 +31,24 @@ export interface SessionTurnRecord {
   role: "user" | "assistant" | "tool";
   content: string;
   timestamp: string;
+  toolName?: string;
+  verdict?: string;
+}
+
+export interface SessionSummary {
+  sessionId: string;
+  title: string;
+  turnCount: number;
+  updatedAt: string;
+  lastPreview: string;
+}
+
+export interface TranscriptPage {
+  sessionId: string;
+  entries: SessionTurnRecord[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface SearchHit {
@@ -62,12 +87,40 @@ function sanitizeFtsQuery(query: string): string | null {
     .join(" OR ");
 }
 
-function safeSessionFileName(sessionId: string): string {
-  const cleaned = sessionId.replace(/[^A-Za-z0-9._-]/g, "_");
-  if (!cleaned || cleaned === "." || cleaned === "..") {
-    throw new Error("Invalid session id");
+function snippet(text: string, max = 80): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= max) return compact;
+  return `${compact.slice(0, max - 1)}…`;
+}
+
+function parseTurnLine(line: string, sessionId: string): SessionTurnRecord | null {
+  try {
+    const parsed = JSON.parse(line) as Partial<SessionTurnRecord>;
+    if (
+      typeof parsed.role !== "string" ||
+      typeof parsed.content !== "string" ||
+      typeof parsed.timestamp !== "string"
+    ) {
+      return null;
+    }
+    const role =
+      parsed.role === "user" || parsed.role === "assistant" || parsed.role === "tool"
+        ? parsed.role
+        : null;
+    if (!role) return null;
+    const record: SessionTurnRecord = {
+      sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : sessionId,
+      agentId: typeof parsed.agentId === "string" ? parsed.agentId : "primary",
+      role,
+      content: parsed.content,
+      timestamp: parsed.timestamp,
+    };
+    if (typeof parsed.toolName === "string") record.toolName = parsed.toolName;
+    if (typeof parsed.verdict === "string") record.verdict = parsed.verdict;
+    return record;
+  } catch {
+    return null;
   }
-  return cleaned;
 }
 
 /**
@@ -142,11 +195,47 @@ export class MemoryStore {
     `);
   }
 
+  private sessionFilePath(sessionId: string): string {
+    const safeId = assertValidSessionId(sessionId);
+    const filePath = path.resolve(this.sessionsDir, `${safeId}.jsonl`);
+    const relative = path.relative(this.sessionsDir, filePath);
+    if (
+      relative.startsWith("..") ||
+      path.isAbsolute(relative) ||
+      relative.includes(path.sep)
+    ) {
+      throw new Error("Invalid session id");
+    }
+    return filePath;
+  }
+
+  private async redactTurnContent(
+    record: SessionTurnRecord
+  ): Promise<string> {
+    const redacted = await this.policy.redactOutput(
+      {
+        agentId: record.agentId,
+        sessionId: record.sessionId,
+        toolName: "memory.appendTurn",
+        args: {},
+        backend: "local",
+        regulatoryMode: false,
+      },
+      record.content
+    );
+    return redacted.output;
+  }
+
   async appendTurn(record: SessionTurnRecord): Promise<void> {
+    const sessionId = assertValidSessionId(record.sessionId);
     await fs.mkdir(this.sessionsDir, { recursive: true });
-    const fileName = safeSessionFileName(record.sessionId);
-    const filePath = path.join(this.sessionsDir, `${fileName}.jsonl`);
-    await fs.appendFile(filePath, `${JSON.stringify(record)}\n`, "utf8");
+    const filePath = this.sessionFilePath(sessionId);
+    const persisted: SessionTurnRecord = {
+      ...record,
+      sessionId,
+      content: await this.redactTurnContent({ ...record, sessionId }),
+    };
+    await fs.appendFile(filePath, `${JSON.stringify(persisted)}\n`, "utf8");
 
     this.db
       .prepare(
@@ -154,12 +243,115 @@ export class MemoryStore {
          VALUES (?, ?, ?, ?, ?)`
       )
       .run(
-        record.sessionId,
-        record.agentId,
-        record.role,
-        record.content,
-        record.timestamp
+        persisted.sessionId,
+        persisted.agentId,
+        persisted.role,
+        persisted.content,
+        persisted.timestamp
       );
+  }
+
+  async readTranscript(sessionId: string): Promise<SessionTurnRecord[]> {
+    const safeId = assertValidSessionId(sessionId);
+    const filePath = this.sessionFilePath(safeId);
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      const entries: SessionTurnRecord[] = [];
+      for (const line of raw.split("\n")) {
+        if (!line.trim()) continue;
+        const parsed = parseTurnLine(line, safeId);
+        if (parsed) entries.push(parsed);
+      }
+      if (entries.length > 0) return entries;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") throw err;
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT session_id AS sessionId, agent_id AS agentId, role, content, timestamp
+         FROM session_turns
+         WHERE session_id = ?
+         ORDER BY id ASC`
+      )
+      .all(safeId) as SessionTurnRecord[];
+    return rows;
+  }
+
+  async getTranscript(
+    sessionId: string,
+    options: { limit?: number; offset?: number } = {}
+  ): Promise<TranscriptPage> {
+    const safeId = assertValidSessionId(sessionId);
+    const entries = await this.readTranscript(safeId);
+    const offset =
+      typeof options.offset === "number" && Number.isFinite(options.offset)
+        ? Math.max(0, Math.floor(options.offset))
+        : 0;
+    const limit =
+      typeof options.limit === "number" && Number.isFinite(options.limit)
+        ? Math.max(1, Math.min(1000, Math.floor(options.limit)))
+        : entries.length;
+    return {
+      sessionId: safeId,
+      entries: entries.slice(offset, offset + limit),
+      total: entries.length,
+      limit,
+      offset,
+    };
+  }
+
+  async loadHistory(
+    sessionId: string,
+    budget: Partial<HistoryBudget> = DEFAULT_HISTORY_BUDGET,
+    currentUserMessage?: string
+  ): Promise<HistoryMessage[]> {
+    const turns = await this.readTranscript(sessionId);
+    return selectHistoryTurns(turns, budget, currentUserMessage);
+  }
+
+  listSessions(limit = 50): SessionSummary[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT session_id AS sessionId,
+                COUNT(*) AS turnCount,
+                MAX(timestamp) AS updatedAt
+         FROM session_turns
+         GROUP BY session_id
+         ORDER BY updatedAt DESC
+         LIMIT ?`
+      )
+      .all(safeLimit) as Array<{
+      sessionId: string;
+      turnCount: number;
+      updatedAt: string;
+    }>;
+
+    const firstUser = this.db.prepare(
+      `SELECT content FROM session_turns
+       WHERE session_id = ? AND role = 'user'
+       ORDER BY id ASC LIMIT 1`
+    );
+    const lastTurn = this.db.prepare(
+      `SELECT content FROM session_turns
+       WHERE session_id = ?
+       ORDER BY id DESC LIMIT 1`
+    );
+
+    return rows.map((row) => {
+      const first = firstUser.get(row.sessionId) as { content: string } | undefined;
+      const last = lastTurn.get(row.sessionId) as { content: string } | undefined;
+      const titleSource = first?.content?.trim() || row.sessionId;
+      return {
+        sessionId: row.sessionId,
+        title: snippet(titleSource),
+        turnCount: row.turnCount,
+        updatedAt: row.updatedAt,
+        lastPreview: snippet(last?.content ?? "", 120),
+      };
+    });
   }
 
   searchSessions(query: string, limit = 10): SearchHit[] {
