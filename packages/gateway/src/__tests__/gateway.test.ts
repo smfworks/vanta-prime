@@ -46,9 +46,15 @@ class TestClient {
     });
   }
 
-  static connect(port: number, token?: string): Promise<TestClient> {
+  static connect(
+    port: number,
+    token?: string,
+    options?: { protocols?: string | string[]; headers?: Record<string, string> }
+  ): Promise<TestClient> {
     const url = `ws://127.0.0.1:${port}/${token ? `?token=${token}` : ""}`;
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, options?.protocols, {
+      headers: options?.headers,
+    });
     return new Promise((resolve, reject) => {
       ws.once("open", () => resolve(new TestClient(ws)));
       ws.once("error", reject);
@@ -61,6 +67,10 @@ class TestClient {
       this.pending.set(id, resolve);
       this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
     });
+  }
+
+  sendRaw(payload: string | Buffer): void {
+    this.ws.send(payload);
   }
 
   close(): void {
@@ -78,6 +88,7 @@ type StartExtra = {
   approvalTimeoutMs?: number;
   browserAutomation?: BrowserAutomation;
   subagentOptions?: SubagentManagerOptions;
+  maxPayload?: number;
 };
 
 async function start(extra: StartExtra = {}): Promise<void> {
@@ -107,8 +118,11 @@ afterEach(async () => {
   fs.rmSync(workspace, { recursive: true, force: true });
 });
 
-async function connect(token = TOKEN): Promise<TestClient> {
-  const c = await TestClient.connect(handle.port, token);
+async function connect(
+  token = TOKEN,
+  options?: { protocols?: string | string[]; headers?: Record<string, string> }
+): Promise<TestClient> {
+  const c = await TestClient.connect(handle.port, token, options);
   clients.push(c);
   return c;
 }
@@ -149,6 +163,28 @@ function oneRoundProvider(
     id: "mock",
     async complete(req) {
       if (round++ === 0) {
+        return { content: "", toolCalls: calls };
+      }
+      for (const message of req.messages) {
+        if (message.role === "tool" && !toolMessages.includes(message.content)) {
+          toolMessages.push(message.content);
+        }
+      }
+      return { content: finalContent, toolCalls: [] };
+    },
+  };
+}
+
+function repeatingToolProvider(
+  calls: ScriptedCall[],
+  toolMessages: string[],
+  finalContent = "phase3 complete"
+): LlmProvider {
+  let round = 0;
+  return {
+    id: "mock",
+    async complete(req) {
+      if (round++ % 2 === 0) {
         return { content: "", toolCalls: calls };
       }
       for (const message of req.messages) {
@@ -844,7 +880,7 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     };
     expect(approval.toolName).toBe("fs_read");
     expect(approval.args).toEqual({ path: "notes.txt" });
-    expect(approval.agentId).toBe("primary");
+    expect(approval.agentId).toBe("operator");
     expect(approval.sessionId).toBe("web-tools");
     expect(approval.backend).toBe("local");
     expect(approval.source).toBe("agent.prompt");
@@ -1874,7 +1910,7 @@ describe("Phase 3 model tool surface", () => {
         scenario.toolName,
         true
       );
-      expect(approval.agentId).toBe("primary");
+      expect(approval.agentId).toBe("operator");
       expect(approval.sessionId).toBe(sessionId);
       expect(approval.backend).toBe("local");
       expect(approval.source).toBe("agent.prompt");
@@ -2138,7 +2174,7 @@ describe("Phase 3 model tool surface", () => {
     );
     expect(approval.backend).toBe("docker");
     expect(approval.source).toBe("cron.execute");
-    expect(approval.agentId).toBe("scheduler");
+    expect(approval.agentId).toBe("cron");
     expect(approval.sessionId).toBe(`cron_${jobId}`);
 
     const trigger = await triggerPromise;
@@ -2461,5 +2497,232 @@ describe("settings audit logging", () => {
     expect(settingsChangedEvents(await tailAudit(c, 20))).toHaveLength(0);
     const verify = await c.rpc("audit.verify");
     expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+});
+
+const SPOOFED_ORIGINS = ["cron", "acp", "verifier", "defender:1"] as const;
+
+describe("server-stamped caller origin and websocket payload cap", () => {
+  const mockProvider = (content: string): LlmProvider => ({
+    id: "mock",
+    complete: async () => ({ content, toolCalls: [] }),
+  });
+
+  async function enableReadAllow(c: TestClient): Promise<void> {
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+  }
+
+  it("ignores spoofed agentId on policy.testToolCall and stamps operator", async () => {
+    const c = await connect();
+    for (const spoof of SPOOFED_ORIGINS) {
+      const res = await c.rpc("policy.testToolCall", {
+        toolName: "shell_exec",
+        requiredCapability: "shell.localExec",
+        args: { command: "ls" },
+        agentId: spoof,
+        sessionId: `spoof-test-${spoof}`,
+      });
+      expect(res.error).toBeUndefined();
+    }
+
+    const events = await tailAudit(c, 50);
+    const spoofEvents = events.filter((event) =>
+      event.sessionId.startsWith("spoof-test-")
+    );
+    expect(spoofEvents.length).toBeGreaterThanOrEqual(SPOOFED_ORIGINS.length);
+    expect(spoofEvents.every((event) => event.agentId === "operator")).toBe(true);
+    expect(spoofEvents.some((event) => SPOOFED_ORIGINS.includes(event.agentId as (typeof SPOOFED_ORIGINS)[number]))).toBe(
+      false
+    );
+
+    const verify = await c.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("ignores spoofed agentId on agent.prompt and stamps operator", async () => {
+    fs.writeFileSync(path.join(workspace, "origin.txt"), "stamped\n");
+    const toolMessages: string[] = [];
+    await restart({
+      provider: repeatingToolProvider(
+        [{ id: "tc-origin", name: "fs_read", arguments: { path: "origin.txt" } }],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const c = await connect();
+    await enableReadAllow(c);
+
+    for (const spoof of SPOOFED_ORIGINS) {
+      const res = await c.rpc("agent.prompt", {
+        sessionId: `prompt-spoof-${spoof}`,
+        prompt: "read origin",
+        agentId: spoof,
+      });
+      expect(res.error).toBeUndefined();
+      expect((res.result as { output: string }).output).toBe("phase3 complete");
+    }
+
+    const events = await tailAudit(c, 100);
+    for (const spoof of SPOOFED_ORIGINS) {
+      const sessionEvents = events.filter(
+        (event) => event.sessionId === `prompt-spoof-${spoof}`
+      );
+      expect(sessionEvents.length).toBeGreaterThan(0);
+      expect(sessionEvents.every((event) => event.agentId === "operator")).toBe(
+        true
+      );
+    }
+
+    const verify = await c.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("stamps cron on scheduled job turns", async () => {
+    fs.writeFileSync(path.join(workspace, "cron-origin.txt"), "cron\n");
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-cron-origin",
+            name: "fs_read",
+            arguments: { path: "cron-origin.txt" },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const c = await connect();
+    await enableReadAllow(c);
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const created = await c.rpc("cron.create", {
+      name: "origin-cron",
+      cronExpr: "0 0 1 1 *",
+      prompt: "read cron origin",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const jobId = (created.result as { job: { id: string } }).job.id;
+    const trigger = await c.rpc("cron.trigger", { id: jobId });
+    expect((trigger.result as { executed: boolean }).executed).toBe(true);
+
+    const events = await tailAudit(c, 100);
+    const cronEvents = events.filter(
+      (event) => event.sessionId === `cron_${jobId}`
+    );
+    expect(cronEvents.length).toBeGreaterThan(0);
+    expect(cronEvents.every((event) => event.agentId === "cron")).toBe(true);
+
+    const verify = await c.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("stamps acp on ACP connections and ignores RPC agentId overrides", async () => {
+    fs.writeFileSync(path.join(workspace, "acp-origin.txt"), "acp\n");
+    const toolMessages: string[] = [];
+    await restart({
+      provider: repeatingToolProvider(
+        [
+          {
+            id: "tc-acp-origin",
+            name: "fs_read",
+            arguments: { path: "acp-origin.txt" },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+    });
+    const operator = await connect();
+    await enableReadAllow(operator);
+
+    const acp = await connect(TOKEN, { protocols: "vanta.acp" });
+    const prompt = await acp.rpc("agent.prompt", {
+      sessionId: "acp-origin-session",
+      prompt: "read acp origin",
+      agentId: "cron",
+    });
+    expect(prompt.error).toBeUndefined();
+
+    const testCall = await acp.rpc("policy.testToolCall", {
+      toolName: "fs_read",
+      requiredCapability: "filesystem.readWorkspace",
+      args: { path: "acp-origin.txt" },
+      agentId: "verifier",
+      sessionId: "acp-origin-session",
+    });
+    expect(testCall.error).toBeUndefined();
+
+    const events = await tailAudit(operator, 100);
+    const acpEvents = events.filter(
+      (event) => event.sessionId === "acp-origin-session"
+    );
+    expect(acpEvents.length).toBeGreaterThan(0);
+    expect(acpEvents.every((event) => event.agentId === "acp")).toBe(true);
+
+    const headerAcp = await connect(TOKEN, {
+      headers: { "X-Vanta-Caller": "acp" },
+    });
+    const headerCall = await headerAcp.rpc("policy.testToolCall", {
+      toolName: "shell_exec",
+      requiredCapability: "shell.localExec",
+      agentId: "operator",
+      sessionId: "acp-header-session",
+    });
+    expect(headerCall.error).toBeUndefined();
+    const headerEvents = (await tailAudit(operator, 100)).filter(
+      (event) => event.sessionId === "acp-header-session"
+    );
+    expect(headerEvents.length).toBeGreaterThan(0);
+    expect(headerEvents.every((event) => event.agentId === "acp")).toBe(true);
+
+    const verify = await operator.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("does not let an operator connection claim cron, acp, or verifier via handshake fields", async () => {
+    const c = await connect(TOKEN, {
+      headers: { "X-Vanta-Caller": "cron" },
+    });
+    await c.rpc("policy.testToolCall", {
+      toolName: "shell_exec",
+      requiredCapability: "shell.localExec",
+      agentId: "cron",
+      sessionId: "handshake-spoof",
+    });
+    const events = (await tailAudit(c, 20)).filter(
+      (event) => event.sessionId === "handshake-spoof"
+    );
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every((event) => event.agentId === "operator")).toBe(true);
+  });
+
+  it("rejects websocket messages that exceed maxPayload", async () => {
+    await restart({ maxPayload: 256, provider: mockProvider("ok") });
+    const c = await connect();
+    const oversized = "x".repeat(512);
+    const closed = c.closed;
+    c.sendRaw(oversized);
+    const result = await Promise.race([
+      closed,
+      new Promise<{ code: number; reason: string }>((_, reject) =>
+        setTimeout(() => reject(new Error("timed out waiting for close")), 2000)
+      ),
+    ]);
+    expect(result.code).toBe(1009);
+
+    const stillOpen = await connect();
+    const ping = await stillOpen.rpc("ping");
+    expect((ping.result as { pong: boolean }).pong).toBe(true);
   });
 });
