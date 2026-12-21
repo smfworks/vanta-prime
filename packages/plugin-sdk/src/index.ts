@@ -13,6 +13,7 @@ export {
   createPluginManifest,
   type CreatePluginManifestInput,
 } from "./manifest.js";
+export { MEDIA_GENERATE_VERIFY_CHECKS } from "./mediaChecks.js";
 export type {
   ChannelAdapterContract,
   PluginChannelContractInput,

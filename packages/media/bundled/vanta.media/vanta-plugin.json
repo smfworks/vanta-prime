@@ -1,0 +1,30 @@
+{
+  "id": "vanta.media",
+  "version": "0.1.0",
+  "vantaApi": "^0.2",
+  "entry": "index.js",
+  "runtime": "in-process",
+  "contributes": {
+    "tools": [
+      {
+        "name": "media_generate",
+        "description": "Generate an image, audio, or video artifact through the media provider role."
+      }
+    ],
+    "providers": [
+      {
+        "id": "vanta-media",
+        "kind": "media"
+      }
+    ]
+  },
+  "permissions": {
+    "capabilities": ["media.generate"],
+    "network": [],
+    "secrets": [],
+    "filesystem": "none"
+  },
+  "integrity": {
+    "sha256": "a0226afc8e77e63be8bc460fb8d405a4b4a1f07b855220403fa7c421bbf6328c"
+  }
+}

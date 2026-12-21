@@ -334,7 +334,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 10000,
     });
-    expect(await page.getByText("1/16", { exact: false }).count()).toBeGreaterThan(0);
+    expect(await page.getByText("1/17", { exact: false }).count()).toBeGreaterThan(0);
 
     await page.getByRole("button", { name: "Setup Wizard" }).click();
     await wizard.waitFor({ state: "visible", timeout: 10000 });

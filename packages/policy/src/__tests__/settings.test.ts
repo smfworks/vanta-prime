@@ -14,8 +14,8 @@ import {
 } from "../index.js";
 
 describe("Secure-by-default capability selectors", () => {
-  it("defines exactly the sixteen spec capability selectors, all OFF by default", () => {
-    expect(CAPABILITY_KEYS).toHaveLength(16);
+  it("defines exactly the seventeen spec capability selectors, all OFF by default", () => {
+    expect(CAPABILITY_KEYS).toHaveLength(17);
     const settings = loadDefaultSettings("/tmp/vp-workspace");
     for (const key of CAPABILITY_KEYS) {
       expect(settings.capabilities[key].enabled).toBe(false);
@@ -30,6 +30,10 @@ describe("Secure-by-default capability selectors", () => {
       approval: "ask",
     });
     expect(settings.capabilities["vcs.remotePush"]).toEqual({
+      enabled: false,
+      approval: "ask",
+    });
+    expect(settings.capabilities["media.generate"]).toEqual({
       enabled: false,
       approval: "ask",
     });

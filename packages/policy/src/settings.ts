@@ -30,6 +30,7 @@ export const CAPABILITY_KEYS = [
   "memory.autoPersist",
   "vcs.local",
   "vcs.remotePush",
+  "media.generate",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
@@ -146,6 +147,13 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     risk: "high",
     defaultApproval: "ask",
   },
+  "media.generate": {
+    label: "Media generation",
+    description:
+      "Generate image, audio, or video artifacts through a declared media provider and persist them with provenance sidecars.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
 };
 
 /** Capabilities that never run in allow mode; a granted selector still asks. */
@@ -240,6 +248,8 @@ export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   "snapshots/**",
   "evidence",
   "evidence/**",
+  ".vanta/artifacts",
+  ".vanta/artifacts/**",
 ];
 
 export const VantaSecuritySettingsSchema = z.object({

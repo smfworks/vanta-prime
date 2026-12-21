@@ -50,6 +50,8 @@ const TOOL_CAPABILITIES: Record<string, string> = {
   "vcs.worktree.remove": "vcs.local",
   "vcs.worktree.apply": "vcs.local",
   "vcs.remotePush": "vcs.remotePush",
+  media_generate: "media.generate",
+  "media.generate": "media.generate",
   "sources.ingest": "filesystem.writeWorkspace",
   "sources.remove": "filesystem.writeWorkspace",
   backend_docker: "backends.docker",
