@@ -8,6 +8,7 @@ export type ConsoleSectionId =
   | "snapshots"
   | "scheduler"
   | "subagents"
+  | "improve"
   | "audit";
 
 export interface ConsoleSection {
@@ -26,6 +27,7 @@ export const CONSOLE_SECTIONS: readonly ConsoleSection[] = [
   { id: "snapshots", label: "Snapshots", href: "#snapshots" },
   { id: "scheduler", label: "Schedules", href: "#scheduler" },
   { id: "subagents", label: "Subagents", href: "#subagents" },
+  { id: "improve", label: "Improve", href: "#improve" },
   { id: "audit", label: "Audit", href: "#audit" },
 ];
 

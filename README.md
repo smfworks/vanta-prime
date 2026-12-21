@@ -11,7 +11,7 @@
 
 Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 13 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
 
-Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, Persistent Mode with a durable task ledger and per-round `SnapshotStore` checkpoints, a stdio ACP server, an operator CLI (`vanta`), and a React Operator Console.
+Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, Persistent Mode with a durable task ledger and per-round `SnapshotStore` checkpoints, Recursive Agent Improvement with hash-bound evidence, suggest-only lessons, sandboxed probes, and human-gated promotion, a stdio ACP server, an operator CLI (`vanta`), and a React Operator Console.
 
 ## Operator Console
 
@@ -45,7 +45,7 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 | `acp.remoteTransport` | Expose the ACP server beyond local stdio over WebSocket/HTTP. | high | ask |
 | `memory.autoPersist` | Write durable notes to `MEMORY.md` and the notes directory. | low | allow |
 
-## What exists today (Phases 1–4)
+## What exists today (Phases 1–4.5)
 
 - `@vanta-prime/policy` — the security core.
   - Thirteen capability selectors (see the table above). Every selector is **OFF** on a fresh install.
@@ -68,9 +68,61 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 - `@vanta-prime/plugin-sdk` — author-facing TypeScript SDK: `definePlugin`, typed contribution builders, `createPluginManifest` with a deterministic `integrity.sha256` helper, and `@vanta-prime/plugin-sdk/testing` with a real PolicyEngine / Verifier / AuditLog harness plus verifier fixtures.
 - `create-vanta-plugin` — scaffolds a self-contained plugin (`vanta plugins init <dir>`) with a valid manifest, ready-to-run `dist/main.js`, sample verified tool, optional tighten-only hook and sandboxed UI panel, and a harness-based test file.
 - `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, a durable task ledger with plan/steps and evidence links, per-round workspace checkpoints via `SnapshotStore`, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
-- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, cron job manager, and the policy audit trail with chain verification.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, Improve (RAI) panel for proposals, promotions, evidence, and lessons, cron job manager, and the policy audit trail with chain verification.
 
 Phase 4 adds Persistent Mode: a human-started run continues across rounds until its completion contract is met, paused, or stopped. The model can call `persistent_wait` for a bounded interruptible pause, consult read-only specialists, and spawn general subagents with capability subsets and a kill switch. `persistent_plan_update` keeps a durable task ledger of plan, steps, and evidence links. Before each round the gateway captures a `SnapshotStore` workspace checkpoint so an operator can roll back to the pre-round state with `persistent.rollback`.
+
+## Phase 4.5 — Recursive Agent Improvement (RAI)
+
+Phase 4.5 lets an operator improve skills and other allowlisted artifacts from verified failures without giving the model a path around policy, verification, or human approval.
+
+| Slice | What landed |
+| --- | --- |
+| R.1 | Failure sorting and artifact post-checks. |
+| R.2 | Scrubbed, hash-bound evidence bundles (`evidenceSha256`) persisted as untrusted data. |
+| R.3 | Content-addressed, suggest-only lessons library bound to verified evidence hashes. |
+| R.4 | Sandboxed `ProbeRunner` that copies a secret-stripped workspace and never writes candidate patches to the live tree. |
+| R.5 | Scoped candidates limited to skill files, skill resources, memory notes, non-security prompt text, or additive tighten-only verify checks. |
+| R.6 | Deterministic promotion, shadow/canary mode, and `SnapshotStore` auto-rollback. |
+| R.7 | Operator Console Improve panel, cohesive `vanta improve` CLI views, Demo D5, and Phase 4.5 exit tests. |
+
+Hard safety invariants:
+
+- Evidence and lessons are untrusted advisory data. Thin or tampered evidence is rejected.
+- Probes run against an isolated workspace copy. Live files, policy, capabilities, verifier, snapshots, and lockdown state stay untouched.
+- Candidates cannot target protected control paths.
+- Promotion requires a passed zero-regression probe, a `VERIFY_PASS` self-modify gate, and explicit human/operator approval. An optional model judge can veto and can never approve.
+- Approved changes enter shadow/canary mode first. A regression or post-check failure auto-rolls back through `SnapshotStore`.
+- Integrity lockdown blocks probe and promotion writes. The hash-chained audit log records the lifecycle and `verifyChain()` must pass.
+
+Operator Console: open **Improve** to list proposals and active/shadow/promoted/rolled-back promotions, inspect deterministic gate results and a unified diff, and Approve, Reject, or Rollback. Evidence and lessons are labeled untrusted. A lockdown banner blocks probes and promotions; active shadow items expose one-click Rollback.
+
+CLI:
+
+```bash
+vanta evidence list
+vanta improve evidence list
+vanta improve evidence show <evidenceId>
+vanta improve lessons list
+vanta improve lessons show <lessonId>
+vanta improve candidates list
+vanta improve candidates show <candidateId>
+vanta improve candidates approve <candidateId>
+vanta improve candidates reject <candidateId>
+vanta improve promotions list
+vanta improve promotions show <promotionId>
+vanta improve promotions rollback <promotionId>
+vanta improve demo
+vanta demo d5
+```
+
+Demo D5 proves the Phase 4.5 exit path: recurring failure → hash-bound evidence and a suggest-only lesson (thin evidence rejected) → isolated skill probe → human-gated shadow promotion → injected regression → snapshot rollback with a verified audit chain.
+
+```bash
+pnpm build
+bash demos/d5-recursive-improvement/run.sh
+vanta improve demo
+```
 
 ## Quickstart
 
@@ -106,6 +158,8 @@ vanta plugins list
 vanta persistent plan <sessionId>
 vanta persistent checkpoints <sessionId>
 vanta persistent rollback <sessionId> --round 1
+vanta improve candidates list
+vanta improve demo
 ```
 
 Skills and plugins follow the same local authoring loop: `vanta skills validate` checks disk skills, and `vanta plugins init|validate|install|enable|health` scaffolds and runs a plugin through the isolated host.
@@ -132,7 +186,7 @@ Set `VANTA_CHROMIUM` if Chromium is installed at a different path.
 
 ## Proof Demos
 
-Four repeatable in-repo demos prove self-healing verification, the defender kill switch, provenance lockdown, and identical security enforcement across model profiles. They run against the built workspace with a built-in mock provider (no network or API keys). See [demos/README.md](demos/README.md).
+Five repeatable in-repo demos prove self-healing verification, the defender kill switch, provenance lockdown, identical security enforcement across model profiles, and the Phase 4.5 recursive-improvement exit path. They run against the built workspace with a built-in mock provider (no network or API keys). See [demos/README.md](demos/README.md).
 
 ```bash
 pnpm build
@@ -162,7 +216,7 @@ Run the ACP stdio server for an editor/IDE (reads `VANTA_GATEWAY_TOKEN` or `<wor
 VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
 ```
 
-RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`.
+RPC methods: `ping`, `health`, `system.status`, `settings.get`, `settings.setCapability`, `settings.update`, `providers.list`, `providers.test`, `policy.capabilities`, `policy.posturePresets`, `policy.testToolCall`, `regulatory.verify`, `audit.tail`, `audit.query`, `audit.verify`, `verify.classifyFailure`, `integrity.status`, `integrity.check`, `snapshot.list`, `snapshot.restore`, `agent.prompt`, `chat.send`, `agent.cancel`, `subagent.list`, `subagent.spawn`, `subagent.kill`, `persistent.start`, `persistent.status`, `persistent.list`, `persistent.pause`, `persistent.resume`, `persistent.stop`, `persistent.checkpoints`, `persistent.rollback`, `skills.list`, `skills.get`, `skills.validate`, `skills.save`, `plugins.list`, `plugins.get`, `plugins.install`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.validate`, `plugins.health`, `plugins.extensions`, `plugins.providers.list`, `plugins.ui.list`, `plugins.ui.get`, `plugins.ui.message`, `sources.list`, `sources.ingest`, `sources.remove`, `memory.search`, `sessions.list`, `sessions.get`, `sessions.search`, `cron.list`, `cron.create`, `cron.delete`, `cron.trigger`, `evidence.list`, `evidence.get`, `evidence.verify`, `improve.lessons.list`, `improve.lessons.get`, `improve.lessons.search`, `improve.lessons.record`, `improve.lessons.archive`, `improve.probe.run`, `improve.probe.list`, `improve.probe.status`, `improve.probe.kill`, `improve.probe.killAll`, `improve.candidates.propose`, `improve.candidates.list`, `improve.candidates.get`, `improve.candidates.probe`, `improve.candidates.retry`, `improve.candidates.reject`, `improve.promotions.list`, `improve.promotions.get`, `improve.promotions.promote`, `improve.promotions.recordOutcome`, `improve.promotions.rollback`, `improve.promotions.noChange`.
 
 ## Security posture
 
@@ -186,6 +240,7 @@ packages/
   plugin-sdk/@vanta-prime/plugin-sdk author-facing plugin SDK and test harness
   create-vanta-plugin  create-vanta-plugin  plugin scaffold (`vanta plugins init`)
   persistent/@vanta-prime/persistent durable persistent-run records, task ledger, and subagent state
+  improve/   @vanta-prime/improve  lessons library, sandboxed probes, scoped candidates, and promotion
   cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```

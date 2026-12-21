@@ -110,6 +110,7 @@ import {
   type ProbeRun,
   type TightenVerifyCheckProposal,
 } from "@vanta-prime/improve";
+import { buildCandidateView, buildPromotionView } from "./improveViews.js";
 import {
   ApprovalBroker,
   approvalBackendForRequest,
@@ -2813,7 +2814,22 @@ export async function createGateway(
         sendError(ws, id, -32602, `Unknown candidate '${candidateId}'.`);
         return;
       }
-      sendResult(ws, id, { candidate });
+      const probe = candidate.probeId ? probeRunner?.status(candidate.probeId) ?? null : null;
+      const promotion =
+        promotionManager?.list().find((row) => row.candidateId === candidate.candidateId) ?? null;
+      sendResult(
+        ws,
+        id,
+        buildCandidateView({
+          workspaceRoot,
+          snapshots,
+          candidate,
+          probe,
+          promotion,
+          promotions: promotionManager ?? null,
+          lockdownActive: lockdown.active,
+        })
+      );
     },
 
     "improve.candidates.reject"(ws, id, params) {
@@ -2985,7 +3001,21 @@ export async function createGateway(
           sendError(ws, id, -32602, `Unknown promotion '${promotionId}'.`);
           return;
         }
-        sendResult(ws, id, { promotion });
+        const candidate = candidateManager.get(promotion.candidateId);
+        const probe = probeRunner?.status(promotion.probeId) ?? null;
+        sendResult(
+          ws,
+          id,
+          buildPromotionView({
+            workspaceRoot,
+            snapshots,
+            promotion,
+            candidate,
+            probe,
+            promotions: promotionManager ?? null,
+            lockdownActive: lockdown.active,
+          })
+        );
       } catch (err: unknown) {
         sendPromotionError(ws, id, err);
       }

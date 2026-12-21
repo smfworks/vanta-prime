@@ -54,6 +54,8 @@ import { CapabilitiesPanel } from "./components/CapabilitiesPanel.js";
 import { ConnectionGate } from "./components/ConnectionGate.js";
 import { ConsoleHeader } from "./components/ConsoleHeader.js";
 import { CronPanel } from "./components/CronPanel.js";
+import { ImproveBanner } from "./components/ImproveBanner.js";
+import { ImprovePanel } from "./components/ImprovePanel.js";
 import { IntegrityBanner } from "./components/IntegrityBanner.js";
 import { LeftRail } from "./components/LeftRail.js";
 import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
@@ -77,6 +79,14 @@ import {
   PersistentRunCard,
   type PersistentRunShape,
 } from "./components/PersistentRunCard.js";
+import type {
+  ImproveCandidateRecord,
+  ImproveCandidateView,
+  ImproveEvidenceRow,
+  ImproveLessonRecord,
+  ImprovePromotionRecord,
+  ImprovePromotionView,
+} from "./improveUi.js";
 
 let streamSeq = 1;
 
@@ -146,6 +156,15 @@ export function App() {
   const [persistProfile, setPersistProfile] = useState<"local" | "frontier">("local");
   const [persistGate, setPersistGate] = useState("");
   const [persistAllowUnverified, setPersistAllowUnverified] = useState(false);
+  const [improveEvidence, setImproveEvidence] = useState<ImproveEvidenceRow[]>([]);
+  const [improveLessons, setImproveLessons] = useState<ImproveLessonRecord[]>([]);
+  const [improveCandidates, setImproveCandidates] = useState<ImproveCandidateRecord[]>([]);
+  const [improvePromotions, setImprovePromotions] = useState<ImprovePromotionRecord[]>([]);
+  const [selectedCandidate, setSelectedCandidate] = useState<ImproveCandidateView | null>(null);
+  const [selectedPromotion, setSelectedPromotion] = useState<ImprovePromotionView | null>(null);
+  const [selectedEvidence, setSelectedEvidence] = useState<ImproveEvidenceRow | null>(null);
+  const [selectedLesson, setSelectedLesson] = useState<ImproveLessonRecord | null>(null);
+  const [improveBusy, setImproveBusy] = useState(false);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -345,6 +364,13 @@ export function App() {
         setStreaming(true);
         setStreamingText((prev) => prev + delta);
       }
+      if (
+        event === "improve.candidate.updated" ||
+        event === "improve.promotion.updated" ||
+        event === "improve.probe.updated"
+      ) {
+        void refreshImprove();
+      }
       if (event === "persistent.updated" && params.run) {
         const next = params.run as PersistentRunShape;
         if (!next.sessionId || next.sessionId === sessionIdRef.current) {
@@ -421,6 +447,7 @@ export function App() {
           setPersistentRun(listedPersistent);
         }
         persistSessionId(sessionIdRef.current);
+        await refreshImprove();
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
             "sessions.get",
@@ -473,6 +500,28 @@ export function App() {
       if (listed) setProviders(listed);
     } catch {
       // ignore
+    }
+  }
+
+  async function refreshImprove(): Promise<void> {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      const [evidence, lessons, candidates, promotions] = await Promise.all([
+        client.request<{ evidence: ImproveEvidenceRow[] }>("evidence.list"),
+        client.request<{ lessons: ImproveLessonRecord[] }>("improve.lessons.list"),
+        client.request<{ candidates: ImproveCandidateRecord[] }>("improve.candidates.list"),
+        client.request<{ promotions: ImprovePromotionRecord[] }>("improve.promotions.list"),
+      ]);
+      setImproveEvidence(evidence.evidence ?? []);
+      setImproveLessons(lessons.lessons ?? []);
+      setImproveCandidates(candidates.candidates ?? []);
+      setImprovePromotions(promotions.promotions ?? []);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to refresh improve views"
+      );
     }
   }
 
@@ -1008,6 +1057,139 @@ export function App() {
     }
   }
 
+  async function inspectImproveCandidate(candidateId: string): Promise<void> {
+    try {
+      const view = await clientRef.current?.request<ImproveCandidateView>(
+        "improve.candidates.get",
+        { candidateId }
+      );
+      if (view) {
+        setSelectedCandidate(view);
+        setSelectedPromotion(null);
+      }
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load candidate"
+      );
+    }
+  }
+
+  async function inspectImprovePromotion(promotionId: string): Promise<void> {
+    try {
+      const view = await clientRef.current?.request<ImprovePromotionView>(
+        "improve.promotions.get",
+        { promotionId }
+      );
+      if (view) {
+        setSelectedPromotion(view);
+        if (view.candidate) {
+          setSelectedCandidate({
+            candidate: view.candidate,
+            diffPreview: view.diffPreview,
+            probe: view.probe,
+            gates: view.gates,
+          });
+        }
+      }
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load promotion"
+      );
+    }
+  }
+
+  async function inspectImproveEvidence(evidenceId: string): Promise<void> {
+    try {
+      const row = await clientRef.current?.request<ImproveEvidenceRow>("evidence.get", {
+        evidenceId,
+      });
+      if (row) setSelectedEvidence(row);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load evidence bundle"
+      );
+    }
+  }
+
+  async function inspectImproveLesson(lessonId: string): Promise<void> {
+    try {
+      const result = await clientRef.current?.request<{ lesson: ImproveLessonRecord }>(
+        "improve.lessons.get",
+        { lessonId }
+      );
+      if (result?.lesson) setSelectedLesson(result.lesson);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load lesson"
+      );
+    }
+  }
+
+  async function approveImproveCandidate(candidateId: string): Promise<void> {
+    setImproveBusy(true);
+    try {
+      await clientRef.current?.request("improve.promotions.promote", {
+        candidateId,
+        approvedBy: "operator",
+      });
+      pushStream("info", `Approved candidate ${candidateId} into shadow mode.`);
+      await refreshImprove();
+      await inspectImproveCandidate(candidateId);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Promotion approval failed"
+      );
+    } finally {
+      setImproveBusy(false);
+    }
+  }
+
+  async function rejectImproveCandidate(candidateId: string): Promise<void> {
+    setImproveBusy(true);
+    try {
+      await clientRef.current?.request("improve.candidates.reject", {
+        candidateId,
+        reason: "rejected by operator",
+      });
+      pushStream("info", `Rejected candidate ${candidateId}.`);
+      await refreshImprove();
+      await inspectImproveCandidate(candidateId);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Candidate reject failed"
+      );
+    } finally {
+      setImproveBusy(false);
+    }
+  }
+
+  async function rollbackImprovePromotion(promotionId: string): Promise<void> {
+    setImproveBusy(true);
+    try {
+      await clientRef.current?.request("improve.promotions.rollback", {
+        promotionId,
+        reason: "manual operator rollback",
+        requestedBy: "operator",
+      });
+      pushStream("info", `Rolled back promotion ${promotionId}.`);
+      await refreshImprove();
+      await inspectImprovePromotion(promotionId);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Promotion rollback failed"
+      );
+    } finally {
+      setImproveBusy(false);
+    }
+  }
+
   async function verifyAudit(): Promise<void> {
     try {
       const res = await clientRef.current?.request<{
@@ -1073,6 +1255,13 @@ export function App() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <IntegrityBanner lockdown={integrityLockdown} />
+          <div className="mx-auto w-full max-w-[1640px] px-4 pt-3 sm:px-6">
+            <ImproveBanner
+              lockdown={integrityLockdown}
+              promotions={improvePromotions}
+              onRollback={(promotionId) => void rollbackImprovePromotion(promotionId)}
+            />
+          </div>
           <ConsoleHeader
             status={status}
             regulatoryOn={regulatoryOn}
@@ -1322,6 +1511,27 @@ export function App() {
               onRefresh={() => void refreshSubagents()}
               onKill={(id) => void killSubagent(id)}
               onKillAll={() => void killAllSubagents()}
+            />
+
+            <ImprovePanel
+              lockdownActive={integrityLockdown.active}
+              evidence={improveEvidence}
+              lessons={improveLessons}
+              candidates={improveCandidates}
+              promotions={improvePromotions}
+              selectedCandidate={selectedCandidate}
+              selectedPromotion={selectedPromotion}
+              selectedEvidence={selectedEvidence}
+              selectedLesson={selectedLesson}
+              busy={improveBusy}
+              onRefresh={() => void refreshImprove()}
+              onSelectCandidate={(candidateId) => void inspectImproveCandidate(candidateId)}
+              onSelectPromotion={(promotionId) => void inspectImprovePromotion(promotionId)}
+              onSelectEvidence={(evidenceId) => void inspectImproveEvidence(evidenceId)}
+              onSelectLesson={(lessonId) => void inspectImproveLesson(lessonId)}
+              onApprove={(candidateId) => void approveImproveCandidate(candidateId)}
+              onReject={(candidateId) => void rejectImproveCandidate(candidateId)}
+              onRollback={(promotionId) => void rollbackImprovePromotion(promotionId)}
             />
 
             <SnapshotsPanel

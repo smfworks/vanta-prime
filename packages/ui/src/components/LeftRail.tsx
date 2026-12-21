@@ -12,6 +12,7 @@ import {
   IconSparkles,
   IconTerminal,
   IconX,
+  IconBolt,
 } from "./icons.js";
 
 function sectionIcon(id: ConsoleSectionId): ReactNode {
@@ -34,6 +35,8 @@ function sectionIcon(id: ConsoleSectionId): ReactNode {
       return <IconCalendar />;
     case "subagents":
       return <IconNodes />;
+    case "improve":
+      return <IconBolt />;
     case "audit":
       return <IconLock />;
     default: {
