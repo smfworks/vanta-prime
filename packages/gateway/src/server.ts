@@ -38,6 +38,7 @@ import {
   LocalBackend,
   SubagentManager,
   type SubagentManagerOptions,
+  type SubagentRole,
 } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
 import {
@@ -51,6 +52,7 @@ import {
   approvalBackendForRequest,
 } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
+import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
 
 export const GATEWAY_VERSION = "0.1.0";
@@ -249,11 +251,46 @@ export async function createGateway(
       workspaceRoot,
       getNetworkAllowlist: () => settings.network.allowlist,
     });
-  const subagents = new SubagentManager(
+  const subagentBaseOptions =
+    options.subagentOptions ?? subagentOptionsFromEnv() ?? {};
+  const defenderRunner = createDefenderRunner({
+    provider,
+    model: options.model ?? process.env.VANTA_LLM_MODEL ?? "llama3.3",
+    parentPolicy: policy,
+    verifier,
     workspaceRoot,
-    policy,
-    options.subagentOptions ?? subagentOptionsFromEnv()
-  );
+  });
+  const subagents = new SubagentManager(workspaceRoot, policy, {
+    ...subagentBaseOptions,
+    runner:
+      subagentBaseOptions.runner ??
+      (async (ctx) => {
+        const raw = await defenderRunner(ctx);
+        return ingestDefenderFindings({
+          report: raw,
+          parentPolicy: policy,
+          verifier,
+          sessionId: ctx.run.parentSessionId,
+          agentId: "operator",
+          subagentId: ctx.run.runId,
+          workspaceRoot: ctx.run.workspacePath,
+          regulatoryMode: settings.regulatory.enabled,
+        });
+      }),
+    onLifecycle: (event) => {
+      subagentBaseOptions.onLifecycle?.(event);
+      if (event.type === "spawned") {
+        broadcast("subagent.spawned", { subagent: event.record });
+      } else if (event.type === "completed") {
+        broadcast("subagent.completed", {
+          subagent: event.record,
+          report: event.report ?? null,
+        });
+      } else if (event.type === "killed") {
+        broadcast("subagent.killed", { subagent: event.record });
+      }
+    },
+  });
 
   const approvals = new ApprovalBroker({
     workspaceRoot,
@@ -1106,6 +1143,80 @@ export async function createGateway(
         jobId,
         schedulerGateContext()
       );
+      sendResult(ws, id, result);
+    },
+
+    "subagent.list"(ws, id) {
+      sendResult(ws, id, { subagents: subagents.list() });
+    },
+
+    async "subagent.spawn"(ws, id, params) {
+      const task = typeof params.task === "string" ? params.task.trim() : "";
+      if (!task) {
+        sendError(ws, id, -32602, "task is required.");
+        return;
+      }
+      const role: SubagentRole = params.role === "defender" ? "defender" : "worker";
+      const rawBackend =
+        typeof params.backendKind === "string"
+          ? params.backendKind
+          : role === "defender"
+            ? "docker"
+            : "local";
+      if (rawBackend !== "local" && rawBackend !== "docker" && rawBackend !== "ssh") {
+        sendError(ws, id, -32602, "backendKind must be 'local', 'docker', or 'ssh'.");
+        return;
+      }
+      const result = await subagents.spawn({
+        agentId: originFor(ws),
+        sessionId:
+          typeof params.sessionId === "string" && params.sessionId.length > 0
+            ? params.sessionId
+            : "gateway",
+        task,
+        backendKind: rawBackend,
+        role,
+        regulatoryMode: settings.regulatory.enabled,
+        wait: params.wait === false ? false : role === "defender",
+        approval: (request) =>
+          approvals.request({
+            toolName: request.toolName,
+            args: request.args,
+            summary: request.summary,
+            riskLevel: request.riskLevel,
+            agentId: originFor(ws),
+            sessionId: "gateway",
+            backend: rawBackend,
+            source: "subagent.spawn",
+          }),
+      });
+      if (!result.spawned || !result.run) {
+        sendError(ws, id, -32000, result.blockedReason ?? "Subagent spawn failed");
+        return;
+      }
+      sendResult(ws, id, {
+        spawned: true,
+        subagent: subagents.toPublic(result.run),
+        report: result.report ?? result.run.report ?? null,
+      });
+    },
+
+    async "subagent.kill"(ws, id, params) {
+      const subagentId =
+        typeof params.subagentId === "string" ? params.subagentId : "";
+      if (!subagentId) {
+        sendError(ws, id, -32602, "subagentId is required.");
+        return;
+      }
+      const result = await subagents.kill(subagentId, {
+        sessionId: "gateway",
+        agentId: originFor(ws),
+        reason: typeof params.reason === "string" ? params.reason : undefined,
+      });
+      if (!result.killed) {
+        sendError(ws, id, -32000, result.reason ?? "Subagent kill failed");
+        return;
+      }
       sendResult(ws, id, result);
     },
   };

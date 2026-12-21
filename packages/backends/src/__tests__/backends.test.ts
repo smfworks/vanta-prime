@@ -11,10 +11,14 @@ import {
 } from "@vanta-prime/policy";
 import {
   DockerBackend,
+  DockerBackendError,
   LocalBackend,
   SshBackend,
   SubagentManager,
+  buildDockerRunArgs,
+  resolveDockerIsolation,
   type DockerClientHandle,
+  type DockerCommandRunner,
   type DockerContainerSpec,
   type SshBackendOptions,
   type SshClientLike,
@@ -754,5 +758,290 @@ describe("SubagentManager", () => {
     });
     expect(spawn.spawned).toBe(false);
     expect(spawn.blockedReason).toContain("backends.docker");
+  });
+});
+
+function fakeDockerRunner(options?: { failStart?: string }) {
+  const calls: string[][] = [];
+  let running = false;
+  const runner: DockerCommandRunner = async (args) => {
+    calls.push([...args]);
+    if (args[0] === "run") {
+      if (options?.failStart) {
+        return { exitCode: 1, stdout: "", stderr: options.failStart };
+      }
+      running = true;
+      return { exitCode: 0, stdout: "cid-hardened\n", stderr: "" };
+    }
+    if (args[0] === "inspect") {
+      if (!running) {
+        return { exitCode: 1, stdout: "", stderr: "No such container" };
+      }
+      return { exitCode: 0, stdout: "true\n", stderr: "" };
+    }
+    if (args[0] === "kill" || args[0] === "stop" || args[0] === "rm") {
+      running = false;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "exec") {
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  return { runner, calls, isRunning: () => running };
+}
+
+describe("Hardened DockerBackend", () => {
+  it("passes hardened isolation flags through the injectable runner", async () => {
+    const fake = fakeDockerRunner();
+    const backend = new DockerBackend({ runner: fake.runner, hardened: true });
+    await backend.init(dir);
+
+    const run = fake.calls.find((args) => args[0] === "run");
+    expect(run).toBeTruthy();
+    const joined = run!.join(" ");
+    expect(joined).toContain("--network none");
+    expect(run).toContain("--read-only");
+    expect(joined).toContain("--cap-drop ALL");
+    expect(joined).toContain(`-v ${dir}:/workspace:ro`);
+    expect(joined).toContain("--user 65534:65534");
+    expect(joined).toContain("--pids-limit 64");
+    expect(joined).toContain("--security-opt no-new-privileges");
+
+    expect(await backend.isRunning()).toBe(true);
+    await backend.teardown();
+    expect(fake.calls.some((args) => args[0] === "kill" || (args[0] === "rm" && args[1] === "-f"))).toBe(
+      true
+    );
+    expect(await backend.verifyTerminated()).toBe(true);
+    expect(fake.isRunning()).toBe(false);
+  });
+
+  it("builds docker run arguments for every isolation option", () => {
+    const isolation = resolveDockerIsolation({
+      hardened: true,
+      memoryMb: 256,
+      user: "1000:1000",
+    });
+    const args = buildDockerRunArgs(isolation, "/tmp/ws", "vanta-test");
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--network",
+        "none",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--user",
+        "1000:1000",
+        "--pids-limit",
+        "64",
+        "--security-opt",
+        "no-new-privileges",
+        "/tmp/ws:/workspace:ro",
+      ])
+    );
+  });
+
+  it("fails closed when Docker is unavailable and never starts a local fallback", async () => {
+    const backend = new DockerBackend({
+      runner: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "Cannot connect to the Docker daemon. Is the docker daemon running?",
+      }),
+    });
+    await expect(backend.init(dir)).rejects.toBeInstanceOf(DockerBackendError);
+    await expect(backend.init(dir)).rejects.toMatchObject({ code: "DOCKER_UNAVAILABLE" });
+  });
+});
+
+describe("Subagent capability narrowing and kill switch", () => {
+  function manager(
+    patch?: Parameters<typeof applySettingsPatch>[1],
+    extra?: ConstructorParameters<typeof SubagentManager>[2]
+  ) {
+    let settings = loadDefaultSettings(dir);
+    if (patch) settings = applySettingsPatch(settings, patch, dir);
+    const policy = new PolicyEngine(settings);
+    const mgr = new SubagentManager(dir, policy, extra);
+    return { mgr, policy };
+  }
+
+  it("intersects requested capabilities with the parent snapshot and audits CAPABILITY_NARROWED", async () => {
+    const { mgr, policy } = manager({
+      capabilities: {
+        "subagents.spawn": { enabled: true, approval: "allow" },
+        "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+      },
+    });
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "review",
+      backendKind: "local",
+      regulatoryMode: false,
+      capabilities: {
+        "filesystem.readWorkspace": true,
+        "filesystem.writeWorkspace": true,
+        "shell.localExec": true,
+      },
+    });
+    expect(spawn.spawned).toBe(true);
+    expect(spawn.run!.allowedCapabilities).toEqual(["filesystem.readWorkspace"]);
+    expect(spawn.run!.capabilitySnapshot["filesystem.writeWorkspace"]).toBe(false);
+    expect(spawn.run!.capabilitySnapshot["shell.localExec"]).toBe(false);
+
+    const events = policy.getAuditLog().tail(20);
+    const narrowed = events.find((event) => event.code === "CAPABILITY_NARROWED");
+    expect(narrowed).toBeTruthy();
+    expect(narrowed?.evidenceSha256).toHaveLength(64);
+    expect(narrowed?.reason).toContain("filesystem.readWorkspace");
+    await mgr.teardown(spawn.run!.runId);
+  });
+
+  it("enforces the defender read-only capability subset", async () => {
+    const fake = fakeDockerRunner();
+    const { mgr } = manager(
+      {
+        capabilities: {
+          "subagents.spawn": { enabled: true, approval: "allow" },
+          "backends.docker": { enabled: true, approval: "allow" },
+          "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+          "filesystem.writeWorkspace": { enabled: true, approval: "allow" },
+          "shell.localExec": { enabled: true, approval: "allow" },
+          "network.outboundHttp": { enabled: true, approval: "allow" },
+        },
+      },
+      {
+        docker: { runner: fake.runner },
+        runner: async (ctx) => {
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) {
+              resolve();
+              return;
+            }
+            ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return {
+            summary: "Read-only review complete.",
+            findings: [
+              {
+                severity: "low",
+                title: "Workspace readable",
+                detail: "notes.txt is present",
+                path: "notes.txt",
+              },
+            ],
+          };
+        },
+      }
+    );
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "inspect workspace",
+      role: "defender",
+      regulatoryMode: false,
+      wait: false,
+    });
+    expect(spawn.spawned).toBe(true);
+    expect(spawn.run!.role).toBe("defender");
+    expect(spawn.run!.backend.kind).toBe("docker");
+    expect(spawn.run!.allowedCapabilities).toEqual(["filesystem.readWorkspace"]);
+
+    const shell = await mgr.runShell(spawn.run!.runId, "echo hi");
+    expect(shell.exitCode).toBe(126);
+    await mgr.kill(spawn.run!.runId, {
+      sessionId: "s1",
+      agentId: "operator",
+      reason: "test cleanup",
+    });
+  });
+
+  it("kills a running subagent, drops capabilities, and verifies termination", async () => {
+    const fake = fakeDockerRunner();
+    let release: (() => void) | undefined;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { mgr, policy } = manager(
+      {
+        capabilities: {
+          "subagents.spawn": { enabled: true, approval: "allow" },
+          "backends.docker": { enabled: true, approval: "allow" },
+          "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+        },
+      },
+      {
+        docker: { runner: fake.runner },
+        runner: async (ctx) => {
+          await Promise.race([
+            blocked,
+            new Promise<void>((resolve) => {
+              ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+            }),
+          ]);
+          return { summary: "stopped", findings: [] };
+        },
+      }
+    );
+
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "long review",
+      role: "defender",
+      regulatoryMode: false,
+      wait: false,
+    });
+    expect(spawn.spawned).toBe(true);
+    const id = spawn.run!.runId;
+    expect(mgr.get(id)?.status).toBe("running");
+
+    const killed = await mgr.kill(id, {
+      sessionId: "s1",
+      agentId: "operator",
+      reason: "operator kill switch",
+    });
+    release?.();
+    expect(killed.killed).toBe(true);
+    expect(killed.terminationVerified).toBe(true);
+    expect(killed.record?.status).toBe("killed");
+    expect(mgr.get(id)?.capabilitySnapshot["filesystem.readWorkspace"]).toBe(false);
+    expect(mgr.get(id)?.abortController.signal.aborted).toBe(true);
+
+    const codes = policy.getAuditLog().tail(20).map((event) => event.code);
+    expect(codes).toContain("SUBAGENT_KILLED");
+    expect(codes).toContain("SUBAGENT_TERMINATION_VERIFIED");
+  });
+
+  it("fails closed when a Docker defender cannot start", async () => {
+    const { mgr } = manager(
+      {
+        capabilities: {
+          "subagents.spawn": { enabled: true, approval: "allow" },
+          "backends.docker": { enabled: true, approval: "allow" },
+        },
+      },
+      {
+        docker: {
+          runner: async () => ({
+            exitCode: 1,
+            stdout: "",
+            stderr: "Cannot connect to the Docker daemon. Is the docker daemon running?",
+          }),
+        },
+      }
+    );
+    const spawn = await mgr.spawn({
+      agentId: "primary",
+      sessionId: "s1",
+      task: "inspect",
+      role: "defender",
+      regulatoryMode: false,
+    });
+    expect(spawn.spawned).toBe(false);
+    expect(spawn.blockedReason).toMatch(/DOCKER_UNAVAILABLE/);
+    expect(mgr.listActive()).toEqual([]);
   });
 });

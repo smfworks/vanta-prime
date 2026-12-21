@@ -3316,3 +3316,175 @@ describe("snapshot store and protected control paths", () => {
     expect(fs.readFileSync(path.join(workspace, "notes.txt"), "utf8")).toBe("before");
   });
 });
+
+describe("Gateway subagent kill switch", () => {
+  it("lists and kills subagents over RPC and broadcasts lifecycle events", async () => {
+    const calls: string[][] = [];
+    let running = false;
+    await restart({
+      subagentOptions: {
+        docker: {
+          runner: async (args) => {
+            calls.push([...args]);
+            if (args[0] === "run") {
+              running = true;
+              return { exitCode: 0, stdout: "cid-gw\n", stderr: "" };
+            }
+            if (args[0] === "inspect") {
+              return running
+                ? { exitCode: 0, stdout: "true\n", stderr: "" }
+                : { exitCode: 1, stdout: "", stderr: "No such container" };
+            }
+            if (args[0] === "kill" || args[0] === "rm" || args[0] === "stop") {
+              running = false;
+              return { exitCode: 0, stdout: "", stderr: "" };
+            }
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+        runner: async (ctx) => {
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) {
+              resolve();
+              return;
+            }
+            ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return { summary: "cancelled", findings: [] };
+        },
+      },
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "backends.docker",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const spawned = await c.rpc("subagent.spawn", {
+      task: "watch the workspace",
+      role: "defender",
+      wait: false,
+    });
+    expect(spawned.error).toBeUndefined();
+    const subagent = (spawned.result as { subagent: { id: string; status: string; role: string } })
+      .subagent;
+    expect(subagent.role).toBe("defender");
+    expect(subagent.status).toBe("running");
+
+    await waitForEvent(c, "subagent.spawned");
+
+    const listed = await c.rpc("subagent.list");
+    const rows = (listed.result as { subagents: Array<{ id: string }> }).subagents;
+    expect(rows.some((row) => row.id === subagent.id)).toBe(true);
+
+    const killed = await c.rpc("subagent.kill", {
+      subagentId: subagent.id,
+      reason: "operator kill switch",
+    });
+    expect(killed.error).toBeUndefined();
+    expect(killed.result).toMatchObject({
+      killed: true,
+      terminationVerified: true,
+    });
+    await waitForEvent(c, "subagent.killed");
+
+    const after = await c.rpc("subagent.list");
+    const killedRow = (
+      after.result as { subagents: Array<{ id: string; status: string; terminationVerified?: boolean }> }
+    ).subagents.find((row) => row.id === subagent.id);
+    expect(killedRow?.status).toBe("killed");
+    expect(killedRow?.terminationVerified).toBe(true);
+
+    const audit = await c.rpc("audit.tail", { limit: 50 });
+    const codes = (
+      audit.result as { events: Array<{ code?: string }> }
+    ).events.map((event) => event.code);
+    expect(codes).toContain("SUBAGENT_KILLED");
+    expect(codes).toContain("SUBAGENT_TERMINATION_VERIFIED");
+    expect(codes).toContain("CAPABILITY_NARROWED");
+  });
+
+  it("runs a defender analysis turn and audits ingested findings", async () => {
+    fs.writeFileSync(path.join(workspace, "notes.txt"), "defender sample\n");
+    let step = 0;
+    const provider: LlmProvider = {
+      id: "defender-mock",
+      async complete() {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [{ id: "d1", name: "fs_read", arguments: { path: "notes.txt" } }],
+          };
+        }
+        return {
+          content: JSON.stringify({
+            summary: "Workspace inspection complete.",
+            findings: [
+              {
+                severity: "low",
+                title: "Readable note",
+                detail: "notes.txt can be read",
+                path: "notes.txt",
+              },
+            ],
+          }),
+          toolCalls: [],
+        };
+      },
+    };
+
+    await restart({
+      provider,
+      model: "mock-model",
+      subagentOptions: {
+        docker: {
+          runner: async (args) => {
+            if (args[0] === "run") return { exitCode: 0, stdout: "cid-def\n", stderr: "" };
+            if (args[0] === "inspect") return { exitCode: 1, stdout: "", stderr: "gone" };
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+    const c = await connect();
+    for (const key of ["subagents.spawn", "backends.docker", "filesystem.readWorkspace"] as const) {
+      await c.rpc("settings.setCapability", {
+        key,
+        enabled: true,
+        approval: "allow",
+      });
+    }
+
+    const spawned = await c.rpc("subagent.spawn", {
+      task: "inspect notes",
+      role: "defender",
+    });
+    expect(spawned.error).toBeUndefined();
+    const result = spawned.result as {
+      spawned: boolean;
+      report?: { findings: Array<{ title: string }> };
+    };
+    expect(result.spawned).toBe(true);
+    expect(result.report?.findings[0]?.title).toBe("Readable note");
+
+    const audit = await c.rpc("audit.tail", { limit: 80 });
+    const codes = (
+      audit.result as { events: Array<{ code?: string; evidenceSha256?: string }> }
+    ).events;
+    const finding = codes.find((event) => event.code === "DEFENDER_FINDING");
+    expect(finding).toBeTruthy();
+    expect(finding?.evidenceSha256).toHaveLength(64);
+  });
+});

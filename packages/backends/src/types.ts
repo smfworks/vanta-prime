@@ -21,4 +21,8 @@ export interface ExecutionBackend {
   readFile(relPath: string): Promise<string>;
   writeFile(relPath: string, content: string): Promise<void>;
   teardown(): Promise<void>;
+  /** True when the backend process or container is still alive. */
+  isRunning?(): Promise<boolean>;
+  /** True when teardown left no live process or container behind. */
+  verifyTerminated?(): Promise<boolean>;
 }

@@ -589,10 +589,21 @@ export function registerCoreTools(
         backendKind: {
           type: "string",
           enum: ["local", "docker", "ssh"],
-          description: "Isolation backend; defaults to local.",
+          description: "Isolation backend; defaults to local, or docker for defender.",
+        },
+        role: {
+          type: "string",
+          enum: ["worker", "defender"],
+          description: "Child role. Defender children are read-only.",
         },
       },
       required: ["task"],
+    },
+    resolveBackend(args) {
+      if (args.backendKind === "docker" || args.backendKind === "ssh" || args.backendKind === "local") {
+        return args.backendKind;
+      }
+      return args.role === "defender" ? "docker" : "local";
     },
     verify(args) {
       const taskCheck = requireNonEmptyStringArg(args, "task");
@@ -606,11 +617,16 @@ export function registerCoreTools(
           return fail("Argument 'backendKind' must be 'local', 'docker', or 'ssh'.");
         }
       }
+      if (args.role !== undefined && args.role !== "worker" && args.role !== "defender") {
+        return fail("Argument 'role' must be 'worker' or 'defender'.");
+      }
       return pass();
     },
     async execute(args, ctx) {
       const task = requireString(args, "task");
-      const rawBackend = optionalString(args, "backendKind") ?? "local";
+      const role = args.role === "defender" ? "defender" : "worker";
+      const rawBackend =
+        optionalString(args, "backendKind") ?? (role === "defender" ? "docker" : "local");
       if (rawBackend !== "local" && rawBackend !== "docker" && rawBackend !== "ssh") {
         throw new Error("Argument 'backendKind' must be 'local', 'docker', or 'ssh'.");
       }
@@ -620,6 +636,7 @@ export function registerCoreTools(
         sessionId: ctx.sessionId,
         task,
         backendKind,
+        role,
         regulatoryMode: services.isRegulatoryMode?.() ?? false,
         skipSpawnGate: true,
         approval: services.requestApproval
@@ -650,6 +667,9 @@ export function registerCoreTools(
         runId: result.run.runId,
         workspacePath: result.run.workspacePath,
         backend: backendKind,
+        role,
+        findings: result.report?.findings,
+        summary: result.report?.summary,
       });
     },
   });
