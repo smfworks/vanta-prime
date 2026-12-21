@@ -19,17 +19,20 @@
 }
 
 html {
-  scroll-padding-top: 6.5rem;
+  scroll-padding-top: 8.5rem;
+  overflow-x: clip;
 }
 
 html,
 body,
 #root {
   min-height: 100%;
+  max-width: 100%;
 }
 
 body {
   margin: 0;
+  overflow-x: clip;
   background-color: var(--color-vp-void);
   color: var(--color-vp-text);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
