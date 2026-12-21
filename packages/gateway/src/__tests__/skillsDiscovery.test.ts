@@ -169,6 +169,149 @@ describe("gateway skill discovery RPCs", () => {
     const validated = await client.rpc("skills.validate");
     expect(validated.error).toBeUndefined();
     expect(validated.result).toMatchObject({ ok: false });
+
+    const viewed = await client.rpc("skills.get", { name: "shared-skill" });
+    expect(viewed.error).toBeUndefined();
+    expect(viewed.result).toMatchObject({
+      name: "shared-skill",
+      layer: "workspace",
+      invalid: false,
+    });
+    expect(String((viewed.result as { raw: string }).raw)).toContain("Workspace copy.");
+
+    const draftOk = await client.rpc("skills.validate", {
+      name: "draft-skill",
+      content: skillMarkdown("draft-skill", "Draft skill."),
+    });
+    expect(draftOk.result).toMatchObject({ ok: true, name: "draft-skill" });
+
+    const draftBad = await client.rpc("skills.validate", {
+      name: "draft-skill",
+      content: "not a skill",
+    });
+    expect(draftBad.result).toMatchObject({ ok: false });
+
+    const draftSecret = await client.rpc("skills.validate", {
+      name: "leaky-skill",
+      content: skillMarkdown(
+        "leaky-skill",
+        "Contains a secret.",
+        "Use sk-abcdefghijklmnopqrstuvwxyz1234 in requests."
+      ),
+    });
+    expect((draftSecret.result as { ok: boolean; errors: string[] }).ok).toBe(false);
+    expect(
+      (draftSecret.result as { errors: string[] }).errors.join(" ")
+    ).toMatch(/secret/i);
+  });
+
+  it("saves a workspace skill through the self-modify gate, snapshot store, and restore path", async () => {
+    handle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      integrityCheckIntervalMs: 0,
+      skillWatchDebounceMs: 50,
+    });
+    client = await TestClient.connect(handle.port, TOKEN);
+
+    const denied = await client.rpc("skills.save", {
+      name: "release-notes",
+      content: skillMarkdown("release-notes", "Draft release notes."),
+    });
+    expect(denied.result).toMatchObject({ saved: false });
+    expect(String((denied.result as { blockedReason?: string }).blockedReason)).toMatch(
+      /skills\.selfModify/
+    );
+
+    await client.rpc("settings.setCapability", {
+      key: "skills.selfModify",
+      enabled: true,
+      approval: "allow",
+    });
+
+    const invalid = await client.rpc("skills.save", {
+      name: "release-notes",
+      content: "not a skill",
+    });
+    expect(invalid.result).toMatchObject({
+      saved: false,
+      code: "SKILL_VALIDATION_FAILED",
+    });
+
+    const saved = await client.rpc("skills.save", {
+      name: "release-notes",
+      content: skillMarkdown("release-notes", "Draft release notes."),
+    });
+    expect(saved.error).toBeUndefined();
+    expect(saved.result).toMatchObject({
+      saved: true,
+      path: "skills/release-notes/SKILL.md",
+    });
+    const snapshotId = (saved.result as { snapshotId?: string }).snapshotId;
+    expect(snapshotId).toBeTruthy();
+    expect(
+      fs.readFileSync(path.join(workspace, "skills", "release-notes", "SKILL.md"), "utf8")
+    ).toContain("Draft release notes.");
+
+    const listed = await client.rpc("skills.list");
+    expect(
+      (listed.result as { skills: Array<{ name: string }> }).skills.map((skill) => skill.name)
+    ).toContain("release-notes");
+
+    const snaps = await client.rpc("snapshot.list");
+    expect(
+      (snaps.result as { snapshots: Array<{ id: string; path: string }> }).snapshots.some(
+        (snapshot) => snapshot.id === snapshotId
+      )
+    ).toBe(true);
+
+    const audit = await client.rpc("audit.tail", { limit: 50 });
+    const events = (
+      audit.result as { events: Array<{ toolName: string; code?: string }> }
+    ).events;
+    expect(events.some((event) => event.code === "VERIFY_PASS")).toBe(true);
+    expect(events.some((event) => event.toolName === "skill_write")).toBe(true);
+
+    const restored = await client.rpc("snapshot.restore", { snapshotId });
+    expect(restored.result).toMatchObject({ restored: true });
+    expect(
+      fs.existsSync(path.join(workspace, "skills", "release-notes", "SKILL.md"))
+    ).toBe(false);
+  });
+
+  it("requires operator approval when skills.selfModify is set to ask", async () => {
+    handle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      approvalTimeoutMs: 4000,
+      integrityCheckIntervalMs: 0,
+    });
+    client = await TestClient.connect(handle.port, TOKEN);
+    await client.rpc("settings.setCapability", {
+      key: "skills.selfModify",
+      enabled: true,
+      approval: "ask",
+    });
+
+    const pending = client.rpc("skills.save", {
+      name: "release-notes",
+      content: skillMarkdown("release-notes", "Needs approval."),
+    });
+    await waitUntil(() =>
+      client!.events.some((event) => event.params?.event === "approval.requested")
+    );
+    const approvalEvent = client.events.find(
+      (event) => event.params?.event === "approval.requested"
+    );
+    const approval = approvalEvent?.params?.approval as { id: string } | undefined;
+    expect(approval?.id).toBeTruthy();
+    await client.rpc("approval.respond", { id: approval!.id, approved: true });
+    const saved = await pending;
+    expect(saved.result).toMatchObject({ saved: true });
   });
 
   it("hot-reloads skills over the watch loop and reports them on skills.list", async () => {

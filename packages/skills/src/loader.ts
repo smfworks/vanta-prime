@@ -26,12 +26,18 @@ import {
   type SkillMetadataValue,
   type SkillRootInfo,
   type SkillSummary,
+  type SkillView,
 } from "./schema.js";
 import {
+  listConfinedSkillResources,
   readConfinedSkillResource,
   type SkillResourceReadResult,
 } from "./resources.js";
-import { validateSkillDirectory } from "./validate.js";
+import {
+  validateSkillDirectory,
+  validateSkillDraft,
+  validateSkillMarkdown,
+} from "./validate.js";
 
 export interface SaveSkillResult {
   saved: boolean;
@@ -333,6 +339,90 @@ export class SkillRegistry {
   }
 
   /**
+   * Return the full SKILL.md plus layer metadata and confined resource listing
+   * for an active or invalid skill. Invalid skills stay unloadable for the
+   * model, but operators can still inspect them in the console.
+   */
+  async getSkill(name: string, layer?: SkillLayer): Promise<SkillView> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Skill name is required.");
+    }
+
+    const summary = this.summaries.get(trimmed);
+    if (summary && (!layer || summary.layer === layer)) {
+      const skillFile = path.join(summary.dirPath, "SKILL.md");
+      const raw = await fs.readFile(skillFile, "utf8");
+      const validated = await validateSkillDirectory(summary.dirPath);
+      return {
+        name: summary.name,
+        description: summary.description,
+        layer: summary.layer,
+        path: skillFile,
+        raw,
+        body: validated.ok ? validated.body : "",
+        allowedTools: [...summary.allowedTools],
+        metadata: summary.metadata,
+        vanta: summary.vanta,
+        shadowed: summary.shadowed.map((entry) => ({ ...entry })),
+        resources: await listConfinedSkillResources(summary.dirPath),
+        invalid: !validated.ok,
+        errors: validated.ok ? [] : validated.errors,
+      };
+    }
+
+    const invalid = this.invalidSkills.find(
+      (entry) => entry.name === trimmed && (!layer || entry.layer === layer)
+    );
+    if (!invalid) {
+      throw new Error(`Skill not found: '${trimmed}'`);
+    }
+
+    let raw = "";
+    try {
+      raw = await fs.readFile(invalid.path, "utf8");
+    } catch {
+      raw = "";
+    }
+    const parsed = validateSkillMarkdown(raw, invalid.name);
+    return {
+      name: invalid.name,
+      description: parsed.ok ? parsed.frontmatter.description : "",
+      layer: invalid.layer,
+      path: invalid.path,
+      raw,
+      body: parsed.ok ? parsed.body : "",
+      allowedTools: parsed.ok
+        ? normalizeAllowedTools(parsed.frontmatter["allowed-tools"])
+        : [],
+      metadata: parsed.ok
+        ? (parsed.frontmatter.metadata as Record<string, SkillMetadataValue> | undefined)
+        : undefined,
+      vanta: parsed.ok
+        ? extractVantaMetadata(
+            parsed.frontmatter.metadata as
+              | Record<string, SkillMetadataValue>
+              | undefined
+          )
+        : undefined,
+      shadowed: [],
+      resources: await listConfinedSkillResources(path.dirname(invalid.path)),
+      invalid: true,
+      errors: [...invalid.errors],
+    };
+  }
+
+  async validateDraft(name: string, content: string) {
+    const folderName = name.trim();
+    const existing = this.summaries.get(folderName);
+    const skillDir =
+      existing?.layer === "workspace"
+        ? existing.dirPath
+        : path.join(this.skillsRoot, folderName);
+    return validateSkillDraft(content, folderName, skillDir);
+  }
+
+  /**
    * Read a file confined to a loaded skill directory (`references/`,
    * `scripts/`, `assets/`, or another relative path under that skill root).
    * Fails closed on traversal, absolute paths, NUL bytes, oversized files,
@@ -400,9 +490,17 @@ export class SkillRegistry {
     verificationTicket?: SelfModifyTicket;
     proposalArgs?: Record<string, unknown>;
     proposalId?: string;
+    /** When set, persist this SKILL.md text after validation instead of re-serializing. */
+    raw?: string;
   }): Promise<SaveSkillResult> {
-    const content = serializeSkillMarkdown(params.frontmatter, params.body);
-    const relPath = path.join("skills", params.frontmatter.name, "SKILL.md");
+    const content =
+      typeof params.raw === "string" && params.raw.length > 0
+        ? params.raw.endsWith("\n")
+          ? params.raw
+          : `${params.raw}\n`
+        : serializeSkillMarkdown(params.frontmatter, params.body);
+    const skillFile = path.join(this.skillsRoot, params.frontmatter.name, "SKILL.md");
+    const relPath = path.relative(this.workspaceRoot, skillFile);
 
     if (!params.skipPolicy) {
       const verdict = await this.policy.evaluate({
@@ -442,6 +540,28 @@ export class SkillRegistry {
     });
     if (!gate.ok) {
       return { saved: false, blockedReason: gate.reason, code: gate.code };
+    }
+
+    const markdownCheck = validateSkillMarkdown(content, params.frontmatter.name);
+    if (!markdownCheck.ok) {
+      return {
+        saved: false,
+        blockedReason: markdownCheck.errors.join(" "),
+        code: "SKILL_VALIDATION_FAILED",
+      };
+    }
+    const skillDir = path.join(this.skillsRoot, params.frontmatter.name);
+    const draftCheck = await validateSkillDraft(
+      content,
+      params.frontmatter.name,
+      skillDir
+    );
+    if (!draftCheck.ok) {
+      return {
+        saved: false,
+        blockedReason: draftCheck.errors.join(" "),
+        code: "SKILL_VALIDATION_FAILED",
+      };
     }
 
     const beforeBytes = readWorkspaceFileBytes(this.workspaceRoot, relPath);

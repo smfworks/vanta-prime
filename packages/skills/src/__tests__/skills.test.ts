@@ -9,6 +9,7 @@ import {
   hashSelfModifyArgs,
   loadDefaultSettings,
 } from "@vanta-prime/policy";
+import { SnapshotStore, restoreSnapshot } from "@vanta-prime/verify";
 import {
   SKILL_MD_MAX_BYTES,
   SKILL_RESOURCE_MAX_BYTES,
@@ -18,6 +19,8 @@ import {
   serializeSkillMarkdown,
   validateSkillContent,
   validateSkillDirectory,
+  validateSkillDraft,
+  validateSkillMarkdown,
   type SkillFrontmatter,
   type SkillRegistryConfig,
 } from "../index.js";
@@ -269,6 +272,87 @@ describe("SkillRegistry", () => {
     expect(parentResult.saved).toBe(false);
     expect(parentResult.blockedReason).toMatch(/symlink/i);
     expect(fs.readdirSync(outsideSkills)).toEqual([]);
+  });
+
+  it("returns skill content, resources, and invalid entries from getSkill", async () => {
+    const skillDir = writeSkill(path.join(dir, "skills"), "release-notes", VALID);
+    fs.mkdirSync(path.join(skillDir, "references"), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "references", "guide.md"), "Follow the guide.");
+    writeSkill(path.join(dir, "skills"), "broken", "not a skill");
+
+    const { registry: reg } = registry();
+    await reg.reloadIndex();
+    const view = await reg.getSkill("release-notes");
+    expect(view.raw).toContain("Collect merged changes");
+    expect(view.layer).toBe("workspace");
+    expect(view.resources).toContain("references/guide.md");
+    expect(view.invalid).toBe(false);
+
+    const invalid = await reg.getSkill("broken");
+    expect(invalid.invalid).toBe(true);
+    expect(invalid.errors.length).toBeGreaterThan(0);
+    await expect(reg.getSkill("missing")).rejects.toThrow(/not found/i);
+  });
+
+  it("records a snapshot and audit evidence when a verified skill write succeeds", async () => {
+    const settings = applySettingsPatch(
+      loadDefaultSettings(dir),
+      { capabilities: { "skills.selfModify": { enabled: true, approval: "allow" } } },
+      dir
+    );
+    const policy = new PolicyEngine(settings);
+    const snapshots = new SnapshotStore({
+      workspaceRoot: dir,
+      auditLog: policy.getAuditLog(),
+    });
+    const reg = new SkillRegistry(dir, policy, snapshots);
+    const frontmatter = { name: "new-skill", description: "A new skill." };
+    const body = "Do the thing.";
+    const result = await reg.saveSkill({
+      agentId: "primary",
+      sessionId: "s1",
+      frontmatter,
+      body,
+      regulatoryMode: false,
+      verificationTicket: skillTicket(frontmatter, body),
+    });
+    expect(result.saved).toBe(true);
+    expect(result.snapshotId).toBeTruthy();
+    const listed = snapshots.listSnapshots();
+    expect(listed[0]?.path).toBe(path.join("skills", "new-skill", "SKILL.md"));
+    expect(listed[0]?.toolName).toBe("skill_write");
+    expect(
+      policy.getAuditLog().tail(20).some((event) => event.toolName === "skill_write")
+    ).toBe(true);
+
+    const restored = await restoreSnapshot(result.snapshotId!, {
+      workspaceRoot: dir,
+      auditLog: policy.getAuditLog(),
+      sessionId: "s1",
+      agentId: "primary",
+    });
+    expect(restored.restored).toBe(true);
+    expect(fs.existsSync(path.join(dir, "skills", "new-skill", "SKILL.md"))).toBe(false);
+  });
+
+  it("rejects invalid or secret skill writes after the verification gate", async () => {
+    const { registry: reg } = registry({
+      capabilities: { "skills.selfModify": { enabled: true, approval: "allow" } },
+    });
+    const secretBody = "Use sk-abcdefghijklmnopqrstuvwxyz1234 in requests.";
+    const frontmatter = { name: "leaky-skill", description: "Contains a secret." };
+    const result = await reg.saveSkill({
+      agentId: "primary",
+      sessionId: "s1",
+      frontmatter,
+      body: secretBody,
+      regulatoryMode: false,
+      verificationTicket: skillTicket(frontmatter, secretBody),
+    });
+    expect(result.saved).toBe(false);
+    expect(result.code).toBe("SKILL_VALIDATION_FAILED");
+    expect(result.blockedReason).toMatch(/secret/i);
+    expect(fs.existsSync(path.join(dir, "skills", "leaky-skill", "SKILL.md"))).toBe(false);
   });
 
   it("blocks unverified skill writes with SELF_MODIFY_UNVERIFIED", async () => {
@@ -656,6 +740,32 @@ describe("validateSkillDirectory", () => {
     fs.writeFileSync(path.join(skillDir, "references", "guide.md"), "Follow the guide.");
     const result = await validateSkillDirectory(skillDir);
     expect(result.ok).toBe(true);
+  });
+
+  it("validates draft content without writing and reports schema, name, and secret errors", async () => {
+    const valid = await validateSkillDraft(VALID, "release-notes");
+    expect(valid.ok).toBe(true);
+
+    const mismatch = await validateSkillDraft(VALID, "other-name");
+    expect(mismatch.ok).toBe(false);
+    if (mismatch.ok) throw new Error("expected failure");
+    expect(mismatch.errors.join(" ")).toMatch(/folder/i);
+
+    const secret = await validateSkillDraft(
+      skillMarkdown(
+        "leaky-skill",
+        "Contains a secret.",
+        "Use sk-abcdefghijklmnopqrstuvwxyz1234 in requests."
+      ),
+      "leaky-skill"
+    );
+    expect(secret.ok).toBe(false);
+    if (secret.ok) throw new Error("expected failure");
+    expect(secret.errors.join(" ")).toMatch(/secret/i);
+    expect(secret.errors.join(" ")).not.toContain("sk-abcdefghijklmnopqrstuvwxyz1234");
+
+    const schema = validateSkillMarkdown("not a skill", "broken");
+    expect(schema.ok).toBe(false);
   });
 
   it("rejects traversal in relative Markdown links", async () => {

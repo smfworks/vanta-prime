@@ -92,6 +92,22 @@ export interface LoadedSkill extends SkillSummary {
   raw: string;
 }
 
+export interface SkillView {
+  name: string;
+  description: string;
+  layer: SkillLayer;
+  path: string;
+  raw: string;
+  body: string;
+  allowedTools: string[];
+  metadata?: Record<string, SkillMetadataValue>;
+  vanta?: VantaSkillMetadata;
+  shadowed: ShadowedSkill[];
+  resources: string[];
+  invalid: boolean;
+  errors: string[];
+}
+
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
 /**

@@ -187,3 +187,71 @@ export async function readConfinedSkillResource(input: {
     bytes,
   };
 }
+
+const SKIP_RESOURCE_NAMES = new Set(["SKILL.md"]);
+
+/**
+ * List confined files under a skill directory. Skips `SKILL.md`, hidden
+ * entries, and anything that resolves outside the skill root.
+ */
+export async function listConfinedSkillResources(
+  skillDir: string
+): Promise<string[]> {
+  let skillRootReal: string;
+  try {
+    skillRootReal = await fs.realpath(skillDir);
+  } catch {
+    return [];
+  }
+
+  const found: string[] = [];
+
+  async function walk(current: string, relative: string): Promise<void> {
+    let entries;
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const childRel = relative ? `${relative}/${entry.name}` : entry.name;
+      const childPath = path.join(current, entry.name);
+      let stats;
+      try {
+        stats = await fs.lstat(childPath);
+      } catch {
+        continue;
+      }
+
+      let targetReal: string;
+      try {
+        targetReal = await fs.realpath(childPath);
+      } catch {
+        continue;
+      }
+      if (!isInsideRoot(skillRootReal, targetReal)) continue;
+
+      let targetStats = stats;
+      if (stats.isSymbolicLink()) {
+        try {
+          targetStats = await fs.stat(targetReal);
+        } catch {
+          continue;
+        }
+      }
+      if (targetStats.isDirectory()) {
+        await walk(targetReal, childRel);
+        continue;
+      }
+      if (!targetStats.isFile()) continue;
+      if (SKIP_RESOURCE_NAMES.has(entry.name) && relative === "") continue;
+      const validated = validateSkillResourcePath(childRel);
+      if (!validated.ok) continue;
+      found.push(validated.path);
+    }
+  }
+
+  await walk(skillRootReal, "");
+  return found.sort((a, b) => a.localeCompare(b));
+}

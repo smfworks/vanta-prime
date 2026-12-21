@@ -21,6 +21,7 @@ import {
   verifyRegulatoryOutput,
   SETTINGS_UPDATED_CODE,
   SettingsValidationError,
+  createSelfModifyTicket,
   type ApprovalMode,
   type CallerOrigin,
   type CapabilityKey,
@@ -31,7 +32,10 @@ import {
 } from "@vanta-prime/policy";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
+  SKILL_NAME_REGEX,
   SkillRegistry,
+  isSkillLayer,
+  parseSkillMarkdown,
   resolveLayeredSkillRoots,
 } from "@vanta-prime/skills";
 import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
@@ -59,6 +63,7 @@ import { CronScheduler } from "@vanta-prime/scheduler";
 import {
   SnapshotStore,
   Verifier,
+  createProposal,
   restoreSnapshot,
   type SnapshotRecord,
 } from "@vanta-prime/verify";
@@ -1106,6 +1111,198 @@ export async function createGateway(
     };
   }
 
+  async function saveOperatorSkill(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    params: Record<string, unknown>
+  ): Promise<void> {
+    const name = typeof params.name === "string" ? params.name.trim() : "";
+    const content = typeof params.content === "string" ? params.content : "";
+    if (!name || !content) {
+      sendError(ws, id, -32602, "name and content are required.");
+      return;
+    }
+    if (!SKILL_NAME_REGEX.test(name)) {
+      sendResult(ws, id, {
+        saved: false,
+        code: "SKILL_VALIDATION_FAILED",
+        blockedReason: "Must be lowercase alphanumeric with hyphens",
+      });
+      return;
+    }
+
+    const draft = await skills.validateDraft(name, content);
+    if (!draft.ok) {
+      sendResult(ws, id, {
+        saved: false,
+        code: "SKILL_VALIDATION_FAILED",
+        blockedReason: draft.errors.join(" "),
+        errors: draft.errors,
+      });
+      return;
+    }
+
+    let frontmatter;
+    try {
+      frontmatter = parseSkillMarkdown(content).frontmatter;
+    } catch (err: unknown) {
+      sendResult(ws, id, {
+        saved: false,
+        code: "SKILL_VALIDATION_FAILED",
+        blockedReason:
+          err instanceof Error ? err.message : "Invalid skill content",
+      });
+      return;
+    }
+
+    const relPath = path.join("skills", name, "SKILL.md");
+    const gate = await authorizeOperatorAction("skill_write", "skills.selfModify", {
+      path: relPath,
+      name,
+      content,
+    });
+    if (!gate.allowed) {
+      sendResult(ws, id, {
+        saved: false,
+        blockedReason: gate.reason,
+        code: gate.reason.toLowerCase().includes("approval")
+          ? "APPROVAL_DENIED"
+          : "POLICY_DENIED",
+      });
+      return;
+    }
+
+    if (!verifier) {
+      const reason =
+        "Self-modification requires a VERIFY_PASS ticket bound to the proposal args digest.";
+      audit.append({
+        sessionId: "gateway",
+        agentId: originFor(ws),
+        toolName: "skill_write",
+        hookId: "self-modify-gate",
+        outcome: "block",
+        code: "SELF_MODIFY_UNVERIFIED",
+        reason,
+      });
+      sendResult(ws, id, {
+        saved: false,
+        code: "SELF_MODIFY_UNVERIFIED",
+        blockedReason: reason,
+      });
+      return;
+    }
+
+    const proposalArgs = { name, content };
+    const proposal = createProposal({
+      sessionId: "gateway",
+      origin: originFor(ws),
+      toolName: "skill_write",
+      args: proposalArgs,
+    });
+    const proposalEvidence = verifier.persistProposal(proposal);
+    audit.append({
+      sessionId: "gateway",
+      agentId: originFor(ws),
+      toolName: "skill_write",
+      hookId: "verify",
+      outcome: "allow",
+      code: "PROPOSAL_CREATED",
+      reason: `Proposal ${proposal.id} created`,
+      evidenceSha256: proposalEvidence,
+    });
+
+    const verdict = await verifier.verify(
+      proposal,
+      {
+        name: "skill_write",
+        requiredCapability: "skills.selfModify",
+        verify(args) {
+          if (typeof args.name !== "string" || !SKILL_NAME_REGEX.test(args.name)) {
+            return { passed: false, reason: "Must be lowercase alphanumeric with hyphens" };
+          }
+          if (typeof args.content !== "string" || args.content.trim().length === 0) {
+            return { passed: false, reason: "Argument 'content' must be a non-empty string." };
+          }
+          return { passed: true };
+        },
+      },
+      {
+        sessionId: "gateway",
+        agentId: originFor(ws),
+        origin: originFor(ws),
+        workspaceRoot,
+        regulatoryMode: settings.regulatory.enabled,
+        backend: "local",
+        requiredCapability: "skills.selfModify",
+        approvalSatisfied: true,
+      }
+    );
+
+    if (verdict.status !== "pass") {
+      audit.append({
+        sessionId: "gateway",
+        agentId: originFor(ws),
+        toolName: "skill_write",
+        hookId: "verify",
+        outcome: "block",
+        code: "VERIFY_FAIL",
+        reason: verdict.reasons.join("; ") || "Verification failed",
+        evidenceSha256: verdict.evidenceSha256,
+      });
+      sendResult(ws, id, {
+        saved: false,
+        code: "VERIFY_FAIL",
+        blockedReason: verdict.reasons.join("; ") || "Verification failed",
+        verification: {
+          status: verdict.status,
+          proposalId: proposal.id,
+          evidenceSha256: verdict.evidenceSha256,
+        },
+      });
+      return;
+    }
+
+    audit.append({
+      sessionId: "gateway",
+      agentId: originFor(ws),
+      toolName: "skill_write",
+      hookId: "verify",
+      outcome: "allow",
+      code: "VERIFY_PASS",
+      reason: `Proposal ${proposal.id} passed verification`,
+      evidenceSha256: verdict.evidenceSha256,
+    });
+
+    const result = await skills.saveSkill({
+      agentId: originFor(ws),
+      sessionId: "gateway",
+      frontmatter,
+      body: draft.body,
+      regulatoryMode: settings.regulatory.enabled,
+      skipPolicy: true,
+      verificationTicket: createSelfModifyTicket({
+        argsSha256: proposal.argsSha256,
+        proposalId: proposal.id,
+        evidenceSha256: verdict.evidenceSha256,
+      }),
+      proposalArgs,
+      proposalId: proposal.id,
+      raw: content,
+    });
+
+    if (result.saved) {
+      broadcast("skillsChanged", { ...skills.getDiscoverySnapshot() });
+    }
+    sendResult(ws, id, {
+      ...result,
+      verification: {
+        status: "pass",
+        proposalId: proposal.id,
+        evidenceSha256: verdict.evidenceSha256,
+      },
+    });
+  }
+
   type Handler = (
     ws: WebSocket,
     id: string | number | null | undefined,
@@ -1419,6 +1616,10 @@ export async function createGateway(
         agentId: originFor(ws),
       });
       if (result.restored) {
+        if (typeof result.path === "string" && result.path.split(/[\\/]/)[0] === "skills") {
+          await skills.reloadIndex();
+          broadcast("skillsChanged", { ...skills.getDiscoverySnapshot() });
+        }
         broadcast("snapshot.restored", {
           snapshotId: result.snapshotId,
           path: result.path,
@@ -1533,13 +1734,58 @@ export async function createGateway(
       sendResult(ws, id, skills.getDiscoverySnapshot());
     },
 
-    async "skills.validate"(ws, id) {
+    async "skills.get"(ws, id, params) {
+      const name = typeof params.name === "string" ? params.name.trim() : "";
+      if (!name) {
+        sendError(ws, id, -32602, "name is required.");
+        return;
+      }
+      const layer = isSkillLayer(params.layer) ? params.layer : undefined;
+      try {
+        sendResult(ws, id, await skills.getSkill(name, layer));
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : `Skill not found: '${name}'`
+        );
+      }
+    },
+
+    async "skills.validate"(ws, id, params) {
+      const draftName = typeof params.name === "string" ? params.name.trim() : "";
+      const draftContent = typeof params.content === "string" ? params.content : "";
+      if (draftName || typeof params.content === "string") {
+        if (!draftName || typeof params.content !== "string") {
+          sendError(ws, id, -32602, "name and content are required to validate a draft.");
+          return;
+        }
+        const result = await skills.validateDraft(draftName, draftContent);
+        sendResult(ws, id, {
+          ok: result.ok,
+          name: result.name,
+          errors: result.ok ? [] : result.errors,
+          ...(result.ok
+            ? { frontmatter: result.frontmatter, body: result.body }
+            : {}),
+        });
+        return;
+      }
       await skills.reloadIndex();
       const snapshot = skills.getDiscoverySnapshot();
       sendResult(ws, id, {
         ok: snapshot.invalidSkills.length === 0,
         ...snapshot,
       });
+    },
+
+    async "skills.save"(ws, id, params) {
+      await saveOperatorSkill(ws, id, params);
+    },
+
+    async skill_write(ws, id, params) {
+      await saveOperatorSkill(ws, id, params);
     },
 
     "sources.list"(ws, id) {

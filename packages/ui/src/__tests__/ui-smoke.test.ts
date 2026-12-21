@@ -592,6 +592,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       "Sessions",
       "Capabilities",
       "Sources",
+      "Skills",
       "Snapshots",
       "Schedules",
       "Audit",
@@ -697,6 +698,139 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
+  }, 90_000);
+
+  it("browses layered skills, live-validates a draft, and saves a workspace skill", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-skills-"));
+    const home = path.join(workspace, "home");
+    fs.mkdirSync(home, { recursive: true });
+    const bundled = path.join(workspace, "bundled-skills");
+    fs.mkdirSync(path.join(bundled, "shared-skill"), { recursive: true });
+    fs.writeFileSync(
+      path.join(bundled, "shared-skill", "SKILL.md"),
+      "---\nname: shared-skill\ndescription: Bundled copy.\n---\n\nBundled body.\n"
+    );
+    fs.mkdirSync(path.join(workspace, "skills", "shared-skill"), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, "skills", "shared-skill", "SKILL.md"),
+      "---\nname: shared-skill\ndescription: Workspace copy.\nallowed-tools: fs_read\n---\n\nWorkspace body.\n"
+    );
+    fs.mkdirSync(path.join(workspace, "skills", "broken"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "skills", "broken", "SKILL.md"), "not a skill\n");
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      bundledSkillsDir: bundled,
+      homeDir: home,
+      approvalTimeoutMs: 8000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    await page.getByRole("switch", { name: "Enable Skill self-modification" }).click();
+    await page.getByRole("switch", { name: "Disable Skill self-modification" }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    const skillCard = page.locator("[data-capability-group]").filter({
+      has: page.getByRole("switch", { name: "Disable Skill self-modification" }),
+    });
+    await skillCard.locator("select").selectOption("allow");
+
+    const rail = page.getByRole("navigation", { name: "Console sections" });
+    await rail.getByRole("link", { name: "Skills" }).click();
+    const panel = page.locator("#skills");
+    await panel.waitFor({ state: "visible", timeout: 5000 });
+    await panel.getByText("shared-skill", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await panel.getByText("workspace", { exact: false }).first().waitFor({
+      state: "visible",
+    });
+    await panel.getByText("Shadows bundled", { exact: false }).waitFor({
+      state: "visible",
+    });
+    await panel.locator("[data-invalid-skill='broken']").waitFor({
+      state: "visible",
+    });
+    await panel.getByText("frontmatter", { exact: false }).first().waitFor({
+      state: "visible",
+    });
+
+    await panel.locator("[data-skill-name='shared-skill']").click();
+    await panel.getByText("Workspace body.", { exact: false }).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+
+    await panel.getByRole("button", { name: "New Skill" }).click();
+    await page.locator("#skill-editor-content").waitFor({ state: "visible", timeout: 5000 });
+    await page.locator("#skill-editor-name").fill("release-notes");
+    await page.locator("#skill-editor-content").fill("not a skill");
+    await panel.locator("[data-skill-validation='Invalid']").waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+
+    const draft = `---
+name: release-notes
+description: Draft release notes from merged changes.
+allowed-tools: fs_read
+---
+
+Collect merged changes and summarize them.
+`;
+    await page.locator("#skill-editor-content").fill(draft);
+    await panel.locator("[data-skill-validation='Valid']").waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    await panel.getByRole("button", { name: "Save" }).click();
+    await panel.locator("[data-skill-save-status='saved']").waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await panel.getByRole("button", { name: "Open Snapshots" }).waitFor({
+      state: "visible",
+    });
+    expect(
+      fs.readFileSync(path.join(workspace, "skills", "release-notes", "SKILL.md"), "utf8")
+    ).toContain("Collect merged changes");
+
+    expect(pageErrors).toEqual([]);
   }, 90_000);
 });
 
