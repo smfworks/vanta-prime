@@ -242,6 +242,7 @@ export function capabilityIcon(key: string): ReactNode {
   if (key.startsWith("channels")) return <IconSend />;
   if (key.startsWith("acp")) return <IconPlug />;
   if (key.startsWith("memory")) return <IconDatabase />;
+  if (key.startsWith("media")) return <IconSparkles />;
   return <IconShield />;
 }
 

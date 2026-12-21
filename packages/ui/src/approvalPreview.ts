@@ -43,6 +43,8 @@ const TOOL_CAPABILITIES: Record<string, string> = {
   cron_delete: "scheduler.cronWrite",
   backend_docker: "backends.docker",
   backend_ssh: "backends.ssh",
+  media_generate: "media.generate",
+  "media.generate": "media.generate",
 };
 
 const WRITE_TOOLS = new Set([

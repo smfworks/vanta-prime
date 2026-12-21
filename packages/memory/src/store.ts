@@ -25,6 +25,16 @@ import {
   type HistoryBudget,
   type HistoryMessage,
 } from "./history.js";
+import {
+  cosineSimilarity,
+  decodeEmbedding,
+  encodeEmbedding,
+  reciprocalRankFusion,
+  tryLoadSqliteVec,
+  type HybridSearchHit,
+  type MemoryEmbedder,
+  type SqliteVecStatus,
+} from "./vector.js";
 
 export interface SessionTurnRecord {
   sessionId: string;
@@ -64,6 +74,10 @@ export interface MemoryStoreOptions {
   /** Override the SQLite path (defaults to <workspaceRoot>/vanta.db). */
   dbPath?: string;
   snapshots?: SnapshotStore;
+  /** Optional embedder used by hybrid retrieval. Tests inject a deterministic stub. */
+  embedder?: MemoryEmbedder;
+  /** When false, skip attempting to load sqlite-vec. Defaults to true. */
+  enableSqliteVec?: boolean;
 }
 
 const QUERY_STOP_WORDS = new Set([
@@ -134,6 +148,8 @@ export class MemoryStore {
   private readonly notesDir: string;
   private readonly memoryFile: string;
   private readonly snapshots: SnapshotStore;
+  private embedder?: MemoryEmbedder;
+  private readonly sqliteVec: SqliteVecStatus;
 
   constructor(
     private readonly workspaceRoot: string,
@@ -153,7 +169,24 @@ export class MemoryStore {
     const dbPath = options.dbPath ?? path.resolve(workspaceRoot, "vanta.db");
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
+    this.embedder = options.embedder;
+    this.sqliteVec =
+      options.enableSqliteVec === false
+        ? {
+            available: false,
+            backend: "js-cosine",
+            reason: "sqlite-vec loading disabled.",
+          }
+        : tryLoadSqliteVec(this.db);
     this.initSchema();
+  }
+
+  sqliteVecStatus(): SqliteVecStatus {
+    return { ...this.sqliteVec };
+  }
+
+  setEmbedder(embedder: MemoryEmbedder | undefined): void {
+    this.embedder = embedder;
   }
 
   private initSchema(): void {
@@ -193,6 +226,12 @@ export class MemoryStore {
         INSERT INTO session_turns_fts(rowid, content, session_id, role, timestamp)
         VALUES (new.id, new.content, new.session_id, new.role, new.timestamp);
       END;
+
+      CREATE TABLE IF NOT EXISTS session_turn_embeddings (
+        turn_id INTEGER PRIMARY KEY,
+        dim INTEGER NOT NULL,
+        embedding BLOB NOT NULL
+      );
     `);
   }
 
@@ -238,7 +277,7 @@ export class MemoryStore {
     };
     await fs.appendFile(filePath, `${JSON.stringify(persisted)}\n`, "utf8");
 
-    this.db
+    const inserted = this.db
       .prepare(
         `INSERT INTO session_turns (session_id, agent_id, role, content, timestamp)
          VALUES (?, ?, ?, ?, ?)`
@@ -250,6 +289,23 @@ export class MemoryStore {
         persisted.content,
         persisted.timestamp
       );
+    await this.indexEmbedding(Number(inserted.lastInsertRowid), persisted.content);
+  }
+
+  async indexEmbedding(turnId: number, content: string): Promise<void> {
+    if (!this.embedder) return;
+    try {
+      const vector = await this.embedder(content);
+      if (!vector.length) return;
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO session_turn_embeddings (turn_id, dim, embedding)
+           VALUES (?, ?, ?)`
+        )
+        .run(turnId, vector.length, encodeEmbedding(vector));
+    } catch {
+      // Hybrid retrieval degrades to FTS when embedding generation fails.
+    }
   }
 
   async readTranscript(sessionId: string): Promise<SessionTurnRecord[]> {
@@ -490,6 +546,179 @@ export class MemoryStore {
       )
       .all(ftsQuery, safeLimit) as SearchHit[];
     return rows;
+  }
+
+  async searchSessionsHybrid(
+    query: string,
+    limit = 10
+  ): Promise<HybridSearchHit[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const ftsHits = this.searchSessionsWithIds(query, Math.max(safeLimit * 4, 20));
+    const vectorHits = await this.searchVectors(query, Math.max(safeLimit * 4, 20));
+
+    if (vectorHits.length === 0) {
+      return ftsHits.slice(0, safeLimit).map((hit, index) => ({
+        sessionId: hit.sessionId,
+        role: hit.role,
+        timestamp: hit.timestamp,
+        snippet: hit.snippet,
+        rank: hit.rank,
+        ftsRank: index + 1,
+        fusedScore: 1 / (60 + index + 1),
+      }));
+    }
+
+    const fused = reciprocalRankFusion([
+      ftsHits.map((hit, index) => ({ id: hit.id, rank: index + 1 })),
+      vectorHits.map((hit, index) => ({ id: hit.id, rank: index + 1 })),
+    ]);
+
+    const byId = new Map<number, (typeof ftsHits)[number] | (typeof vectorHits)[number]>();
+    for (const hit of [...ftsHits, ...vectorHits]) {
+      if (!byId.has(hit.id)) byId.set(hit.id, hit);
+    }
+
+    return [...fused.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+      .slice(0, safeLimit)
+      .map(([id, fusedScore]) => {
+        const hit = byId.get(id)!;
+        const ftsIndex = ftsHits.findIndex((item) => item.id === id);
+        const vector = vectorHits.find((item) => item.id === id);
+        return {
+          sessionId: hit.sessionId,
+          role: hit.role,
+          timestamp: hit.timestamp,
+          snippet: hit.snippet,
+          rank: hit.rank,
+          ...(ftsIndex >= 0 ? { ftsRank: ftsIndex + 1 } : {}),
+          ...(vector ? { vectorScore: vector.vectorScore } : {}),
+          fusedScore,
+        };
+      });
+  }
+
+  private searchSessionsWithIds(
+    query: string,
+    limit: number
+  ): Array<SearchHit & { id: number }> {
+    const ftsQuery = sanitizeFtsQuery(query);
+    if (!ftsQuery) return [];
+    return this.db
+      .prepare(
+        `SELECT session_turns.id AS id, session_turns_fts.session_id AS sessionId,
+                session_turns_fts.role AS role, session_turns_fts.timestamp AS timestamp,
+                snippet(session_turns_fts, 0, '[', ']', '...', 18) AS snippet,
+                bm25(session_turns_fts) AS rank
+         FROM session_turns_fts
+         JOIN session_turns ON session_turns.id = session_turns_fts.rowid
+         WHERE session_turns_fts MATCH ?
+         ORDER BY rank
+         LIMIT ?`
+      )
+      .all(ftsQuery, limit) as Array<SearchHit & { id: number }>;
+  }
+
+  private async searchVectors(
+    query: string,
+    limit: number
+  ): Promise<Array<SearchHit & { id: number; vectorScore: number }>> {
+    if (!this.embedder) return [];
+    let queryVec: readonly number[];
+    try {
+      queryVec = await this.embedder(query);
+    } catch {
+      return [];
+    }
+    if (!queryVec.length) return [];
+
+    if (this.sqliteVec.available) {
+      const vecHits = this.searchSqliteVec(queryVec, limit);
+      if (vecHits.length > 0) return vecHits;
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT e.turn_id AS id, e.embedding AS embedding,
+                t.session_id AS sessionId, t.role AS role, t.timestamp AS timestamp,
+                t.content AS content
+         FROM session_turn_embeddings e
+         JOIN session_turns t ON t.id = e.turn_id`
+      )
+      .all() as Array<{
+      id: number;
+      embedding: Buffer;
+      sessionId: string;
+      role: string;
+      timestamp: string;
+      content: string;
+    }>;
+
+    return rows
+      .map((row) => {
+        const score = cosineSimilarity(queryVec, decodeEmbedding(row.embedding));
+        return {
+          id: row.id,
+          sessionId: row.sessionId,
+          role: row.role,
+          timestamp: row.timestamp,
+          snippet: snippet(row.content),
+          rank: 1 - score,
+          vectorScore: score,
+        };
+      })
+      .sort((a, b) => b.vectorScore - a.vectorScore || a.id - b.id)
+      .slice(0, limit);
+  }
+
+  private searchSqliteVec(
+    queryVec: readonly number[],
+    limit: number
+  ): Array<SearchHit & { id: number; vectorScore: number }> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT e.turn_id AS id, e.embedding AS embedding,
+                  t.session_id AS sessionId, t.role AS role, t.timestamp AS timestamp,
+                  t.content AS content
+           FROM session_turn_embeddings e
+           JOIN session_turns t ON t.id = e.turn_id`
+        )
+        .all() as Array<{
+        id: number;
+        embedding: Buffer;
+        sessionId: string;
+        role: string;
+        timestamp: string;
+        content: string;
+      }>;
+      return rows
+        .map((row) => {
+          const decoded = decodeEmbedding(row.embedding);
+          const distanceRow = this.db
+            .prepare(`SELECT vec_distance_cosine(?, ?) AS distance`)
+            .get(encodeEmbedding(queryVec), row.embedding) as
+            | { distance: number }
+            | undefined;
+          const score =
+            distanceRow && Number.isFinite(distanceRow.distance)
+              ? 1 - distanceRow.distance
+              : cosineSimilarity(queryVec, decoded);
+          return {
+            id: row.id,
+            sessionId: row.sessionId,
+            role: row.role,
+            timestamp: row.timestamp,
+            snippet: snippet(row.content),
+            rank: 1 - score,
+            vectorScore: score,
+          };
+        })
+        .sort((a, b) => b.vectorScore - a.vectorScore || a.id - b.id)
+        .slice(0, limit);
+    } catch {
+      return [];
+    }
   }
 
   async readMemory(): Promise<string> {

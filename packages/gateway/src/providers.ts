@@ -22,6 +22,44 @@ import {
   type FallbackReceipt,
 } from "@vanta-prime/backends";
 
+function embeddingFromPayload(value: unknown): number[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const record = value as { data?: unknown; embedding?: unknown };
+  if (Array.isArray(record.embedding) && record.embedding.every((item) => typeof item === "number")) {
+    return record.embedding as number[];
+  }
+  if (Array.isArray(record.data) && record.data[0] && typeof record.data[0] === "object") {
+    const first = record.data[0] as { embedding?: unknown };
+    if (Array.isArray(first.embedding) && first.embedding.every((item) => typeof item === "number")) {
+      return first.embedding as number[];
+    }
+  }
+  return [];
+}
+
+export async function embedTextWithRegistry(
+  registry: ProviderRegistry,
+  text: string,
+  options: {
+    lockdown?: boolean;
+    audit?: AuditLog;
+    fetch?: typeof fetch;
+  } = {}
+): Promise<number[]> {
+  if (registry.chainFor("embeddings").length === 0) return [];
+  const invoked = await invokeRoleHttp(
+    registry,
+    "embeddings",
+    { input: text },
+    {
+      lockdown: options.lockdown,
+      audit: options.audit,
+      fetch: options.fetch,
+    }
+  );
+  return embeddingFromPayload(invoked.value);
+}
+
 export interface GatewayProviderOverrides {
   provider?: LlmProvider;
   llmBaseUrl?: string;

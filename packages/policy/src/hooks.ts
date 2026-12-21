@@ -223,6 +223,8 @@ export function confineToWorkspace(
     "snapshots/**",
     "evidence",
     "evidence/**",
+    ".vanta/artifacts",
+    ".vanta/artifacts/**",
   ];
   const effectivePatterns = [
     ...blockedPatterns,

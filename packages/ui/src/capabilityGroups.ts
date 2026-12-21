@@ -42,7 +42,7 @@ export const CAPABILITY_GROUPS: readonly CapabilityGroupDef[] = [
     id: "network",
     title: "Network & Research",
     kicker: "Outbound reach",
-    keys: ["network.outboundHttp", "browser.automation"],
+    keys: ["network.outboundHttp", "browser.automation", "media.generate"],
   },
   {
     id: "autonomy",

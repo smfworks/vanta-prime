@@ -202,6 +202,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "persistent" && positional[1]) command.push(positional[1]);
   if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "artifacts" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
   if (positional[0] === "vcs" && positional[1]) command.push(positional[1]);
@@ -308,6 +309,10 @@ Commands:
   evidence list        List hash-bound evidence bundles
   evidence get <id>    Show one evidence bundle and integrity status
   evidence verify [id] Verify one or all stored evidence bundles
+  artifacts list       List generated media artifacts and provenance hashes
+  artifacts get <id>   Show one artifact provenance sidecar
+  artifacts verify [id]
+                       Re-hash artifact files and confirm AuditLog binding
   improve lessons list
                        List suggest-only lessons
   improve lessons search <query>

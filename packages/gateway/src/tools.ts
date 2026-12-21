@@ -21,6 +21,7 @@ import {
   type Verifier,
 } from "@vanta-prime/verify";
 import type { LessonListFilter, LessonsStore } from "@vanta-prime/improve";
+import type { MediaGenerateService } from "@vanta-prime/media";
 import { captureFailureEvidence } from "./evidenceCapture.js";
 import type { CronScheduler } from "@vanta-prime/scheduler";
 import type {
@@ -63,6 +64,7 @@ export interface ToolSurfaceServices {
   lessonsStore?: LessonsStore;
   audit?: AuditLog;
   skillValidator?: SkillMarkdownValidator;
+  mediaGenerate?: MediaGenerateService;
 }
 
 function requireString(
@@ -1185,4 +1187,82 @@ export function registerCoreTools(
       return capOutput(services.lessonsStore.formatSuggestionsAsUntrustedData(lessons));
     },
   });
+
+  if (services.mediaGenerate) {
+    const mediaGenerate = services.mediaGenerate;
+    runtime.registerTool({
+      name: "media_generate",
+      description:
+        "Generate an image, audio, or video artifact through the media provider role and persist a provenance sidecar.",
+      parameters: {
+        type: "object",
+        properties: {
+          prompt: { type: "string" },
+          kind: { type: "string", enum: ["image", "audio", "video"] },
+          mimeType: { type: "string" },
+          model: { type: "string" },
+        },
+        required: ["prompt"],
+      },
+      requiredCapability: "media.generate",
+      verify(args) {
+        if (typeof args.prompt !== "string" || args.prompt.trim().length === 0) {
+          return fail("Argument 'prompt' is required.");
+        }
+        if (
+          args.kind !== undefined &&
+          args.kind !== "image" &&
+          args.kind !== "audio" &&
+          args.kind !== "video"
+        ) {
+          return fail("Argument 'kind' must be image, audio, or video.");
+        }
+        return pass();
+      },
+      postVerify(_args, result) {
+        if (typeof result !== "string") {
+          return fail("media_generate must return artifact metadata.");
+        }
+        try {
+          const parsed = JSON.parse(result) as {
+            artifactId?: string;
+            artifactSha256?: string;
+            sidecarSha256?: string;
+          };
+          if (!parsed.artifactId || !parsed.artifactSha256 || !parsed.sidecarSha256) {
+            return fail("media_generate result is missing provenance hashes.");
+          }
+          return pass();
+        } catch {
+          return fail("media_generate result is not valid JSON.");
+        }
+      },
+      async execute(args, ctx) {
+        const prompt = requireString(args, "prompt");
+        const kind =
+          args.kind === "audio" || args.kind === "video" || args.kind === "image"
+            ? args.kind
+            : "image";
+        const generated = await mediaGenerate.generate(
+          {
+            prompt,
+            kind,
+            mimeType: optionalString(args, "mimeType"),
+            model: optionalString(args, "model"),
+            sessionId: ctx.sessionId,
+            agentId: ctx.agentId,
+          },
+          { skipPolicy: true }
+        );
+        return JSON.stringify({
+          artifactId: generated.artifact.artifactId,
+          artifactSha256: generated.artifact.artifactSha256,
+          sidecarSha256: generated.artifact.sidecarSha256,
+          mimeType: generated.artifact.mimeType,
+          kind: generated.artifact.kind,
+          providerId: generated.providerId,
+        });
+      },
+    });
+  }
 }

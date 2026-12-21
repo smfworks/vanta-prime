@@ -377,7 +377,7 @@ describe("gateway RPC surface", () => {
     const result = settings.result as {
       capabilities: Record<string, { enabled: boolean }>;
     };
-    expect(Object.keys(result.capabilities)).toHaveLength(16);
+    expect(Object.keys(result.capabilities)).toHaveLength(17);
     expect(
       Object.values(result.capabilities).every((cap) => !cap.enabled)
     ).toBe(true);
@@ -959,6 +959,7 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
       "cron_create",
       "cron_delete",
       "improve_lessons_suggest",
+      "media_generate",
       "skill_list",
       "skill_load",
       "skill_resource_read",

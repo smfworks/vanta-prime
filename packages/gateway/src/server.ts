@@ -54,6 +54,13 @@ import {
 } from "./pluginBindings.js";
 import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
 import {
+  ArtifactStore,
+  MediaGenerateError,
+  MediaGenerateService,
+  bindMediaGenerateHost,
+  type ArtifactKind,
+} from "@vanta-prime/media";
+import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
   registerSkillTools,
@@ -65,6 +72,7 @@ import {
 import {
   RoleRoutingProvider,
   createRegistryFromSettings,
+  embedTextWithRegistry,
   resolveGatewayProvider,
   runProviderTest,
 } from "./providers.js";
@@ -512,6 +520,7 @@ export async function createGateway(
     dbPath: memoryDbPath,
     snapshots,
   });
+  const artifactStore = new ArtifactStore({ workspaceRoot, audit });
   const injectedProvider = options.provider;
   let activeResolved = resolvedProvider;
   let providerRegistry: ProviderRegistry = createRegistryFromSettings(settings, {
@@ -523,6 +532,12 @@ export async function createGateway(
       audit,
       isLockdown: () => lockdown.active,
     });
+  memory.setEmbedder(async (text) =>
+    embedTextWithRegistry(providerRegistry, text, {
+      lockdown: lockdown.active,
+      audit,
+    })
+  );
   let activeModel =
     options.model ??
     (injectedProvider ? process.env.VANTA_LLM_MODEL : undefined) ??
@@ -1448,6 +1463,31 @@ export async function createGateway(
 
   scheduler.startAll();
 
+  const mediaGenerate = new MediaGenerateService({
+    workspaceRoot,
+    settings: () => settings,
+    policy,
+    audit,
+    store: artifactStore,
+    registry: () => providerRegistry,
+    verifier,
+    isLockdown: () => lockdown.active,
+    requestApproval: (request) =>
+      approvals.request({
+        toolName: request.toolName,
+        args: request.args,
+        summary: request.summary,
+        riskLevel: request.riskLevel,
+        agentId: "operator",
+        sessionId: "gateway",
+        backend: "local",
+        source: "media.generate",
+      }),
+  });
+  bindMediaGenerateHost((request) =>
+    mediaGenerate.generate(request, { skipPolicy: true })
+  );
+
   registerCoreTools(runtime, localBackend, browserAutomation, {
     skills,
     memory,
@@ -1470,6 +1510,7 @@ export async function createGateway(
       const validated = validateSkillMarkdown(raw, folderName);
       return validated.ok ? { ok: true } : { ok: false, errors: validated.errors };
     },
+    mediaGenerate,
   });
   registerSkillTools(runtime, {
     skills,
@@ -2605,6 +2646,85 @@ export async function createGateway(
       const evidenceId =
         typeof params.evidenceId === "string" ? params.evidenceId.trim() : undefined;
       sendResult(ws, id, evidenceStore.verify(evidenceId || undefined));
+    },
+
+    "artifacts.list"(ws, id) {
+      sendResult(ws, id, { artifacts: artifactStore.list() });
+    },
+
+    "artifacts.get"(ws, id, params) {
+      const artifactId =
+        typeof params.artifactId === "string" ? params.artifactId.trim() : "";
+      if (!artifactId) {
+        sendError(ws, id, -32602, "artifactId is required.");
+        return;
+      }
+      const artifact = artifactStore.get(artifactId);
+      if (!artifact) {
+        sendError(ws, id, -32602, `Unknown artifact '${artifactId}'.`);
+        return;
+      }
+      sendResult(ws, id, {
+        artifactId: artifact.artifactId,
+        kind: artifact.kind,
+        mimeType: artifact.mimeType,
+        byteLength: artifact.byteLength,
+        artifactSha256: artifact.artifactSha256,
+        sidecarSha256: artifact.sidecarSha256,
+        provenance: artifact.provenance,
+      });
+    },
+
+    "artifacts.verify"(ws, id, params) {
+      const artifactId =
+        typeof params.artifactId === "string" ? params.artifactId.trim() : "";
+      if (artifactId) {
+        sendResult(ws, id, artifactStore.verifyArtifact(artifactId));
+        return;
+      }
+      const results = artifactStore.list().map((item) =>
+        artifactStore.verifyArtifact(item.artifactId)
+      );
+      sendResult(ws, id, {
+        ok: results.every((item) => item.ok),
+        results,
+      });
+    },
+
+    async "media.generate"(ws, id, params) {
+      const prompt = typeof params.prompt === "string" ? params.prompt : "";
+      const kind: ArtifactKind =
+        params.kind === "audio" || params.kind === "video" || params.kind === "image"
+          ? params.kind
+          : "image";
+      try {
+        const generated = await mediaGenerate.generate({
+          prompt,
+          kind,
+          mimeType: typeof params.mimeType === "string" ? params.mimeType : undefined,
+          model: typeof params.model === "string" ? params.model : undefined,
+          sessionId: "gateway",
+          agentId: "operator",
+        });
+        sendResult(ws, id, {
+          ok: true,
+          artifactId: generated.artifact.artifactId,
+          artifactSha256: generated.artifact.artifactSha256,
+          sidecarSha256: generated.artifact.sidecarSha256,
+          mimeType: generated.artifact.mimeType,
+          kind: generated.artifact.kind,
+          providerId: generated.providerId,
+          model: generated.model,
+        });
+      } catch (err: unknown) {
+        const message =
+          err instanceof MediaGenerateError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "media.generate failed.";
+        sendError(ws, id, -32000, message);
+      }
     },
 
     "improve.lessons.list"(ws, id, params) {
@@ -4106,13 +4226,22 @@ export async function createGateway(
       sendResult(ws, id, { removed, sources: registry.listSources() });
     },
 
-    "memory.search"(ws, id, params) {
+    async "memory.search"(ws, id, params) {
       const query = typeof params.query === "string" ? params.query : "";
       const limit =
         typeof params.limit === "number" && Number.isFinite(params.limit)
           ? params.limit
           : 10;
-      sendResult(ws, id, { hits: memory.searchSessions(query, limit) });
+      const mode = params.mode === "hybrid" ? "hybrid" : "fts";
+      if (mode === "hybrid") {
+        sendResult(ws, id, {
+          hits: await memory.searchSessionsHybrid(query, limit),
+          mode,
+          sqliteVec: memory.sqliteVecStatus(),
+        });
+        return;
+      }
+      sendResult(ws, id, { hits: memory.searchSessions(query, limit), mode });
     },
 
     "sessions.list"(ws, id, params) {
@@ -4524,6 +4653,7 @@ export async function createGateway(
     skills.close();
     await plugins.shutdownAll();
     await subagents.teardownAll();
+    bindMediaGenerateHost(undefined);
     memory.close();
     lessonsStore.close();
     registry.close();
