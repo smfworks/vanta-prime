@@ -360,6 +360,9 @@ describe("vanta CLI", () => {
     expect(help.stdout).toContain("demo d5");
     expect(help.stdout).toContain("artifacts list");
     expect(help.stdout).toContain("artifacts verify");
+    expect(help.stdout).toContain("channels list");
+    expect(help.stdout).toContain("channels send");
+    expect(help.stdout).toContain("channels receipts");
   });
 
   it("accepts install.sh as valid bash", () => {

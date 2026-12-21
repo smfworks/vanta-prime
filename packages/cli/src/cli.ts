@@ -52,6 +52,7 @@ import { cmdVcs } from "./vcs.js";
 import { cmdSubagents } from "./subagents.js";
 import { cmdEvidence } from "./evidence.js";
 import { cmdArtifacts } from "./artifacts.js";
+import { cmdChannels } from "./channels.js";
 import {
   cmdImproveCandidates,
   cmdImproveDemo,
@@ -958,6 +959,10 @@ export async function runCli(argv: string[]): Promise<number> {
       case "artifacts get":
       case "artifacts verify":
         return await cmdArtifacts(layout, flags, command[1] ?? "", rest);
+      case "channels list":
+      case "channels send":
+      case "channels receipts":
+        return await cmdChannels(layout, flags, command[1] ?? "", rest);
       case "improve lessons list":
       case "improve lessons search":
       case "improve lessons get":
@@ -1038,6 +1043,11 @@ export async function runCli(argv: string[]): Promise<number> {
         return fail("Usage: vanta evidence list | get <id> | verify [id]", flags.json);
       case "artifacts":
         return fail("Usage: vanta artifacts list | get <id> | verify [id]", flags.json);
+      case "channels":
+        return fail(
+          "Usage: vanta channels list | send <channelId> <recipient> <text> | receipts [channelId]",
+          flags.json
+        );
       case "improve":
         return fail(
           "Usage: vanta improve lessons|evidence|candidates|promotions|probes|demo",

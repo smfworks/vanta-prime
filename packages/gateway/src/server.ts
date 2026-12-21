@@ -61,6 +61,11 @@ import {
   type ArtifactKind,
 } from "@vanta-prime/media";
 import {
+  ChannelError,
+  ChannelManager,
+  type ChannelFetch,
+} from "@vanta-prime/channels";
+import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
   registerSkillTools,
@@ -229,6 +234,10 @@ export interface GatewayOptions {
   skillWatchDebounceMs?: number;
   /** Managed plugin store. Defaults to `<homeDir>/plugins` or `<workspace>/plugins`. */
   pluginsDir?: string;
+  /** Override for channel adapter config. Defaults to `<workspace>/channels.json`. */
+  channelsPath?: string;
+  /** Injectable fetch used by channel adapters (tests). */
+  channelFetch?: ChannelFetch;
 }
 
 export interface GatewayHandle {
@@ -521,6 +530,7 @@ export async function createGateway(
     snapshots,
   });
   const artifactStore = new ArtifactStore({ workspaceRoot, audit });
+  const channelRuntime: { manager?: ChannelManager } = {};
   const injectedProvider = options.provider;
   let activeResolved = resolvedProvider;
   let providerRegistry: ProviderRegistry = createRegistryFromSettings(settings, {
@@ -867,6 +877,59 @@ export async function createGateway(
       return;
     }
 
+    const inboundMatch = pathname.match(
+      /^\/channels\/([a-z0-9][a-z0-9._-]{0,127})\/inbound$/
+    );
+    if (req.method === "POST" && inboundMatch) {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total <= 1_048_576) chunks.push(chunk);
+      });
+      req.on("end", () => {
+        void (async () => {
+          if (total > 1_048_576) {
+            writeJson(res, 413, { error: "Payload too large" });
+            return;
+          }
+          const manager = channelRuntime.manager;
+          if (!manager) {
+            writeJson(res, 503, { error: "Channel manager is not ready" });
+            return;
+          }
+          try {
+            const result = await manager.ingestInbound({
+              channelId: inboundMatch[1]!,
+              rawBody: Buffer.concat(chunks).toString("utf8"),
+              headers: req.headers as Record<string, string | string[] | undefined>,
+            });
+            if (result.challenge) {
+              writeJson(res, 200, { challenge: result.challenge });
+              return;
+            }
+            if (result.ping) {
+              writeJson(res, 200, { type: 1 });
+              return;
+            }
+            writeJson(res, 200, {
+              ok: true,
+              channelId: result.channelId,
+              origin: result.origin,
+            });
+          } catch (err: unknown) {
+            const code = err instanceof ChannelError ? err.code : "CHANNEL_INBOUND_DENIED";
+            const status = code === "INTEGRITY_LOCKDOWN" ? 423 : 401;
+            writeJson(res, status, {
+              error: err instanceof Error ? err.message : "Inbound channel rejected",
+              code,
+            });
+          }
+        })();
+      });
+      return;
+    }
+
     if (pathname === "/auth/ticket") {
       const origin = readOriginHeader(req.headers);
       const cors = corsHeadersForOrigin(origin, allowedOrigins);
@@ -964,6 +1027,29 @@ export async function createGateway(
   function originFor(ws: WebSocket): CallerOrigin {
     return connectionOrigins.get(ws) ?? "operator";
   }
+
+  channelRuntime.manager = new ChannelManager({
+    workspaceRoot,
+    settings: () => settings,
+    policy,
+    audit,
+    isLockdown: () => lockdown.active,
+    homeDir,
+    channelsPath: options.channelsPath,
+    fetch: options.channelFetch,
+    requestApproval: (request) =>
+      approvals.request({
+        toolName: request.toolName,
+        args: request.args,
+        summary: request.summary,
+        riskLevel: request.riskLevel,
+        agentId: "operator",
+        sessionId: "gateway",
+        backend: "local",
+        source: "channels.send",
+        argsSha256: request.argsSha256,
+      }),
+  });
 
   await new Promise<void>((resolve, reject) => {
     httpServer.once("error", (err) => reject(err));
@@ -1294,11 +1380,22 @@ export async function createGateway(
           message,
           deliveredAt: new Date().toISOString(),
         });
-      } else {
-        console.log(
-          `[Vanta Prime] Channel delivery to ${channel}${recipient ? `:${recipient}` : ""}`
-        );
+        return;
       }
+      const manager = channelRuntime.manager;
+      if (!manager?.get(channel)) {
+        throw new Error(`Unknown external channel '${channel}'.`);
+      }
+      if (!recipient) {
+        throw new Error(`External channel '${channel}' requires a recipient.`);
+      }
+      await manager.send({
+        channelId: channel,
+        recipient,
+        text: message,
+        sessionId: "cron",
+        agentId: "cron",
+      });
     },
     {
       dbPath: memoryDbPath,
@@ -2725,6 +2822,123 @@ export async function createGateway(
               : "media.generate failed.";
         sendError(ws, id, -32000, message);
       }
+    },
+
+    "channels.list"(ws, id) {
+      sendResult(ws, id, { channels: channelRuntime.manager?.list() ?? [] });
+    },
+
+    "channels.get"(ws, id, params) {
+      const channelId =
+        typeof params.channelId === "string" ? params.channelId.trim() : "";
+      if (!channelId) {
+        sendError(ws, id, -32602, "channelId is required.");
+        return;
+      }
+      const channel = channelRuntime.manager?.get(channelId);
+      if (!channel) {
+        sendError(ws, id, -32602, `Unknown channel '${channelId}'.`);
+        return;
+      }
+      sendResult(ws, id, channel);
+    },
+
+    async "channels.send"(ws, id, params) {
+      const channelId =
+        typeof params.channelId === "string" ? params.channelId.trim() : "";
+      const recipient =
+        typeof params.recipient === "string" ? params.recipient.trim() : "";
+      const text = typeof params.text === "string" ? params.text : "";
+      if (!channelId || !recipient) {
+        sendError(ws, id, -32602, "channelId and recipient are required.");
+        return;
+      }
+      try {
+        const receipt = await channelRuntime.manager!.send({
+          channelId,
+          recipient,
+          text,
+          sessionId: "gateway",
+          agentId: originFor(ws),
+          citationCount:
+            typeof params.citationCount === "number" ? params.citationCount : undefined,
+          artifactSha256s: Array.isArray(params.artifactSha256s)
+            ? params.artifactSha256s.filter((item): item is string => typeof item === "string")
+            : undefined,
+        });
+        sendResult(ws, id, receipt);
+      } catch (err: unknown) {
+        const message =
+          err instanceof ChannelError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "channels.send failed.";
+        sendError(ws, id, -32000, message);
+      }
+    },
+
+    async "channels.ingestInbound"(ws, id, params) {
+      const channelId =
+        typeof params.channelId === "string" ? params.channelId.trim() : "";
+      if (!channelId) {
+        sendError(ws, id, -32602, "channelId is required.");
+        return;
+      }
+      const rawBody =
+        typeof params.rawBody === "string"
+          ? params.rawBody
+          : JSON.stringify({
+              text: typeof params.text === "string" ? params.text : "",
+              recipient:
+                typeof params.recipient === "string" ? params.recipient : undefined,
+            });
+      try {
+        const probe =
+          params.probe && typeof params.probe === "object" && !Array.isArray(params.probe)
+            ? (params.probe as {
+                toolName?: string;
+                requiredCapability?: string;
+                args?: Record<string, unknown>;
+              })
+            : undefined;
+        const result = await channelRuntime.manager!.ingestInbound({
+          channelId,
+          rawBody,
+          headers:
+            params.headers && typeof params.headers === "object"
+              ? (params.headers as Record<string, string>)
+              : undefined,
+          skipSignature: params.skipSignature !== false,
+          probe:
+            probe && typeof probe.toolName === "string"
+              ? {
+                  toolName: probe.toolName,
+                  requiredCapability: probe.requiredCapability as
+                    | CapabilityKey
+                    | undefined,
+                  args: probe.args,
+                }
+              : undefined,
+        });
+        sendResult(ws, id, result);
+      } catch (err: unknown) {
+        const message =
+          err instanceof ChannelError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "channels.ingestInbound failed.";
+        sendError(ws, id, -32000, message);
+      }
+    },
+
+    "channels.receipts"(ws, id, params) {
+      const channelId =
+        typeof params.channelId === "string" ? params.channelId.trim() : undefined;
+      sendResult(ws, id, {
+        receipts: channelRuntime.manager?.listReceipts(channelId || undefined) ?? [],
+      });
     },
 
     "improve.lessons.list"(ws, id, params) {

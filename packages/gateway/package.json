@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@vanta-prime/backends": "workspace:*",
+    "@vanta-prime/channels": "workspace:*",
     "@vanta-prime/media": "workspace:*",
     "@vanta-prime/memory": "workspace:*",
     "@vanta-prime/policy": "workspace:*",

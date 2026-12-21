@@ -203,6 +203,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "artifacts" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "channels" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
   if (positional[0] === "vcs" && positional[1]) command.push(positional[1]);
@@ -313,6 +314,11 @@ Commands:
   artifacts get <id>   Show one artifact provenance sidecar
   artifacts verify [id]
                        Re-hash artifact files and confirm AuditLog binding
+  channels list        List configured external channel adapters
+  channels send <channelId> <recipient> <text>
+                       Send a policy-gated message to an allowlisted recipient
+  channels receipts [channelId]
+                       List tamper-evident channel delivery receipts
   improve lessons list
                        List suggest-only lessons
   improve lessons search <query>

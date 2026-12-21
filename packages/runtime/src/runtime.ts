@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
+import {
+  isChannelOrigin,
+  type PolicyEngine,
+  type VantaSecuritySettings,
+} from "@vanta-prime/policy";
 import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
   DEFAULT_HISTORY_BUDGET,
@@ -1012,6 +1016,11 @@ export class AgentRuntime {
       args: policyArgs,
       backend,
       regulatoryMode: params.settings.regulatory.enabled,
+      origin: isChannelOrigin(params.origin)
+        ? params.origin
+        : isChannelOrigin(agentId)
+          ? agentId
+          : params.origin,
     };
 
     const verdict = await this.cfg.policy.evaluate(ctx);
