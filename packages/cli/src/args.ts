@@ -180,6 +180,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "plugins" && positional[1]) command.push(positional[1]);
   if (positional[0] === "persistent" && positional[1]) command.push(positional[1]);
   if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
 
   const consumed = command.length;
   return {
@@ -256,6 +257,9 @@ Commands:
                        Show one subagent run
   subagents kill <id>  Kill one running subagent
   subagents kill-all   Kill every active subagent
+  evidence list        List hash-bound evidence bundles
+  evidence get <id>    Show one evidence bundle and integrity status
+  evidence verify [id] Verify one or all stored evidence bundles
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

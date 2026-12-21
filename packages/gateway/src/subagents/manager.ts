@@ -38,7 +38,8 @@ import {
   type RegisteredTool,
 } from "@vanta-prime/runtime";
 import type { SkillRegistry } from "@vanta-prime/skills";
-import type { Verifier } from "@vanta-prime/verify";
+import type { EvidenceRecord, Verifier } from "@vanta-prime/verify";
+import type { CaptureFailureEvidenceInput } from "../evidenceCapture.js";
 import type { ApprovalBroker } from "../approvals.js";
 import { approvalBackendForRequest } from "../approvals.js";
 import {
@@ -90,6 +91,9 @@ export interface GeneralSubagentManagerOptions {
   localBackend: LocalBackend;
   approvals: ApprovalBroker;
   verifier?: Verifier;
+  captureFailureEvidence?: (
+    input: CaptureFailureEvidenceInput
+  ) => Promise<EvidenceRecord>;
   docker?: DockerBackendOptions;
   getProvider: () => LlmProvider;
   getModel: () => string;
@@ -133,6 +137,25 @@ export class GeneralSubagentManager {
     this.store = new SubagentRunStore(options.workspaceRoot);
     this.slots = options.getConcurrencySlots?.() ?? resolveConcurrencySlots("local");
     this.queue = new SlotQueue({ slots: this.slots });
+  }
+
+  private async captureFailure(record: SubagentRunRecord): Promise<void> {
+    if (!this.options.captureFailureEvidence) return;
+    await this.options.captureFailureEvidence({
+      source: "subagent_fail",
+      sessionId: record.parentSessionId,
+      runId: record.id,
+      agentId: "subagent",
+      summary: record.error ?? record.summary ?? "Subagent failed.",
+      toolName: "subagent.spawn",
+      trajectoryExcerpts: [
+        {
+          step: 1,
+          kind: "tool_error",
+          content: record.error ?? record.summary ?? "Subagent failed.",
+        },
+      ],
+    });
   }
 
   recoverOnBoot(): void {
@@ -524,6 +547,7 @@ export class GeneralSubagentManager {
         };
         this.persist(record);
         this.live.delete(record.id);
+        await this.captureFailure(record);
         return record;
       }
       backend = docker;
@@ -674,6 +698,9 @@ export class GeneralSubagentManager {
           : "Subagent failed.";
       latest.endedAt = nowIso();
       this.persist(latest);
+      if (latest.state === "failed") {
+        await this.captureFailure(latest);
+      }
       return latest;
     } finally {
       clearTimeout(timeout);

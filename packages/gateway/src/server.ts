@@ -72,6 +72,7 @@ import {
 } from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
 import {
+  EvidenceStore,
   SnapshotStore,
   Verifier,
   classifyFailure,
@@ -85,6 +86,7 @@ import {
   approvalBackendForRequest,
 } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
+import { captureFailureEvidence } from "./evidenceCapture.js";
 import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
 import { ApprovalStore } from "./approvalStore.js";
@@ -374,6 +376,18 @@ export async function createGateway(
     auditLog: audit,
     onTaken: (snapshot) => snapshotTakenHook?.(snapshot),
   });
+  const evidenceStore = new EvidenceStore({ workspaceRoot });
+  const evidenceServices = { store: evidenceStore, policy, audit };
+  const evidenceJobs: Array<Promise<unknown>> = [];
+  const enqueueEvidence = (
+    input: Parameters<typeof captureFailureEvidence>[1]
+  ): void => {
+    evidenceJobs.push(captureFailureEvidence(evidenceServices, input));
+  };
+  const flushEvidence = async (): Promise<void> => {
+    const jobs = evidenceJobs.splice(0, evidenceJobs.length);
+    await Promise.all(jobs);
+  };
   const skills = new SkillRegistry(
     {
       workspaceRoot,
@@ -457,6 +471,39 @@ export async function createGateway(
     },
     onVerificationEvent: (event: VerificationEvent) => {
       broadcast("agent.verdict", { ...event });
+      if (event.status === "fail" || event.status === "exhausted") {
+        enqueueEvidence({
+          source: "verify_fail",
+          sessionId: event.sessionId,
+          agentId: "runtime",
+          failureClass: event.failureClass,
+          summary: event.reasons.join("; ") || "Verification failed",
+          toolName: event.toolName,
+          trajectoryExcerpts: [
+            {
+              step: 1,
+              kind: "gate_result",
+              content: `VERIFY_FAIL ${event.toolName}: ${event.reasons.join("; ")}`,
+            },
+          ],
+        });
+      } else if (event.status === "post_check_fail") {
+        enqueueEvidence({
+          source: "post_check_fail",
+          sessionId: event.sessionId,
+          agentId: "runtime",
+          failureClass: event.failureClass,
+          summary: event.reasons.join("; ") || "Post-check failed",
+          toolName: event.toolName,
+          trajectoryExcerpts: [
+            {
+              step: 1,
+              kind: "gate_result",
+              content: `POST_CHECK_FAIL ${event.toolName}: ${event.reasons.join("; ")}`,
+            },
+          ],
+        });
+      }
     },
   });
 
@@ -1112,6 +1159,7 @@ export async function createGateway(
     localBackend,
     approvals,
     verifier,
+    captureFailureEvidence: (input) => captureFailureEvidence(evidenceServices, input),
     docker: subagentBaseOptions.docker,
     getProvider: () => provider,
     getModel: () => activeModel,
@@ -1136,6 +1184,9 @@ export async function createGateway(
     getProvider: () => provider,
     getModel: () => activeModel,
     verifier,
+    evidenceStore,
+    captureFailureEvidence: (input) => captureFailureEvidence(evidenceServices, input),
+    flushEvidence,
     getSettings: () => settings,
     isLockdownActive: () => lockdown.active,
     broadcast,
@@ -1169,6 +1220,8 @@ export async function createGateway(
     workspaceRoot,
     verifier,
     policy,
+    evidenceStore,
+    audit,
     skillValidator: (raw, folderName) => {
       const validated = validateSkillMarkdown(raw, folderName);
       return validated.ok ? { ok: true } : { ok: false, errors: validated.errors };
@@ -1402,6 +1455,25 @@ export async function createGateway(
         code: "VERIFY_FAIL",
         reason: verdict.reasons.join("; ") || "Verification failed",
         evidenceSha256: verdict.evidenceSha256,
+      });
+      await captureFailureEvidence(evidenceServices, {
+        source: "verify_fail",
+        sessionId: "gateway",
+        agentId: originFor(ws),
+        failureClass: classifyFailure({
+          status: "VERIFY_FAIL",
+          reasons: verdict.reasons,
+          reason: verdict.reasons.join("; ") || "Verification failed",
+        }),
+        summary: verdict.reasons.join("; ") || "Verification failed",
+        toolName: "skill_write",
+        trajectoryExcerpts: [
+          {
+            step: 1,
+            kind: "gate_result",
+            content: `VERIFY_FAIL skill_write: ${verdict.reasons.join("; ")}`,
+          },
+        ],
       });
       sendResult(ws, id, {
         saved: false,
@@ -1773,6 +1845,75 @@ export async function createGateway(
       });
     },
 
+    "evidence.list"(ws, id, params) {
+      const filter: {
+        failureClass?: ReturnType<typeof classifyFailure>;
+        source?:
+          | "verify_fail"
+          | "post_check_fail"
+          | "tool_error"
+          | "persistent_run"
+          | "gate_fail"
+          | "subagent_fail";
+        sessionId?: string;
+        runId?: string;
+        limit?: number;
+      } = {};
+      if (typeof params.failureClass === "string") {
+        filter.failureClass = classifyFailure({ reason: params.failureClass });
+        if (
+          params.failureClass === "bad_input" ||
+          params.failureClass === "timeout" ||
+          params.failureClass === "missing_capability" ||
+          params.failureClass === "permission_denied" ||
+          params.failureClass === "unread_output"
+        ) {
+          filter.failureClass = params.failureClass;
+        }
+      }
+      if (
+        params.source === "verify_fail" ||
+        params.source === "post_check_fail" ||
+        params.source === "tool_error" ||
+        params.source === "persistent_run" ||
+        params.source === "gate_fail" ||
+        params.source === "subagent_fail"
+      ) {
+        filter.source = params.source;
+      }
+      if (typeof params.sessionId === "string" && params.sessionId.trim()) {
+        filter.sessionId = params.sessionId.trim();
+      }
+      if (typeof params.runId === "string" && params.runId.trim()) {
+        filter.runId = params.runId.trim();
+      }
+      if (typeof params.limit === "number" && Number.isFinite(params.limit)) {
+        filter.limit = params.limit;
+      }
+      sendResult(ws, id, { evidence: evidenceStore.list(filter) });
+    },
+
+    "evidence.get"(ws, id, params) {
+      const evidenceId =
+        typeof params.evidenceId === "string" ? params.evidenceId.trim() : "";
+      if (!evidenceId) {
+        sendError(ws, id, -32602, "evidenceId is required.");
+        return;
+      }
+      const row = evidenceStore.get(evidenceId);
+      if (!row) {
+        sendError(ws, id, -32602, `Unknown evidence '${evidenceId}'.`);
+        return;
+      }
+      sendResult(ws, id, row);
+    },
+
+    "evidence.verify"(ws, id, params) {
+      const evidenceId =
+        typeof params.evidenceId === "string" ? params.evidenceId.trim() : undefined;
+      sendResult(ws, id, evidenceStore.verify(evidenceId || undefined));
+    },
+
     "integrity.status"(ws, id) {
       sendResult(ws, id, currentIntegrityStatus());
     },
@@ -1885,6 +2026,26 @@ export async function createGateway(
       const result = persistentDriver?.hasActiveRun(sessionId)
         ? await persistentDriver.enqueueHuman(sessionId, runHumanTurn)
         : await enqueueSessionTurn(sessionId, runHumanTurn);
+      await flushEvidence();
+      if (result.toolErrors?.length) {
+        for (const toolError of result.toolErrors) {
+          await captureFailureEvidence(evidenceServices, {
+            source: "tool_error",
+            sessionId,
+            agentId,
+            failureClass: toolError.failureClass,
+            summary: toolError.message,
+            toolName: toolError.toolName,
+            trajectoryExcerpts: [
+              {
+                step: 1,
+                kind: "tool_error",
+                content: `${toolError.toolName}: ${toolError.message}`,
+              },
+            ],
+          });
+        }
+      }
       sendResult(ws, id, result);
     },
 

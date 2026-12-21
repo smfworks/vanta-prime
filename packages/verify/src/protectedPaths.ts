@@ -1,6 +1,6 @@
 import path from "node:path";
 
-const PROTECTED_ROOTS = ["snapshots", "evidence"] as const;
+const PROTECTED_ROOTS = ["snapshots", "evidence", "verify"] as const;
 
 /**
  * Snapshot and evidence stores are model-inaccessible. Workspace tools must

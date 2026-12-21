@@ -63,9 +63,12 @@ import {
   fallbackDirective,
   formatFailureTelemetry,
   restoreWorkspaceCheckpoint,
+  type EvidenceRecord,
+  type EvidenceStore,
   type SnapshotStore,
   type Verifier,
 } from "@vanta-prime/verify";
+import type { CaptureFailureEvidenceInput } from "../evidenceCapture.js";
 import type { ApprovalBroker } from "../approvals.js";
 import {
   formatSpecialistToolResult,
@@ -89,6 +92,11 @@ export interface PersistentDriverServices {
   getProvider: () => LlmProvider;
   getModel: () => string;
   verifier?: Verifier;
+  evidenceStore?: EvidenceStore;
+  captureFailureEvidence?: (
+    input: CaptureFailureEvidenceInput
+  ) => Promise<EvidenceRecord>;
+  flushEvidence?: () => Promise<void>;
   getSettings: () => VantaSecuritySettings;
   isLockdownActive: () => boolean;
   broadcast: (event: string, params: Record<string, unknown>) => void;
@@ -822,6 +830,27 @@ export class PersistentDriver {
     }
 
     clearTimeout(deadlineTimer);
+    await this.services.flushEvidence?.();
+    if (result.toolErrors?.length && this.services.captureFailureEvidence) {
+      for (const toolError of result.toolErrors) {
+        await this.services.captureFailureEvidence({
+          source: "tool_error",
+          sessionId: run.sessionId,
+          runId: run.runId,
+          agentId: run.agentId,
+          failureClass: toolError.failureClass,
+          summary: toolError.message,
+          toolName: toolError.toolName,
+          trajectoryExcerpts: [
+            {
+              step: run.usage.roundsCompleted + 1,
+              kind: "tool_error",
+              content: `${toolError.toolName}: ${toolError.message}`,
+            },
+          ],
+        });
+      }
+    }
     run = this.store.load(sessionId) ?? run;
     if (run.state !== "active") return;
     if (
@@ -875,6 +904,13 @@ export class PersistentDriver {
         reason: "repeated_side_effect",
         at: nowIso(),
       });
+      await this.captureRunEvidence(blocked, "persistent_run", "repeated_side_effect", [
+        {
+          step: blocked.usage.roundsCompleted,
+          kind: "assistant_note",
+          content: "Persistent run blocked: repeated_side_effect",
+        },
+      ]);
       this.persistAndEmit(blocked, "PERSISTENT_BLOCKED_STUCK", "block");
       return;
     }
@@ -886,6 +922,13 @@ export class PersistentDriver {
         reason: stuck,
         at: nowIso(),
       });
+      await this.captureRunEvidence(blocked, "persistent_run", stuck, [
+        {
+          step: blocked.usage.roundsCompleted,
+          kind: "assistant_note",
+          content: `Persistent run blocked: ${stuck}`,
+        },
+      ]);
       this.persistAndEmit(blocked, "PERSISTENT_BLOCKED_STUCK", "block");
       return;
     }
@@ -941,6 +984,18 @@ export class PersistentDriver {
       if (outcome.result.status !== "passed") {
         allPassed = false;
         run.usage.gateFailures += 1;
+        await this.captureRunEvidence(
+          run,
+          "gate_fail",
+          outcome.result.outputExcerpt ?? "Verification gate failed",
+          [
+            {
+              step: run.usage.roundsCompleted,
+              kind: "gate_result",
+              content: outcome.result.outputExcerpt ?? "Verification gate failed",
+            },
+          ]
+        );
       }
       run.updatedAt = nowIso();
       this.store.save(run);
@@ -1222,6 +1277,25 @@ export class PersistentDriver {
       at: nowIso(),
     });
     this.persistAndEmit(exceeded, "PERSISTENT_BUDGET_EXCEEDED", "block");
+  }
+
+  private async captureRunEvidence(
+    run: PersistentRun,
+    source: "gate_fail" | "persistent_run",
+    summary: string,
+    trajectoryExcerpts: CaptureFailureEvidenceInput["trajectoryExcerpts"]
+  ): Promise<void> {
+    if (!this.services.captureFailureEvidence) return;
+    await this.services.captureFailureEvidence({
+      source,
+      sessionId: run.sessionId,
+      runId: run.runId,
+      agentId: run.agentId,
+      failureClass: classifyFailure({ reason: summary, message: summary }),
+      summary,
+      toolName: source === "gate_fail" ? "persistent.gate" : "persistent",
+      trajectoryExcerpts,
+    });
   }
 
   private persistAndEmit(
