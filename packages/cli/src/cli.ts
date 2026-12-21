@@ -1,0 +1,736 @@
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { AuditLog, SettingsStore, loadDefaultSettings } from "@vanta-prime/policy";
+import { SnapshotStore, restoreSnapshot } from "@vanta-prime/verify";
+import { HELP_TEXT, parseArgs, type CliFlags } from "./args.js";
+import { fetchHealth, waitForHealth } from "./health.js";
+import {
+  DEFAULT_PORT,
+  HOME_DIR_MODE,
+  SECRET_FILE_MODE,
+  ensureDir,
+  isInitialized,
+  layoutFor,
+  posixMode,
+  readToken,
+  resolveHomeDir,
+  writeSecretFile,
+  type HomeLayout,
+} from "./home.js";
+import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
+import { fail, printError, printJson, printLine } from "./output.js";
+import {
+  isPidAlive,
+  readPidFile,
+  removePidFile,
+  resolveBuiltOrSource,
+  sleep,
+  waitForExit,
+  writePidFile,
+} from "./proc.js";
+
+function generateToken(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
+
+function bindUrl(host: string, port: number): string {
+  return `http://${host}:${port}`;
+}
+
+function gatewayEnv(
+  layout: HomeLayout,
+  flags: CliFlags,
+  token: string
+): NodeJS.ProcessEnv {
+  const port = flags.port ?? DEFAULT_PORT;
+  return {
+    ...process.env,
+    VANTA_HOME: layout.home,
+    VANTA_WORKSPACE: layout.workspace,
+    VANTA_HOST: flags.host,
+    VANTA_PORT: String(port),
+    VANTA_GATEWAY_TOKEN: token,
+    VANTA_AUDIT_DB: layout.auditDbPath,
+    VANTA_SOURCES_DB: layout.sourcesDbPath,
+    VANTA_SETTINGS_PATH: layout.settingsPath,
+    VANTA_MEMORY_DB: path.join(layout.dataDir, "vanta.db"),
+  };
+}
+
+function requireInitialized(layout: HomeLayout, json: boolean): number | null {
+  if (isInitialized(layout)) return null;
+  return fail(
+    `Vanta Prime is not initialized at ${layout.home}. Run 'vanta init' first.`,
+    json
+  );
+}
+
+function livePid(layout: HomeLayout): number | null {
+  const pid = readPidFile(layout.pidPath);
+  if (pid === null) return null;
+  if (isPidAlive(pid)) return pid;
+  removePidFile(layout.pidPath);
+  return null;
+}
+
+async function cmdInit(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  ensureDir(layout.home, HOME_DIR_MODE);
+  ensureDir(layout.workspace, HOME_DIR_MODE);
+  ensureDir(layout.dataDir, HOME_DIR_MODE);
+  ensureDir(layout.snapshotsDir, HOME_DIR_MODE);
+
+  const tokenExists = fs.existsSync(layout.tokenPath);
+  if (tokenExists && !flags.force) {
+    return fail(
+      `Gateway token already exists at ${layout.tokenPath}. Re-run with --force to replace it.`,
+      flags.json,
+      { tokenPath: layout.tokenPath }
+    );
+  }
+  writeSecretFile(layout.tokenPath, `${generateToken()}\n`);
+
+  if (!fs.existsSync(layout.settingsPath)) {
+    const store = new SettingsStore(layout.workspace, layout.settingsPath);
+    store.saveSync(loadDefaultSettings(layout.workspace));
+  }
+
+  const token = readToken(layout.tokenPath);
+  const payload = {
+    ok: true,
+    home: layout.home,
+    tokenPath: layout.tokenPath,
+    settingsPath: layout.settingsPath,
+    workspace: layout.workspace,
+    createdToken: true,
+    ...(flags.showToken ? { token } : {}),
+    nextSteps: [
+      "vanta start",
+      "vanta status",
+      "vanta doctor",
+    ],
+  };
+
+  if (flags.json) {
+    printJson(payload);
+    return 0;
+  }
+
+  printLine(`Initialized Vanta Prime home at ${layout.home}`);
+  if (flags.showToken) {
+    printLine(`Gateway token: ${token}`);
+  } else {
+    printLine(`Gateway token stored at ${layout.tokenPath}`);
+  }
+  printLine("Next steps:");
+  printLine("  vanta start");
+  printLine("  vanta status");
+  printLine("  vanta doctor");
+  return 0;
+}
+
+async function startForeground(
+  layout: HomeLayout,
+  flags: CliFlags,
+  token: string
+): Promise<number> {
+  writePidFile(layout.pidPath, process.pid);
+  const gateway = resolveBuiltOrSource(
+    "packages/gateway/dist/index.js",
+    "packages/gateway/src/index.ts"
+  );
+  const child = spawn(gateway.command, gateway.args, {
+    stdio: "inherit",
+    env: gatewayEnv(layout, flags, token),
+  });
+
+  const shutdown = (): void => {
+    if (child.pid && isPidAlive(child.pid)) {
+      child.kill("SIGTERM");
+    }
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  const code: number = await new Promise((resolve) => {
+    child.on("exit", (exitCode, signal) => {
+      if (signal) resolve(1);
+      else resolve(exitCode ?? 1);
+    });
+  });
+  removePidFile(layout.pidPath);
+  return code;
+}
+
+async function cmdStart(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+
+  const existing = livePid(layout);
+  if (existing !== null && existing !== process.pid) {
+    return fail(
+      `Gateway is already running (PID ${existing}). Run 'vanta stop' first.`,
+      flags.json,
+      { pid: existing }
+    );
+  }
+
+  const token = readToken(layout.tokenPath);
+  const port = flags.port ?? DEFAULT_PORT;
+
+  if (flags.foreground) {
+    return startForeground(layout, flags, token);
+  }
+
+  const cli = resolveBuiltOrSource(
+    "packages/cli/dist/bin.js",
+    "packages/cli/src/bin.ts"
+  );
+  const logFd = fs.openSync(layout.logPath, "a", SECRET_FILE_MODE);
+  try {
+    fs.chmodSync(layout.logPath, SECRET_FILE_MODE);
+  } catch {
+    // best-effort
+  }
+
+  const childArgs = [
+    ...cli.args,
+    "start",
+    "--foreground",
+    "--home",
+    layout.home,
+    "--host",
+    flags.host,
+    "--port",
+    String(port),
+  ];
+  const child = spawn(cli.command, childArgs, {
+    detached: true,
+    stdio: ["ignore", logFd, logFd],
+    env: gatewayEnv(layout, flags, token),
+  });
+  fs.closeSync(logFd);
+  if (!child.pid) {
+    return fail("Failed to spawn the gateway process.", flags.json);
+  }
+  child.unref();
+  writePidFile(layout.pidPath, child.pid);
+
+  try {
+    await waitForHealth(flags.host, port);
+    if (!isPidAlive(child.pid)) {
+      throw new Error(
+        `Gateway process exited before becoming ready. See ${layout.logPath}.`
+      );
+    }
+  } catch (err: unknown) {
+    try {
+      process.kill(child.pid, "SIGTERM");
+    } catch {
+      // ignore
+    }
+    removePidFile(layout.pidPath);
+    const logTail = fs.existsSync(layout.logPath)
+      ? fs.readFileSync(layout.logPath, "utf8").trim().split("\n").slice(-8).join("\n")
+      : "";
+    const message =
+      err instanceof Error ? err.message : "Gateway failed to become ready.";
+    return fail(logTail ? `${message}\n${logTail}` : message, flags.json);
+  }
+
+  const payload = {
+    ok: true,
+    pid: child.pid,
+    url: bindUrl(flags.host, port),
+    home: layout.home,
+    logPath: layout.logPath,
+  };
+  if (flags.json) {
+    printJson(payload);
+  } else {
+    printLine(`Gateway started at ${payload.url} (PID ${payload.pid})`);
+    printLine(`Logs: ${layout.logPath}`);
+  }
+  return 0;
+}
+
+async function cmdStop(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const pid = readPidFile(layout.pidPath);
+  if (pid === null) {
+    const payload = { ok: true, stopped: true, alreadyStopped: true, home: layout.home };
+    if (flags.json) printJson(payload);
+    else printLine("Gateway is already stopped.");
+    return 0;
+  }
+
+  if (!isPidAlive(pid)) {
+    removePidFile(layout.pidPath);
+    const payload = {
+      ok: true,
+      stopped: true,
+      alreadyStopped: true,
+      stalePid: pid,
+      home: layout.home,
+    };
+    if (flags.json) printJson(payload);
+    else printLine(`Removed stale PID file for process ${pid}. Gateway is stopped.`);
+    return 0;
+  }
+
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch (err: unknown) {
+    return fail(
+      err instanceof Error ? err.message : `Failed to signal PID ${pid}.`,
+      flags.json
+    );
+  }
+
+  let exited = await waitForExit(pid, 4000);
+  if (!exited && flags.force) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // process may have already exited
+    }
+    exited = await waitForExit(pid, 2000);
+  }
+
+  if (!exited) {
+    return fail(
+      `Gateway PID ${pid} did not exit after SIGTERM. Re-run with --force to send SIGKILL.`,
+      flags.json,
+      { pid }
+    );
+  }
+
+  removePidFile(layout.pidPath);
+  const payload = { ok: true, stopped: true, pid, home: layout.home };
+  if (flags.json) printJson(payload);
+  else printLine(`Gateway stopped (PID ${pid}).`);
+  return 0;
+}
+
+async function cmdStatus(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const pid = livePid(layout);
+  const port = flags.port ?? DEFAULT_PORT;
+  let health: Awaited<ReturnType<typeof fetchHealth>> | null = null;
+  let healthError: string | undefined;
+  if (pid !== null) {
+    try {
+      health = await fetchHealth(flags.host, port);
+    } catch (err: unknown) {
+      healthError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  const lockdownActive = Boolean(
+    health?.lockdown?.active ?? health?.integrity?.lockdown?.active
+  );
+  const running = pid !== null;
+  const payload = {
+    ok: true,
+    running,
+    state: running ? "running" : "stopped",
+    pid,
+    url: bindUrl(flags.host, port),
+    home: layout.home,
+    health: health
+      ? { ok: health.ok ?? false, status: health.status ?? "unknown" }
+      : null,
+    healthError: healthError ?? null,
+    integrityLockdown: running ? lockdownActive : false,
+    integrity: health?.integrity ?? null,
+  };
+
+  if (flags.json) {
+    printJson(payload);
+    return running && healthError ? 1 : 0;
+  }
+
+  printLine(`State: ${payload.state}`);
+  printLine(`Home: ${layout.home}`);
+  printLine(`URL: ${payload.url}`);
+  printLine(`PID: ${pid ?? "none"}`);
+  if (health) {
+    printLine(`Health: ${health.status ?? (health.ok ? "ok" : "unhealthy")}`);
+    printLine(`Integrity lockdown: ${lockdownActive ? "active" : "inactive"}`);
+  } else if (running) {
+    printLine(`Health: unreachable (${healthError})`);
+  }
+  return running && healthError ? 1 : 0;
+}
+
+interface CheckResult {
+  id: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}
+
+function checkNode(): CheckResult {
+  const major = Number(process.versions.node.split(".")[0]);
+  const ok = Number.isInteger(major) && major >= 22;
+  return {
+    id: "node",
+    ok,
+    required: true,
+    detail: ok
+      ? `Node.js ${process.versions.node}`
+      : `Node.js >= 22 is required (found ${process.versions.node}).`,
+  };
+}
+
+async function checkPnpm(): Promise<CheckResult> {
+  const result = spawnSync("pnpm", ["--version"], { encoding: "utf8" });
+  const ok = result.status === 0;
+  return {
+    id: "pnpm",
+    ok,
+    required: true,
+    detail: ok
+      ? `pnpm ${result.stdout.trim()}`
+      : "pnpm is not available on PATH. Install pnpm 9+ and retry.",
+  };
+}
+
+async function cmdDoctor(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const checks: CheckResult[] = [checkNode(), await checkPnpm()];
+
+  const homeMode = posixMode(layout.home);
+  checks.push({
+    id: "home",
+    ok: homeMode === HOME_DIR_MODE,
+    required: true,
+    detail:
+      homeMode === null
+        ? `Home directory is missing: ${layout.home}. Run 'vanta init'.`
+        : homeMode === HOME_DIR_MODE
+          ? `Home directory ${layout.home} has mode 0700`
+          : `Home directory ${layout.home} has mode ${homeMode.toString(8).padStart(4, "0")}; expected 0700.`,
+  });
+
+  const tokenMode = posixMode(layout.tokenPath);
+  checks.push({
+    id: "token",
+    ok: tokenMode === SECRET_FILE_MODE,
+    required: true,
+    detail:
+      tokenMode === null
+        ? `Token file is missing: ${layout.tokenPath}. Run 'vanta init'.`
+        : tokenMode === SECRET_FILE_MODE
+          ? `Token file has mode 0600`
+          : `Token file has mode ${tokenMode.toString(8).padStart(4, "0")}; expected 0600.`,
+  });
+
+  const audit = verifyAuditDb(layout.auditDbPath);
+  checks.push({
+    id: "audit",
+    ok: audit.ok,
+    required: true,
+    detail: !audit.present
+      ? "Audit database is not present yet (empty chain)."
+      : audit.ok
+        ? `Audit chain verified (${audit.count} events).`
+        : `Audit chain verification failed${audit.brokenAt ? ` at row ${audit.brokenAt}` : ""}.`,
+  });
+
+  const sources = verifySourcesDb(layout.sourcesDbPath);
+  checks.push({
+    id: "sources",
+    ok: sources.ok,
+    required: true,
+    detail: !sources.present
+      ? "Validated sources database is not present yet."
+      : sources.ok
+        ? "Validated sources integrity verified."
+        : `Validated sources integrity failed for ${sources.badSourceIds.join(", ") || "unknown sources"}.`,
+  });
+
+  const pid = livePid(layout);
+  if (pid !== null) {
+    try {
+      const health = await fetchHealth(flags.host, flags.port ?? DEFAULT_PORT);
+      checks.push({
+        id: "health",
+        ok: true,
+        required: true,
+        detail: `Gateway /health reachable (${health.status ?? "ok"}).`,
+      });
+    } catch (err: unknown) {
+      checks.push({
+        id: "health",
+        ok: false,
+        required: true,
+        detail: `Gateway is running but /health is unreachable: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+    }
+  } else {
+    checks.push({
+      id: "health",
+      ok: true,
+      required: false,
+      detail: "Gateway is not running; skipped /health reachability.",
+    });
+  }
+
+  const failed = checks.filter((check) => check.required && !check.ok);
+  const payload = { ok: failed.length === 0, home: layout.home, checks };
+  if (flags.json) {
+    printJson(payload);
+  } else {
+    for (const check of checks) {
+      printLine(`${check.ok ? "PASS" : "FAIL"}  ${check.id}: ${check.detail}`);
+    }
+  }
+  return failed.length === 0 ? 0 : 1;
+}
+
+async function cmdTokenRotate(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+
+  const token = generateToken();
+  writeSecretFile(layout.tokenPath, `${token}\n`);
+
+  if (fs.existsSync(layout.auditDbPath)) {
+    const audit = new AuditLog(layout.auditDbPath);
+    try {
+      audit.append({
+        sessionId: "cli",
+        agentId: "operator",
+        toolName: "token.rotate",
+        hookId: "cli",
+        outcome: "allow",
+        code: "TOKEN_ROTATED",
+        reason: "Gateway token rotated",
+      });
+    } finally {
+      audit.close();
+    }
+  }
+
+  const running = livePid(layout) !== null;
+  if (flags.restart && running) {
+    const stopCode = await cmdStop(layout, flags);
+    if (stopCode !== 0) return stopCode;
+    const startCode = await cmdStart(layout, flags);
+    if (startCode !== 0) return startCode;
+  }
+
+  const payload = {
+    ok: true,
+    tokenPath: layout.tokenPath,
+    restarted: Boolean(flags.restart && running),
+    restartRequired: running && !flags.restart,
+    ...(flags.showToken ? { token } : {}),
+  };
+  if (flags.json) {
+    printJson(payload);
+    return 0;
+  }
+  printLine(`Rotated gateway token at ${layout.tokenPath}`);
+  if (flags.showToken) printLine(`Gateway token: ${token}`);
+  if (payload.restarted) {
+    printLine("Running gateway was restarted with the new token.");
+  } else if (payload.restartRequired) {
+    printLine("A running gateway must be restarted to pick up the new token:");
+    printLine("  vanta stop && vanta start");
+  }
+  return 0;
+}
+
+async function cmdAcp(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+  const token = readToken(layout.tokenPath);
+  const port = flags.port ?? DEFAULT_PORT;
+  const acp = resolveBuiltOrSource(
+    "packages/acp-server/dist/main.js",
+    "packages/acp-server/src/main.ts"
+  );
+  const child = spawn(acp.command, acp.args, {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      VANTA_HOME: layout.home,
+      VANTA_WORKSPACE: layout.workspace,
+      VANTA_HOST: flags.host,
+      VANTA_PORT: String(port),
+      VANTA_GATEWAY_TOKEN: token,
+      VANTA_GATEWAY_URL: `ws://${flags.host}:${port}/?token=${encodeURIComponent(token)}`,
+    },
+  });
+  const code: number = await new Promise((resolve) => {
+    child.on("exit", (exitCode, signal) => {
+      if (signal) resolve(1);
+      else resolve(exitCode ?? 1);
+    });
+  });
+  return code;
+}
+
+async function cmdAuditVerify(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const dbPath = flags.db ? path.resolve(flags.db) : layout.auditDbPath;
+  if (!fs.existsSync(dbPath)) {
+    return fail(`Audit database not found: ${dbPath}`, flags.json);
+  }
+  const audit = verifyAuditDb(dbPath);
+  const sources =
+    flags.db === undefined ? verifySourcesDb(layout.sourcesDbPath) : { ok: true, present: false, badSourceIds: [] as string[] };
+  const ok = audit.ok && sources.ok;
+  const payload = {
+    ok,
+    audit: {
+      ok: audit.ok,
+      count: audit.count,
+      brokenAt: audit.brokenAt ?? null,
+      path: dbPath,
+    },
+    sources: {
+      ok: sources.ok,
+      present: sources.present,
+      badSourceIds: sources.badSourceIds,
+      path: layout.sourcesDbPath,
+    },
+  };
+  if (flags.json) {
+    printJson(payload);
+  } else if (ok) {
+    printLine(`Audit chain verified (${audit.count} events).`);
+    if (sources.present) printLine("Validated sources integrity verified.");
+  } else {
+    if (!audit.ok) {
+      printError(
+        `Audit chain verification failed${audit.brokenAt ? ` at row ${audit.brokenAt}` : ""}.`
+      );
+    }
+    if (!sources.ok) {
+      printError(
+        `Validated sources integrity failed for ${sources.badSourceIds.join(", ") || "unknown sources"}.`
+      );
+    }
+  }
+  return ok ? 0 : 1;
+}
+
+async function cmdRollback(
+  layout: HomeLayout,
+  flags: CliFlags,
+  rest: string[]
+): Promise<number> {
+  const missing = requireInitialized(layout, flags.json);
+  if (missing !== null) return missing;
+
+  if (!fs.existsSync(layout.auditDbPath)) {
+    return fail(
+      `Audit database not found: ${layout.auditDbPath}. Start the gateway once or restore from a known database.`,
+      flags.json
+    );
+  }
+
+  const audit = new AuditLog(layout.auditDbPath);
+  try {
+    const store = new SnapshotStore({
+      workspaceRoot: layout.workspace,
+      auditLog: audit,
+    });
+
+    if (flags.list) {
+      const snapshots = store.listSnapshots();
+      if (flags.json) {
+        printJson({ ok: true, snapshots });
+      } else if (snapshots.length === 0) {
+        printLine("No snapshots found.");
+      } else {
+        for (const snapshot of snapshots) {
+          printLine(`${snapshot.id}  ${snapshot.path}  ${snapshot.createdAt}`);
+        }
+      }
+      return 0;
+    }
+
+    const snapshotId = rest[0]?.trim();
+    if (!snapshotId) {
+      return fail("Usage: vanta rollback <snapshotId> | vanta rollback --list", flags.json);
+    }
+
+    const result = await restoreSnapshot(snapshotId, {
+      workspaceRoot: layout.workspace,
+      auditLog: audit,
+      sessionId: "cli",
+      agentId: "operator",
+    });
+
+    if (result.restored) {
+      const payload = { ok: true, ...result };
+      if (flags.json) printJson(payload);
+      else printLine(`Restored snapshot ${result.snapshotId} for ${result.path}`);
+      return 0;
+    }
+
+    const payload = { ok: false, ...result };
+    if (flags.json) printJson(payload);
+    else printError(`${result.code}: ${result.reason}`);
+    return 1;
+  } finally {
+    audit.close();
+  }
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  let parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch (err: unknown) {
+    printError(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
+
+  const { command, flags, rest } = parsed;
+  if (flags.help || command.length === 0) {
+    printLine(HELP_TEXT.trimEnd());
+    return flags.help || command.length === 0 ? 0 : 1;
+  }
+
+  const layout = layoutFor(resolveHomeDir(flags.home));
+  const key = command.join(" ");
+
+  try {
+    switch (key) {
+      case "init":
+        return await cmdInit(layout, flags);
+      case "start":
+        return await cmdStart(layout, flags);
+      case "stop":
+        return await cmdStop(layout, flags);
+      case "status":
+        return await cmdStatus(layout, flags);
+      case "doctor":
+        return await cmdDoctor(layout, flags);
+      case "token rotate":
+        return await cmdTokenRotate(layout, flags);
+      case "acp":
+        return await cmdAcp(layout, flags);
+      case "audit verify":
+        return await cmdAuditVerify(layout, flags);
+      case "rollback":
+        return await cmdRollback(layout, flags, rest);
+      case "token":
+        return fail("Usage: vanta token rotate", flags.json);
+      case "audit":
+        return fail("Usage: vanta audit verify", flags.json);
+      default: {
+        return fail(`Unknown command: ${key}\n\n${HELP_TEXT}`, flags.json);
+      }
+    }
+  } catch (err: unknown) {
+    return fail(err instanceof Error ? err.message : String(err), flags.json);
+  }
+}
+
+// Keep a short pause helper available for tests that poll process state.
+export { sleep };

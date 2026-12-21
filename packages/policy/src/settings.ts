@@ -324,13 +324,20 @@ export function applySettingsPatch(
 
 /**
  * Persists settings to <workspaceRoot>/settings.json with owner-only mode.
+ * Pass `filePath` to store settings outside the workspace (for example
+ * `<home>/settings.json` when the CLI owns the home layout).
  */
 export class SettingsStore {
   private readonly filePath: string;
 
-  constructor(private readonly workspaceRoot: string) {
+  constructor(
+    private readonly workspaceRoot: string,
+    filePath?: string
+  ) {
     this.workspaceRoot = path.resolve(workspaceRoot);
-    this.filePath = path.join(this.workspaceRoot, "settings.json");
+    this.filePath = filePath
+      ? path.resolve(filePath)
+      : path.join(this.workspaceRoot, "settings.json");
   }
 
   get path(): string {
@@ -350,6 +357,7 @@ export class SettingsStore {
 
   saveSync(settings: VantaSecuritySettings): void {
     fs.mkdirSync(this.workspaceRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const payload = JSON.stringify(
       { ...settings, workspaceRoot: this.workspaceRoot },
       null,

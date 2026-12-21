@@ -1,0 +1,18 @@
+[Unit]
+Description=Vanta Prime local gateway
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory={{REPO_ROOT}}
+Environment=VANTA_HOME={{VANTA_HOME}}
+Environment=VANTA_HOST=127.0.0.1
+Environment=VANTA_PORT=18789
+ExecStart={{NODE}} {{CLI_BIN}} start --foreground --home {{VANTA_HOME}} --host 127.0.0.1 --port 18789
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

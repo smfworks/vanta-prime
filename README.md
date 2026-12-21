@@ -68,6 +68,23 @@ Every privilege is a named capability selector. All thirteen start **OFF** on a 
 
 Requires Node.js 22+ and pnpm 9+.
 
+Install from a local checkout (no `sudo`, no remote pipe-to-shell):
+
+```bash
+./install.sh
+# optional user service: ./install.sh --install-systemd
+vanta init
+vanta start
+vanta status
+vanta doctor
+vanta audit verify
+vanta rollback --list
+```
+
+`vanta init` creates `~/.vanta-prime` (or `$VANTA_HOME`) with owner-only permissions and stores the gateway token at `<home>/gateway.token`. The gateway binds to `127.0.0.1:18789` by default. Pass `--show-token` only when you need the raw token on stdout.
+
+From a development tree without installing the wrapper:
+
 ```bash
 pnpm install
 pnpm -r build
@@ -134,6 +151,7 @@ packages/
   scheduler/ @vanta-prime/scheduler cron jobs, channel delivery, regulatory_mode flag
   acp-server/@vanta-prime/acp-server stdio ACP v1 server bridged to the gateway
   verify/    @vanta-prime/verify    independent tool-proposal verification gate, snapshots
+  cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console
 ```
 

@@ -59,6 +59,28 @@ importers:
         specifier: ^1.15.0
         version: 1.15.6
 
+  packages/cli:
+    dependencies:
+      '@vanta-prime/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@vanta-prime/sources':
+        specifier: workspace:*
+        version: link:../sources
+      '@vanta-prime/verify':
+        specifier: workspace:*
+        version: link:../verify
+    devDependencies:
+      '@types/better-sqlite3':
+        specifier: ^7.6.12
+        version: 7.6.13
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+      better-sqlite3:
+        specifier: ^13.2.0
+        version: 13.2.0
+
   packages/gateway:
     dependencies:
       '@vanta-prime/backends':

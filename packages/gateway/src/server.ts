@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import {
@@ -94,6 +95,14 @@ export interface GatewayOptions {
    * exit. Pass `0` to disable the timer. Defaults to 30 seconds.
    */
   integrityCheckIntervalMs?: number;
+  /** Override for the hash-chained audit database. Defaults to `<workspace>/vanta.db`. */
+  auditDbPath?: string;
+  /** Override for the validated source registry. Defaults to `<workspace>/sources.db`. */
+  sourcesDbPath?: string;
+  /** Override for persisted settings. Defaults to `<workspace>/settings.json`. */
+  settingsPath?: string;
+  /** Override for the memory/session database. Defaults to `<workspace>/vanta.db`. */
+  memoryDbPath?: string;
 }
 
 export interface GatewayHandle {
@@ -196,9 +205,13 @@ export async function createGateway(
 
   fs.mkdirSync(workspaceRoot, { recursive: true });
 
-  const store = new SettingsStore(workspaceRoot);
+  const store = new SettingsStore(workspaceRoot, options.settingsPath);
   let settings = store.loadSync();
-  const audit = new AuditLog(path.join(workspaceRoot, "vanta.db"));
+  const auditDbPath = options.auditDbPath
+    ? path.resolve(options.auditDbPath)
+    : path.join(workspaceRoot, "vanta.db");
+  fs.mkdirSync(path.dirname(auditDbPath), { recursive: true });
+  const audit = new AuditLog(auditDbPath);
   const redactionSecrets = [
     token,
     ...(options.llmApiKey ? [options.llmApiKey] : []),
@@ -211,9 +224,11 @@ export async function createGateway(
   });
   const clients = new Set<WebSocket>();
 
-  const registry = new ValidatedSourceRegistry(
-    path.join(workspaceRoot, "sources.db")
-  );
+  const sourcesDbPath = options.sourcesDbPath
+    ? path.resolve(options.sourcesDbPath)
+    : path.join(workspaceRoot, "sources.db");
+  fs.mkdirSync(path.dirname(sourcesDbPath), { recursive: true });
+  const registry = new ValidatedSourceRegistry(sourcesDbPath);
   let lockdown: IntegrityLockdownState = inactiveLockdown();
   let lastIntegrity: IntegrityCheckResult = {
     ok: true,
@@ -231,8 +246,12 @@ export async function createGateway(
   });
   const skills = new SkillRegistry(workspaceRoot, policy, snapshots);
   await skills.reloadIndex();
+  const memoryDbPath = options.memoryDbPath
+    ? path.resolve(options.memoryDbPath)
+    : path.join(workspaceRoot, "vanta.db");
+  fs.mkdirSync(path.dirname(memoryDbPath), { recursive: true });
   const memory = new MemoryStore(workspaceRoot, policy, {
-    dbPath: path.join(workspaceRoot, "vanta.db"),
+    dbPath: memoryDbPath,
     snapshots,
   });
   const provider =
@@ -452,9 +471,31 @@ export async function createGateway(
     throw new Error("Gateway maxPayload must be a positive integer.");
   }
 
+  let readHttpHealth: () => Record<string, unknown> = () => ({
+    ok: true,
+    status: "starting",
+    timestamp: new Date().toISOString(),
+  });
+
+  const httpServer = http.createServer((req, res) => {
+    const url = req.url ?? "/";
+    const pathname = url.split("?")[0];
+    if (req.method === "GET" && pathname === "/health") {
+      const payload = readHttpHealth();
+      const body = JSON.stringify(payload);
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+  });
+
   const wss = new WebSocketServer({
-    host,
-    port,
+    server: httpServer,
     maxPayload,
     handleProtocols(protocols) {
       if (protocols.has(ACP_WS_PROTOCOL)) return ACP_WS_PROTOCOL;
@@ -468,11 +509,11 @@ export async function createGateway(
   }
 
   await new Promise<void>((resolve, reject) => {
-    wss.once("listening", () => resolve());
-    wss.once("error", (err) => reject(err));
+    httpServer.once("error", (err) => reject(err));
+    httpServer.listen(port, host, () => resolve());
   });
 
-  const address = wss.address();
+  const address = httpServer.address();
   const actualPort =
     typeof address === "object" && address !== null ? address.port : port;
 
@@ -517,6 +558,17 @@ export async function createGateway(
     }
     return lastIntegrity;
   }
+
+  readHttpHealth = () => {
+    const integrity = currentIntegrityStatus();
+    return {
+      ok: !lockdown.active,
+      status: lockdown.active ? "integrity_lockdown" : "ok",
+      lockdown,
+      integrity,
+      timestamp: new Date().toISOString(),
+    };
+  };
 
   function enterLockdown(result: IntegrityCheckResult): void {
     if (lockdown.active) {
@@ -656,7 +708,7 @@ export async function createGateway(
       }
     },
     {
-      dbPath: path.join(workspaceRoot, "vanta.db"),
+      dbPath: memoryDbPath,
       approval: (req) =>
         approvals.request({
           toolName: req.toolName,
@@ -1488,6 +1540,9 @@ export async function createGateway(
     await browserAutomation.close();
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
+    });
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
     });
     policy.close();
   };
