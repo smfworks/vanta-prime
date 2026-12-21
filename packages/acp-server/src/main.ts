@@ -37,6 +37,7 @@ function main(): void {
 
   const shutdown = (): void => {
     stream.close();
+    server.close();
     gateway.close();
     process.exit(0);
   };

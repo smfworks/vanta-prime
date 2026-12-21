@@ -3204,6 +3204,35 @@ export async function createGateway(
           onTextDelta: (delta) => {
             broadcast("agent.delta", { sessionId, delta });
           },
+          turnHooks: {
+            onToolCall: (call) => {
+              broadcast("agent.tool", {
+                sessionId,
+                phase: "start",
+                toolCallId: call.id,
+                toolName: call.name,
+                args: call.arguments,
+              });
+            },
+            beforeToolExecute: ({ call }) => {
+              broadcast("agent.tool", {
+                sessionId,
+                phase: "progress",
+                toolCallId: call.id,
+                toolName: call.name,
+              });
+            },
+            afterToolExecute: ({ call, result: toolResult, error }) => {
+              broadcast("agent.tool", {
+                sessionId,
+                phase: "result",
+                toolCallId: call.id,
+                toolName: call.name,
+                result: toolResult,
+                error,
+              });
+            },
+          },
         });
       };
       const result = persistentDriver?.hasActiveRun(sessionId)
