@@ -298,7 +298,12 @@ export function App() {
         );
         void refreshSnapshots();
       }
-      if (event === "subagent.spawned" || event === "subagent.completed" || event === "subagent.killed") {
+      if (
+        event === "subagent.spawned" ||
+        event === "subagent.completed" ||
+        event === "subagent.killed" ||
+        event === "subagent.updated"
+      ) {
         const next = params.subagent as SubagentShape | undefined;
         if (next?.id) {
           setSubagents((prev) => [next, ...prev.filter((item) => item.id !== next.id)]);
@@ -500,6 +505,19 @@ export function App() {
       await refreshAudit();
     } catch (err: unknown) {
       pushStream("error", err instanceof Error ? err.message : "Subagent kill failed");
+    }
+  }
+
+  async function killAllSubagents(): Promise<void> {
+    try {
+      await clientRef.current?.request("subagent.killAll", {
+        reason: "operator kill switch",
+      });
+      await refreshSubagents();
+      pushStream("info", "Kill requested for all active subagents.");
+      await refreshAudit();
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Subagent kill-all failed");
     }
   }
 
@@ -1290,6 +1308,7 @@ export function App() {
               subagents={subagents}
               onRefresh={() => void refreshSubagents()}
               onKill={(id) => void killSubagent(id)}
+              onKillAll={() => void killAllSubagents()}
             />
 
             <SnapshotsPanel

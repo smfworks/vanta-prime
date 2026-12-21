@@ -169,6 +169,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "skills" && positional[1]) command.push(positional[1]);
   if (positional[0] === "plugins" && positional[1]) command.push(positional[1]);
   if (positional[0] === "persistent" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
 
   const consumed = command.length;
   return {
@@ -226,6 +227,11 @@ Commands:
                        Resume a paused or blocked persistent run
   persistent stop <sessionId>
                        Stop a persistent run
+  subagents list       List subagent runs
+  subagents status <id>
+                       Show one subagent run
+  subagents kill <id>  Kill one running subagent
+  subagents kill-all   Kill every active subagent
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)

@@ -4,6 +4,7 @@ import type {
   LocalBackend,
   SubagentManager,
 } from "@vanta-prime/backends";
+import type { GeneralSubagentManager } from "./subagents/manager.js";
 import type { MemoryStore } from "@vanta-prime/memory";
 import { verifyMemoryNoteContent } from "@vanta-prime/memory";
 import { hostMatchesAllowlist } from "@vanta-prime/policy";
@@ -33,6 +34,7 @@ export interface ToolSurfaceServices {
   memory: MemoryStore;
   scheduler: CronScheduler;
   subagents: SubagentManager;
+  generalSubagents?: GeneralSubagentManager;
   /** For nested capability checks the runtime did not evaluate itself. */
   requestApproval?: (
     request: ApprovalRequestInput & {
@@ -590,6 +592,23 @@ export function registerCoreTools(
       type: "object",
       properties: {
         task: { type: "string", description: "Task for the child agent." },
+        prompt: { type: "string", description: "Prompt for a generalized subagent." },
+        name: { type: "string", description: "Subagent name." },
+        allowedCapabilities: {
+          type: "array",
+          items: { type: "string" },
+          description: "Capability subset; never widens beyond the parent.",
+        },
+        allowedTools: {
+          type: "array",
+          items: { type: "string" },
+          description: "Tool allowlist intersected with the parent tools.",
+        },
+        isolation: {
+          type: "string",
+          enum: ["in-process-restricted", "docker"],
+        },
+        budget: { type: "object" },
         backendKind: {
           type: "string",
           enum: ["local", "docker", "ssh"],
@@ -601,7 +620,6 @@ export function registerCoreTools(
           description: "Child role. Defender children are read-only.",
         },
       },
-      required: ["task"],
     },
     resolveBackend(args) {
       if (args.backendKind === "docker" || args.backendKind === "ssh" || args.backendKind === "local") {
@@ -610,8 +628,16 @@ export function registerCoreTools(
       return args.role === "defender" ? "docker" : "local";
     },
     verify(args) {
-      const taskCheck = requireNonEmptyStringArg(args, "task");
-      if (!taskCheck.passed) return taskCheck;
+      const hasPrompt =
+        (typeof args.prompt === "string" && args.prompt.trim().length > 0) ||
+        (typeof args.task === "string" && args.task.trim().length > 0);
+      if (!hasPrompt) {
+        return fail("Argument 'prompt' or 'task' must be a non-empty string.");
+      }
+      if (typeof args.task === "string" && args.task.trim().length > 0) {
+        const taskCheck = requireNonEmptyStringArg(args, "task");
+        if (!taskCheck.passed) return taskCheck;
+      }
       if (args.backendKind !== undefined) {
         if (
           args.backendKind !== "local" &&
@@ -622,11 +648,44 @@ export function registerCoreTools(
         }
       }
       if (args.role !== undefined && args.role !== "worker" && args.role !== "defender") {
-        return fail("Argument 'role' must be 'worker' or 'defender'.");
+        const generalized =
+          typeof args.prompt === "string" ||
+          Array.isArray(args.allowedCapabilities) ||
+          Array.isArray(args.allowedTools);
+        if (!generalized || typeof args.role !== "string" || args.role.trim().length === 0) {
+          return fail("Argument 'role' must be 'worker' or 'defender'.");
+        }
       }
       return pass();
     },
     async execute(args, ctx) {
+      if (ctx.sessionId.startsWith("cron_") || ctx.agentId.startsWith("subagent:")) {
+        throw new Error("subagent_spawn is not available in cron or subagent turns.");
+      }
+      if (
+        services.generalSubagents &&
+        (typeof args.prompt === "string" ||
+          Array.isArray(args.allowedCapabilities) ||
+          Array.isArray(args.allowedTools) ||
+          args.isolation === "docker" ||
+          args.isolation === "in-process-restricted")
+      ) {
+        const spawned = await services.generalSubagents.spawn(
+          {
+            ...args,
+            parentSessionId: ctx.sessionId,
+            prompt:
+              typeof args.prompt === "string"
+                ? args.prompt
+                : typeof args.task === "string"
+                  ? args.task
+                  : "",
+          },
+          ctx.agentId,
+          { wait: args.wait === false ? false : true }
+        );
+        return spawned.output ?? JSON.stringify(spawned.record);
+      }
       const task = requireString(args, "task");
       const role = args.role === "defender" ? "defender" : "worker";
       const rawBackend =

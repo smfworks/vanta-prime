@@ -272,6 +272,8 @@ export interface RunTurnParams {
   deadlineAt?: number;
   /** Extra tools visible only for this turn. */
   extraTools?: RegisteredTool[];
+  /** Tool names hidden from this turn. Used to keep cron and subagent turns from seeing control tools. */
+  omitTools?: string[];
   turnHooks?: TurnHooks;
   /** Optional live text callback invoked as the provider streams content deltas. */
   onTextDelta?: (delta: string) => void;
@@ -537,19 +539,27 @@ export class AgentRuntime {
 
   private resolveTool(
     name: string,
-    extraTools?: RegisteredTool[]
+    extraTools?: RegisteredTool[],
+    omitTools?: string[]
   ): RegisteredTool | undefined {
+    if (omitTools?.includes(name)) return undefined;
     const extra = extraTools?.find((tool) => tool.name === name);
     if (extra) return extra;
     return this.tools.get(name);
   }
 
-  private listTurnTools(extraTools?: RegisteredTool[]): RegisteredTool[] {
+  private listTurnTools(
+    extraTools?: RegisteredTool[],
+    omitTools?: string[]
+  ): RegisteredTool[] {
     const extras = extraTools ?? [];
     const extraNames = new Set(extras.map((tool) => tool.name));
+    const omitted = new Set(omitTools ?? []);
     return [
-      ...[...this.tools.values()].filter((tool) => !extraNames.has(tool.name)),
-      ...extras,
+      ...[...this.tools.values()].filter(
+        (tool) => !extraNames.has(tool.name) && !omitted.has(tool.name)
+      ),
+      ...extras.filter((tool) => !omitted.has(tool.name)),
     ];
   }
 
@@ -712,7 +722,7 @@ export class AgentRuntime {
       { role: "user", content: params.userPrompt },
     ];
 
-    const toolSpecs = this.listTurnTools(params.extraTools).map((t) => ({
+    const toolSpecs = this.listTurnTools(params.extraTools, params.omitTools).map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.parameters,
@@ -926,7 +936,7 @@ export class AgentRuntime {
     markUsage: () => void
   ): Promise<void> {
     await params.turnHooks?.onToolCall?.(call);
-    const tool = this.resolveTool(call.name, params.extraTools);
+    const tool = this.resolveTool(call.name, params.extraTools, params.omitTools);
     if (!tool) {
       messages.push({
         role: "tool",
@@ -1457,7 +1467,7 @@ export class AgentRuntime {
     usageTotal: TokenUsage;
     markUsage: () => void;
   }): Promise<ToolCall | null> {
-    const toolSpecs = this.listTurnTools(input.params.extraTools).map((tool) => ({
+    const toolSpecs = this.listTurnTools(input.params.extraTools, input.params.omitTools).map((tool) => ({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
