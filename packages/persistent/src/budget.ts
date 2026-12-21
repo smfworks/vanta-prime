@@ -4,6 +4,41 @@ import type {
   PersistentBudgetReason,
   PersistentRun,
 } from "./types.js";
+import {
+  CONCURRENCY_SLOTS_MAX,
+  CONCURRENCY_SLOTS_MIN,
+} from "./types.js";
+
+export const DEFAULT_CONCURRENCY_SLOTS: Record<BudgetProfile, number> = {
+  local: 1,
+  frontier: 3,
+};
+
+export const DEFAULT_COMPACTION_THRESHOLD_CHARS: Record<BudgetProfile, number> = {
+  local: 12_000,
+  frontier: 24_000,
+};
+
+export function resolveConcurrencySlots(
+  profile: BudgetProfile,
+  value?: unknown
+): number {
+  const fallback = DEFAULT_CONCURRENCY_SLOTS[profile];
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(
+    CONCURRENCY_SLOTS_MAX,
+    Math.max(CONCURRENCY_SLOTS_MIN, Math.trunc(value))
+  );
+}
+
+export function resolveCompactionThresholdChars(
+  profile: BudgetProfile,
+  value?: unknown
+): number {
+  const fallback = DEFAULT_COMPACTION_THRESHOLD_CHARS[profile];
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(1_000, Math.trunc(value));
+}
 
 export const BUDGET_PROFILES: Record<BudgetProfile, BudgetConfig> = {
   local: {

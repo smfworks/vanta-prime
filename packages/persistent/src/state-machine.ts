@@ -64,6 +64,14 @@ function clearReasons(run: PersistentRun): PersistentRun {
   return next;
 }
 
+export function clearWaitMetadata(run: PersistentRun): PersistentRun {
+  return {
+    ...run,
+    waitingUntil: null,
+    waitReason: null,
+  };
+}
+
 function assertNotTerminal(run: PersistentRun, event: PersistentEvent): void {
   if (isTerminalState(run.state)) {
     throw new PersistentTransitionError(
@@ -87,7 +95,7 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
           `pause is only valid from active (current: ${run.state}).`
         );
       }
-      const paused = accumulateActiveTime(run, event.at);
+      const paused = accumulateActiveTime(clearWaitMetadata(run), event.at);
       return {
         ...clearReasons(paused),
         state: "paused",
@@ -101,7 +109,7 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
           `resume is only valid from paused or blocked (current: ${run.state}).`
         );
       }
-      const resumed = clearReasons(run);
+      const resumed = clearReasons(clearWaitMetadata(run));
       return {
         ...resumed,
         state: "active",
@@ -119,7 +127,7 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
           `block is only valid from active (current: ${run.state}).`
         );
       }
-      const blocked = accumulateActiveTime(run, event.at);
+      const blocked = accumulateActiveTime(clearWaitMetadata(run), event.at);
       return {
         ...clearReasons(blocked),
         state: "blocked",
@@ -133,7 +141,7 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
           `complete is only valid from active (current: ${run.state}).`
         );
       }
-      const completed = accumulateActiveTime(run, event.at);
+      const completed = accumulateActiveTime(clearWaitMetadata(run), event.at);
       const next = {
         ...clearReasons(completed),
         state: "completed" as const,
@@ -149,7 +157,9 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
         );
       }
       const stopped =
-        run.state === "active" ? accumulateActiveTime(run, event.at) : run;
+        run.state === "active"
+          ? accumulateActiveTime(clearWaitMetadata(run), event.at)
+          : clearWaitMetadata(run);
       return {
         ...clearReasons(stopped),
         state: "stopped",
@@ -163,7 +173,7 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
           `budget_exceeded is only valid from active (current: ${run.state}).`
         );
       }
-      const exceeded = accumulateActiveTime(run, event.at);
+      const exceeded = accumulateActiveTime(clearWaitMetadata(run), event.at);
       return {
         ...clearReasons(exceeded),
         state: "budget_exceeded",
@@ -173,7 +183,9 @@ export function transition(run: PersistentRun, event: PersistentEvent): Persiste
     }
     case "fail": {
       const failed =
-        run.state === "active" ? accumulateActiveTime(run, event.at) : run;
+        run.state === "active"
+          ? accumulateActiveTime(clearWaitMetadata(run), event.at)
+          : clearWaitMetadata(run);
       return {
         ...clearReasons(failed),
         state: "failed",

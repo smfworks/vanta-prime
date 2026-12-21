@@ -5,3 +5,7 @@ export * from "./budget.js";
 export * from "./fingerprint.js";
 export * from "./ledger.js";
 export * from "./store.js";
+export * from "./wait.js";
+export * from "./slots.js";
+export * from "./specialists.js";
+export * from "./compaction.js";

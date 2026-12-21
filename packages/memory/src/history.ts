@@ -20,6 +20,15 @@ export interface HistoryMessage {
   content: string;
 }
 
+export interface CompactionCheckpointRecord {
+  version: 1;
+  sessionId: string;
+  compactedThrough: number;
+  recentTurnCount: number;
+  summary: string;
+  createdAt: string;
+}
+
 function clampBudget(budget?: Partial<HistoryBudget>): HistoryBudget {
   const maxTurns = Number.isFinite(budget?.maxTurns)
     ? Math.max(0, Math.floor(budget!.maxTurns as number))

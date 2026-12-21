@@ -66,6 +66,13 @@ function failedCorruptRun(sessionId: string, message: string): PersistentRun {
     gateResults: [],
     fingerprints: [],
     ledger: emptyLedger(),
+    waitingUntil: null,
+    waitReason: null,
+    concurrencySlots: 1,
+    specialistCount: 0,
+    recentSpecialists: [],
+    compactionCount: 0,
+    compactionThresholdChars: 12_000,
     createdAt: now,
     updatedAt: now,
   };

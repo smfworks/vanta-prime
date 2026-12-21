@@ -376,3 +376,33 @@ describe("readSessionTurns", () => {
     await expect(store.readSessionTurns("../escape")).resolves.toEqual([]);
   });
 });
+
+describe("compaction checkpoints", () => {
+  it("loads compacted history without rewriting the JSONL transcript", async () => {
+    for (let i = 0; i < 8; i++) {
+      await store.appendTurn({
+        sessionId: "sess-compact",
+        agentId: "primary",
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `turn-${i}`,
+        timestamp: `2026-12-21T12:00:0${i}.000Z`,
+      });
+    }
+    const transcriptPath = path.join(dir, "sessions", "sess-compact.jsonl");
+    const before = fs.readFileSync(transcriptPath, "utf8");
+    await store.writeCompactionCheckpoint({
+      version: 1,
+      sessionId: "sess-compact",
+      compactedThrough: 4,
+      recentTurnCount: 4,
+      summary: "COMPACTION CHECKPOINT.\nCompletion contract:\nOutcome: keep going",
+      createdAt: "2026-12-21T12:01:00.000Z",
+    });
+    const after = fs.readFileSync(transcriptPath, "utf8");
+    expect(after).toBe(before);
+    const history = await store.loadHistory("sess-compact");
+    expect(history[0]?.content).toContain("COMPACTION CHECKPOINT");
+    expect(history.some((turn) => turn.content === "turn-0")).toBe(false);
+    expect(history.some((turn) => turn.content === "turn-7")).toBe(true);
+  });
+});
