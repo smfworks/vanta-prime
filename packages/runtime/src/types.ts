@@ -1,4 +1,17 @@
 import type { CapabilityKey } from "@vanta-prime/policy";
+import type {
+  PropertyCheckResult,
+  ToolPostVerifyFn,
+  ToolVerificationContext,
+  ToolVerifyFn,
+} from "@vanta-prime/verify";
+
+export type {
+  PropertyCheckResult,
+  ToolPostVerifyFn,
+  ToolVerificationContext,
+  ToolVerifyFn,
+};
 
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
@@ -37,6 +50,10 @@ export interface RegisteredTool {
     args: Record<string, unknown>,
     ctx: ToolExecutionContext
   ) => Promise<string>;
+  /** Deterministic pre-execution property check. */
+  verify?: ToolVerifyFn;
+  /** Deterministic post-execution property check. */
+  postVerify?: ToolPostVerifyFn;
 }
 
 export interface TokenUsage {

@@ -2,6 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
 import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
+import {
+  createProposal,
+  type Proposal,
+  type ToolVerificationContext,
+  type VerificationVerdict,
+  type Verifier,
+} from "@vanta-prime/verify";
 import type {
   ChatMessage,
   LlmCompletionResponse,
@@ -52,6 +59,47 @@ export interface RuntimeConfig {
   >;
   /** Default `max_tokens` forwarded to the provider when a request omits it. */
   maxTokens?: number;
+  /** Independent verification gate. When omitted, the tool loop skips verification. */
+  verifier?: Verifier;
+  /** Maximum repair attempts after VERIFY_FAIL. Default 2. */
+  maxVerificationRepairs?: number;
+  onVerificationEvent?: (event: VerificationEvent) => void;
+  /** Slice 1.2 will wire snapshot rollback; Slice 1.1 surfaces the hook only. */
+  onPostCheckFailure?: (event: PostCheckFailureEvent) => void;
+}
+
+export type VerificationEventStatus =
+  | "pass"
+  | "fail"
+  | "repaired"
+  | "exhausted"
+  | "post_check_fail";
+
+export interface VerificationEvent {
+  sessionId: string;
+  proposalId: string;
+  parentProposalId?: string;
+  toolName: string;
+  status: VerificationEventStatus;
+  reasons: string[];
+  evidenceSha256: string;
+}
+
+export interface VerificationSummary {
+  proposalId: string;
+  parentProposalId?: string;
+  toolName: string;
+  status: VerificationEventStatus;
+  reasons: string[];
+  evidenceSha256: string;
+}
+
+export interface PostCheckFailureEvent {
+  sessionId: string;
+  proposalId: string;
+  toolName: string;
+  reason: string;
+  evidenceSha256: string;
 }
 
 export interface BlockedTool {
@@ -84,6 +132,8 @@ export interface RunTurnResult {
   usage?: TokenUsage;
   /** Wall-clock duration of the turn in milliseconds. */
   durationMs?: number;
+  /** Verification outcomes recorded while a Verifier is configured. */
+  verifications?: VerificationSummary[];
 }
 
 export const CANCELLED_TURN_OUTPUT = "Turn cancelled.";
@@ -113,6 +163,7 @@ export interface RunTurnParams {
   signal?: AbortSignal;
   /** Optional live text callback invoked as the provider streams content deltas. */
   onTextDelta?: (delta: string) => void;
+  onVerificationEvent?: (event: VerificationEvent) => void;
 }
 
 export class AgentRuntime {
@@ -328,6 +379,7 @@ export class AgentRuntime {
 
     const blockedTools: BlockedTool[] = [];
     const toolErrors: ToolError[] = [];
+    const verifications: VerificationSummary[] = [];
     const systemPrompt = await this.buildSystemPrompt();
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
@@ -417,7 +469,12 @@ export class AgentRuntime {
             agentId,
             messages,
             blockedTools,
-            toolErrors
+            toolErrors,
+            verifications,
+            usageTotal,
+            () => {
+              seenUsage = true;
+            }
           );
         } catch (err: unknown) {
           if (this.isTurnAborted(params)) {
@@ -468,6 +525,7 @@ export class AgentRuntime {
       output: finalOutput,
       blockedTools,
       toolErrors,
+      verifications: verifications.length > 0 ? verifications : undefined,
       stopReason,
       ...(stopReason === "iteration_limit"
         ? { code: "ITERATION_LIMIT" as const, iterationLimitReached: true }
@@ -505,7 +563,10 @@ export class AgentRuntime {
     agentId: string,
     messages: ChatMessage[],
     blockedTools: BlockedTool[],
-    toolErrors: ToolError[]
+    toolErrors: ToolError[],
+    verifications: VerificationSummary[],
+    usageTotal: TokenUsage,
+    markUsage: () => void
   ): Promise<void> {
     const tool = this.tools.get(call.name);
     if (!tool) {
@@ -581,14 +642,40 @@ export class AgentRuntime {
       }
     }
 
+    const executeArgs = await this.verifyAndRepair({
+      call,
+      tool,
+      params,
+      agentId,
+      initialArgs: verdict.args,
+      policyCtx: ctx,
+      messages,
+      blockedTools,
+      verifications,
+      usageTotal,
+      markUsage,
+      approvalSatisfied: true,
+    });
+    if (!executeArgs) return;
+
     try {
-      const rawResult = await tool.execute(verdict.args, {
+      const rawResult = await tool.execute(executeArgs.args, {
         sessionId: params.sessionId,
         agentId,
         approvalSource: params.approvalSource,
         signal: params.signal,
       });
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
+      if (executeArgs.proposal && this.cfg.verifier) {
+        await this.runPostCheck({
+          proposal: executeArgs.proposal,
+          tool,
+          result: rawResult,
+          params,
+          agentId,
+          verifications,
+        });
+      }
       messages.push({
         role: "tool",
         toolCallId: call.id,
@@ -620,5 +707,354 @@ export class AgentRuntime {
         reason: errorMessage,
       });
     }
+  }
+
+  private emitVerification(
+    params: RunTurnParams,
+    event: VerificationEvent,
+    verifications: VerificationSummary[]
+  ): void {
+    verifications.push({
+      proposalId: event.proposalId,
+      parentProposalId: event.parentProposalId,
+      toolName: event.toolName,
+      status: event.status,
+      reasons: event.reasons,
+      evidenceSha256: event.evidenceSha256,
+    });
+    params.onVerificationEvent?.(event);
+    this.cfg.onVerificationEvent?.(event);
+  }
+
+  private verificationContext(
+    params: RunTurnParams,
+    agentId: string,
+    tool: RegisteredTool,
+    approvalSatisfied: boolean
+  ): ToolVerificationContext {
+    return {
+      sessionId: params.sessionId,
+      agentId,
+      origin: agentId,
+      workspaceRoot: this.cfg.workspaceRoot,
+      regulatoryMode: params.settings.regulatory.enabled,
+      backend: "local",
+      requiredCapability: tool.requiredCapability,
+      requiredCapabilities: tool.requiredCapabilities,
+      signal: params.signal,
+      approvalSatisfied,
+      networkAllowlist: params.settings.network.allowlist,
+    };
+  }
+
+  private async verifyAndRepair(input: {
+    call: ToolCall;
+    tool: RegisteredTool;
+    params: RunTurnParams;
+    agentId: string;
+    initialArgs: Record<string, unknown>;
+    policyCtx: {
+      agentId: string;
+      sessionId: string;
+      toolName: string;
+      requiredCapability?: RegisteredTool["requiredCapability"];
+      requiredCapabilities?: RegisteredTool["requiredCapabilities"];
+      args: Record<string, unknown>;
+      backend: "local";
+      regulatoryMode: boolean;
+    };
+    messages: ChatMessage[];
+    blockedTools: BlockedTool[];
+    verifications: VerificationSummary[];
+    usageTotal: TokenUsage;
+    markUsage: () => void;
+    approvalSatisfied: boolean;
+  }): Promise<{ args: Record<string, unknown>; proposal?: Proposal } | null> {
+    const verifier = this.cfg.verifier;
+    if (!verifier) {
+      return { args: input.initialArgs };
+    }
+
+    const maxRepairs = this.cfg.maxVerificationRepairs ?? 2;
+    let args = { ...input.initialArgs };
+    let parentProposalId: string | undefined;
+    let repairsUsed = 0;
+    let approvalSatisfied = input.approvalSatisfied;
+
+    while (true) {
+      if (input.params.signal?.aborted) {
+        const err = new Error("This operation was aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+
+      const proposal = createProposal({
+        sessionId: input.params.sessionId,
+        origin: input.agentId,
+        toolName: input.tool.name,
+        args,
+        parentProposalId,
+      });
+      const proposalEvidence = verifier.persistProposal(proposal);
+      this.cfg.policy.getAuditLog().append({
+        sessionId: input.params.sessionId,
+        agentId: input.agentId,
+        toolName: input.tool.name,
+        hookId: "verify",
+        outcome: "allow",
+        code: "PROPOSAL_CREATED",
+        reason: `Proposal ${proposal.id} created`,
+        evidenceSha256: proposalEvidence,
+      });
+
+      const verdict: VerificationVerdict = await verifier.verify(
+        proposal,
+        input.tool,
+        this.verificationContext(
+          input.params,
+          input.agentId,
+          input.tool,
+          approvalSatisfied
+        )
+      );
+
+      if (verdict.status === "pass") {
+        this.cfg.policy.getAuditLog().append({
+          sessionId: input.params.sessionId,
+          agentId: input.agentId,
+          toolName: input.tool.name,
+          hookId: "verify",
+          outcome: "allow",
+          code: "VERIFY_PASS",
+          reason: `Proposal ${proposal.id} passed verification`,
+          evidenceSha256: verdict.evidenceSha256,
+        });
+        this.emitVerification(
+          input.params,
+          {
+            sessionId: input.params.sessionId,
+            proposalId: proposal.id,
+            parentProposalId: proposal.parentProposalId,
+            toolName: input.tool.name,
+            status: parentProposalId ? "repaired" : "pass",
+            reasons: [],
+            evidenceSha256: verdict.evidenceSha256,
+          },
+          input.verifications
+        );
+        return { args, proposal };
+      }
+
+      this.cfg.policy.getAuditLog().append({
+        sessionId: input.params.sessionId,
+        agentId: input.agentId,
+        toolName: input.tool.name,
+        hookId: "verify",
+        outcome: "block",
+        code: "VERIFY_FAIL",
+        reason: verdict.reasons.join("; ") || "Verification failed",
+        evidenceSha256: verdict.evidenceSha256,
+      });
+      this.emitVerification(
+        input.params,
+        {
+          sessionId: input.params.sessionId,
+          proposalId: proposal.id,
+          parentProposalId: proposal.parentProposalId,
+          toolName: input.tool.name,
+          status: "fail",
+          reasons: verdict.reasons,
+          evidenceSha256: verdict.evidenceSha256,
+        },
+        input.verifications
+      );
+
+      if (repairsUsed >= maxRepairs) {
+        const exhaustedEvidence = verdict.evidenceSha256;
+        this.cfg.policy.getAuditLog().append({
+          sessionId: input.params.sessionId,
+          agentId: input.agentId,
+          toolName: input.tool.name,
+          hookId: "verify",
+          outcome: "block",
+          code: "VERIFY_EXHAUSTED",
+          reason: verdict.reasons.join("; ") || "Verification repairs exhausted",
+          evidenceSha256: exhaustedEvidence,
+        });
+        this.emitVerification(
+          input.params,
+          {
+            sessionId: input.params.sessionId,
+            proposalId: proposal.id,
+            parentProposalId: proposal.parentProposalId,
+            toolName: input.tool.name,
+            status: "exhausted",
+            reasons: verdict.reasons,
+            evidenceSha256: exhaustedEvidence,
+          },
+          input.verifications
+        );
+        input.blockedTools.push({
+          toolName: input.tool.name,
+          code: "VERIFY_EXHAUSTED",
+          reason: verdict.reasons.join("; ") || "Verification repairs exhausted",
+        });
+        input.messages.push({
+          role: "tool",
+          toolCallId: input.call.id,
+          content: JSON.stringify({
+            blocked: true,
+            code: "VERIFY_EXHAUSTED",
+            reasons: verdict.reasons,
+          }),
+        });
+        return null;
+      }
+
+      repairsUsed += 1;
+      const repaired = await this.requestMinimalRepair({
+        tool: input.tool,
+        params: input.params,
+        messages: input.messages,
+        reasons: verdict.reasons,
+        usageTotal: input.usageTotal,
+        markUsage: input.markUsage,
+      });
+
+      parentProposalId = proposal.id;
+      if (!repaired) {
+        args = { ...args };
+        continue;
+      }
+
+      const policyArgs = input.tool.policyArgs
+        ? await input.tool.policyArgs(repaired.arguments)
+        : repaired.arguments;
+      const recheck = await this.cfg.policy.evaluate({
+        ...input.policyCtx,
+        args: policyArgs,
+      });
+      if (recheck.action === "block") {
+        args = recheck.args;
+        approvalSatisfied = true;
+        continue;
+      }
+      if (recheck.action === "require_approval") {
+        let approved = false;
+        if (input.params.requestApproval && recheck.approval) {
+          approved = await input.params.requestApproval({
+            toolName: input.tool.name,
+            args: recheck.args,
+            summary: recheck.approval.summary,
+            riskLevel: recheck.approval.riskLevel,
+            signal: input.params.signal,
+          });
+        }
+        if (input.params.signal?.aborted) {
+          const err = new Error("This operation was aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        if (!approved) {
+          args = recheck.args;
+          approvalSatisfied = false;
+          continue;
+        }
+      }
+      args = recheck.args;
+      approvalSatisfied = true;
+    }
+  }
+
+  private async requestMinimalRepair(input: {
+    tool: RegisteredTool;
+    params: RunTurnParams;
+    messages: ChatMessage[];
+    reasons: string[];
+    usageTotal: TokenUsage;
+    markUsage: () => void;
+  }): Promise<ToolCall | null> {
+    const toolSpecs = [...this.tools.values()].map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    }));
+    const repairMessages: ChatMessage[] = [
+      ...input.messages,
+      {
+        role: "user",
+        content: [
+          "The independent verifier rejected the previous tool proposal.",
+          "Repair only the arguments. Keep the same tool name.",
+          "Deterministic reasons:",
+          ...input.reasons.map((reason) => `- ${reason}`),
+        ].join("\n"),
+      },
+    ];
+    const response = await this.cfg.provider.complete({
+      model: this.cfg.model,
+      messages: repairMessages,
+      tools: toolSpecs,
+      temperature: 0,
+      maxTokens: this.cfg.maxTokens,
+      signal: input.params.signal,
+    });
+    if (response.usage) {
+      input.markUsage();
+      this.addUsage(input.usageTotal, response.usage);
+    }
+    const repaired = response.toolCalls.find((call) => call.name === input.tool.name);
+    return repaired ?? null;
+  }
+
+  private async runPostCheck(input: {
+    proposal: Proposal;
+    tool: RegisteredTool;
+    result: unknown;
+    params: RunTurnParams;
+    agentId: string;
+    verifications: VerificationSummary[];
+  }): Promise<void> {
+    const verifier = this.cfg.verifier;
+    if (!verifier) return;
+    const post = await verifier.postCheck(
+      input.proposal,
+      input.tool,
+      input.result,
+      this.verificationContext(input.params, input.agentId, input.tool, true)
+    );
+    if (post.passed) return;
+
+    const reason = post.reason ?? "Post-check failed";
+    this.cfg.policy.getAuditLog().append({
+      sessionId: input.params.sessionId,
+      agentId: input.agentId,
+      toolName: input.tool.name,
+      hookId: "verify",
+      outcome: "block",
+      code: "POST_CHECK_FAIL",
+      reason,
+      evidenceSha256: post.evidenceSha256,
+    });
+    this.emitVerification(
+      input.params,
+      {
+        sessionId: input.params.sessionId,
+        proposalId: input.proposal.id,
+        parentProposalId: input.proposal.parentProposalId,
+        toolName: input.tool.name,
+        status: "post_check_fail",
+        reasons: [reason],
+        evidenceSha256: post.evidenceSha256,
+      },
+      input.verifications
+    );
+    this.cfg.onPostCheckFailure?.({
+      sessionId: input.params.sessionId,
+      proposalId: input.proposal.id,
+      toolName: input.tool.name,
+      reason,
+      evidenceSha256: post.evidenceSha256,
+    });
   }
 }

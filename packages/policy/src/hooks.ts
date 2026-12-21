@@ -69,6 +69,14 @@ export interface PolicyEngineOptions {
   redactionSecrets?: readonly string[];
 }
 
+export interface PolicyEvaluateOptions {
+  /**
+   * When true, a require_approval decision is treated as allow because a
+   * human already approved this call. Blocking hooks still run.
+   */
+  approvalSatisfied?: boolean;
+}
+
 /* ------------------------------------------------------------------ */
 /* Glob + path confinement helpers                                      */
 /* ------------------------------------------------------------------ */
@@ -529,7 +537,10 @@ export class PolicyEngine {
     return this.audit;
   }
 
-  async evaluate(ctx: ToolCallContext): Promise<PolicyVerdict> {
+  async evaluate(
+    ctx: ToolCallContext,
+    options: PolicyEvaluateOptions = {}
+  ): Promise<PolicyVerdict> {
     let currentArgs = { ...ctx.args };
 
     for (const hook of this.hooks) {
@@ -591,6 +602,9 @@ export class PolicyEngine {
       }
 
       if (decision.action === "require_approval") {
+        if (options.approvalSatisfied) {
+          continue;
+        }
         this.audit.append({
           sessionId: ctx.sessionId,
           agentId: ctx.agentId,
