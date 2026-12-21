@@ -11,6 +11,7 @@ export interface CliFlags {
   list: boolean;
   db?: string;
   offline: boolean;
+  yes: boolean;
 }
 
 export interface ParsedArgs {
@@ -40,6 +41,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     restart: false,
     list: false,
     offline: false,
+    yes: false,
   };
   const positional: string[] = [];
 
@@ -79,6 +81,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--offline" || arg === "--skip-network") {
       flags.offline = true;
+      continue;
+    }
+    if (arg === "--yes" || arg === "-y") {
+      flags.yes = true;
       continue;
     }
     if (arg === "--home") {
@@ -129,6 +135,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "audit" && positional[1]) command.push(positional[1]);
   if (positional[0] === "providers" && positional[1]) command.push(positional[1]);
   if (positional[0] === "skills" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "plugins" && positional[1]) command.push(positional[1]);
 
   const consumed = command.length;
   return {
@@ -166,6 +173,15 @@ Commands:
   rollback <id>        Restore a snapshot after integrity verification
   skills validate [path]
                        Validate SKILL.md files in layered roots or a given path
+  plugins list         List installed plugins
+  plugins inspect <id> Inspect an installed plugin
+  plugins validate <dir>
+                       Validate a plugin directory without installing
+  plugins install <dir>
+                       Install a plugin in the disabled state
+  plugins enable <id>  Enable a plugin after permission review
+  plugins disable <id> Disable an active plugin
+  plugins remove <id>  Uninstall a plugin
 
 Global options:
   --home <dir>         Home/state directory (default: $VANTA_HOME or ~/.vanta-prime)
@@ -183,4 +199,5 @@ Command options:
   token rotate --restart
   audit verify --db <path>
   doctor --offline     Skip live provider reachability (alias: --skip-network)
+  plugins enable --yes Approve the permission review and enable the plugin
 `;

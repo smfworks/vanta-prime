@@ -14,6 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@vanta-prime/plugins": "workspace:*",
     "@vanta-prime/policy": "workspace:*",
     "@vanta-prime/skills": "workspace:*",
     "@vanta-prime/sources": "workspace:*",

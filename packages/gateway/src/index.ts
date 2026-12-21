@@ -65,6 +65,9 @@ async function main(): Promise<void> {
     bundledSkillsDir: optionalPath(process.env.VANTA_BUNDLED_SKILLS),
     userSkillsDir: optionalPath(process.env.VANTA_USER_SKILLS),
     agentSkillsDir: optionalPath(process.env.VANTA_AGENT_SKILLS_DIR),
+    pluginsDir:
+      optionalPath(process.env.VANTA_PLUGINS_DIR) ??
+      (home ? path.join(home, "plugins") : undefined),
     memoryDbPath:
       optionalPath(process.env.VANTA_MEMORY_DB) ??
       (home ? path.join(home, "data", "vanta.db") : undefined),

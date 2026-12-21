@@ -38,6 +38,11 @@ import {
   parseSkillMarkdown,
   resolveLayeredSkillRoots,
 } from "@vanta-prime/skills";
+import {
+  PluginManager,
+  isPluginError,
+  type PluginPermissions,
+} from "@vanta-prime/plugins";
 import { MemoryStore, isValidSessionId } from "@vanta-prime/memory";
 import {
   AgentRuntime,
@@ -159,6 +164,8 @@ export interface GatewayOptions {
   skillWatch?: boolean;
   /** Debounce window for skill filesystem events. Defaults to 125ms. */
   skillWatchDebounceMs?: number;
+  /** Managed plugin store. Defaults to `<homeDir>/plugins` or `<workspace>/plugins`. */
+  pluginsDir?: string;
 }
 
 export interface GatewayHandle {
@@ -374,6 +381,15 @@ export async function createGateway(
       broadcast("skillsChanged", { ...snapshot });
     });
   }
+  const pluginsDir = options.pluginsDir
+    ? path.resolve(options.pluginsDir)
+    : path.join(homeDir, "plugins");
+  const plugins = new PluginManager({
+    stateDir: pluginsDir,
+    audit,
+    getSettings: () => settings,
+    sessionId: "gateway",
+  });
   const memoryDbPath = options.memoryDbPath
     ? path.resolve(options.memoryDbPath)
     : path.join(workspaceRoot, "vanta.db");
@@ -801,6 +817,46 @@ export async function createGateway(
     message: string
   ): void {
     send(ws, { id: id ?? null, error: { code, message } });
+  }
+
+  function sendPluginError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown
+  ): void {
+    if (isPluginError(err)) {
+      sendResult(ws, id, { ok: false, code: err.code, error: err.message });
+      return;
+    }
+    sendError(
+      ws,
+      id,
+      -32603,
+      err instanceof Error ? err.message : "Plugin operation failed."
+    );
+  }
+
+  function parseApprovedPermissions(value: unknown): Partial<PluginPermissions> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const input = value as Record<string, unknown>;
+    const filesystem =
+      input.filesystem === "workspace-ro" ||
+      input.filesystem === "workspace-rw" ||
+      input.filesystem === "none"
+        ? input.filesystem
+        : undefined;
+    return {
+      capabilities: Array.isArray(input.capabilities)
+        ? (input.capabilities.filter((item): item is string => typeof item === "string") as PluginPermissions["capabilities"])
+        : [],
+      network: Array.isArray(input.network)
+        ? input.network.filter((item): item is string => typeof item === "string")
+        : [],
+      secrets: Array.isArray(input.secrets)
+        ? input.secrets.filter((item): item is string => typeof item === "string")
+        : [],
+      ...(filesystem ? { filesystem } : {}),
+    };
   }
 
   function broadcast(event: string, params: Record<string, unknown>): void {
@@ -1786,6 +1842,105 @@ export async function createGateway(
 
     async skill_write(ws, id, params) {
       await saveOperatorSkill(ws, id, params);
+    },
+
+    "plugins.list"(ws, id) {
+      sendResult(ws, id, { ok: true, plugins: plugins.list() });
+    },
+
+    "plugins.get"(ws, id, params) {
+      const pluginId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!pluginId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, { ok: true, plugin: plugins.get(pluginId) });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    "plugins.validate"(ws, id, params) {
+      const pluginDir = typeof params.dir === "string" ? params.dir.trim() : "";
+      if (!pluginDir) {
+        sendError(ws, id, -32602, "dir is required.");
+        return;
+      }
+      const bundled = params.bundled === true;
+      sendResult(ws, id, plugins.validate(pluginDir, { bundled }));
+    },
+
+    "plugins.install"(ws, id, params) {
+      const sourceDir =
+        typeof params.sourceDir === "string"
+          ? params.sourceDir.trim()
+          : typeof params.dir === "string"
+            ? params.dir.trim()
+            : "";
+      if (!sourceDir) {
+        sendError(ws, id, -32602, "sourceDir is required.");
+        return;
+      }
+      try {
+        const plugin = plugins.install(sourceDir, {
+          bundled: params.bundled === true,
+          actor: originFor(ws),
+        });
+        sendResult(ws, id, { ok: true, plugin });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    "plugins.enable"(ws, id, params) {
+      const pluginId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!pluginId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        const approvedPermissions = parseApprovedPermissions(params.approvedPermissions);
+        const review = plugins.reviewEnable(pluginId, approvedPermissions);
+        const plugin = plugins.enable(pluginId, {
+          approvedPermissions,
+          actor: originFor(ws),
+        });
+        sendResult(ws, id, { ok: true, plugin, review });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    "plugins.disable"(ws, id, params) {
+      const pluginId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!pluginId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        const plugin = plugins.disable(pluginId, {
+          reason: typeof params.reason === "string" ? params.reason : "operator_disabled",
+          actor: originFor(ws),
+        });
+        sendResult(ws, id, { ok: true, plugin });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
+    },
+
+    "plugins.remove"(ws, id, params) {
+      const pluginId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!pluginId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        const result = plugins.remove(pluginId, { actor: originFor(ws) });
+        sendResult(ws, id, { ok: true, ...result });
+      } catch (err: unknown) {
+        sendPluginError(ws, id, err);
+      }
     },
 
     "sources.list"(ws, id) {
