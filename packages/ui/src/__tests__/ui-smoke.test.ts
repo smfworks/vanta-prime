@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -597,6 +598,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       "Snapshots",
       "Schedules",
       "Improve",
+      "Workflows & VCS",
       "Audit",
     ]) {
       await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
@@ -1095,6 +1097,166 @@ Read the notes and write a concise summary with dated headings.
     await expect
       .poll(() => fs.readFileSync(path.join(workspace!, "skills", "foo", "SKILL.md"), "utf8"))
       .toBe(baseline);
+    expect(pageErrors).toEqual([]);
+  }, 90_000);
+
+  it("opens the Workflows & VCS panel, runs a workflow, and inspects a worktree diff", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-workflows-"));
+    const git = (args: string[]) =>
+      execFileSync("git", ["-C", workspace!, ...args], {
+        encoding: "utf8",
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      }).trim();
+    git(["init", "-b", "main"]);
+    git(["config", "user.email", "vcs@example.test"]);
+    git(["config", "user.name", "Vanta Test"]);
+    fs.writeFileSync(path.join(workspace, "README.md"), "primary\n");
+    fs.writeFileSync(
+      path.join(workspace, "echo.vanta.yaml"),
+      `apiVersion: vanta.workflows/v1
+name: echo-pipeline
+version: "1.0.0"
+description: Deterministic echo workflow
+inputs:
+  message:
+    type: string
+    required: true
+capabilities: []
+budget:
+  profile: local
+steps:
+  - id: echo
+    name: Echo message
+    kind: echo
+    inputs:
+      text: "{{ inputs.message }}"
+    outputSchema:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+    gate:
+      checks:
+        - property: output.text
+          equals: "{{ inputs.message }}"
+outputs:
+  schema:
+    type: object
+    required: [text]
+    properties:
+      text:
+        type: string
+  values:
+    text: "{{ steps.echo.outputs.text }}"
+`
+    );
+    git(["add", "README.md", "echo.vanta.yaml"]);
+    git(["commit", "-m", "init"]);
+
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      approvalTimeoutMs: 5000,
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
+    await rpc("settings.setCapability", {
+      key: "vcs.local",
+      enabled: true,
+      approval: "allow",
+    });
+    const created = (await rpc("vcs.worktree.create", { runId: "run_ui" })) as {
+      path: string;
+      branch: string;
+    };
+    fs.writeFileSync(path.join(created.path, "notes.txt"), "isolated change\n");
+    rpc.close();
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    const rail = page.getByRole("navigation", { name: "Console sections" });
+    await rail.getByRole("link", { name: "Workflows & VCS" }).click();
+    const panel = page.locator("#workflows");
+    await panel.waitFor({ state: "visible", timeout: 5000 });
+    await panel.getByRole("heading", { name: "Workflows & VCS" }).waitFor({ state: "visible" });
+    await panel.locator("[data-workflow-path='echo.vanta.yaml']").click();
+    await expect
+      .poll(async () => panel.locator("[data-workflow-budget='profile']").innerText())
+      .toContain("local");
+    expect(await panel.locator("[data-workflow-capabilities='declared']").innerText()).toContain(
+      "(none)"
+    );
+    await panel.locator("[data-workflow-inputs='json']").fill('{"message":"hello"}');
+    await panel.getByRole("button", { name: "Validate" }).click();
+    await panel.getByRole("button", { name: "Run" }).click();
+    await panel.locator("[data-workflow-run]").first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    const runRow = panel.locator("[data-workflow-run]").first();
+    const runId = await runRow.getAttribute("data-workflow-run");
+    expect(runId).toBeTruthy();
+    await runRow.getByRole("button", { name: runId! }).click();
+    await panel.locator(`[data-workflow-run-detail="${runId}"]`).waitFor({
+      state: "visible",
+      timeout: 5000,
+    });
+    expect(await panel.locator(`[data-workflow-run-detail="${runId}"]`).innerText()).toContain(
+      "inputSha256:"
+    );
+    expect(await panel.locator(`[data-workflow-run-detail="${runId}"]`).innerText()).toContain(
+      "VERIFY_PASS"
+    );
+
+    await panel.getByRole("tab", { name: "Worktrees & Diff-First VCS" }).click();
+    await panel.locator("[data-vcs-push-policy='notice']").waitFor({ state: "visible" });
+    expect(await panel.locator("[data-vcs-push-policy='notice']").innerText()).toMatch(
+      /capability and explicit human approval/i
+    );
+    await panel.locator("[data-worktree-run='run_ui']").click();
+    await panel.getByRole("button", { name: "Inspect diff" }).click();
+    await panel.locator("[data-worktree-diff='unified']").waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    expect(await panel.locator("[data-worktree-diff='unified']").innerText()).toContain(
+      "notes.txt"
+    );
+    await panel.getByRole("button", { name: "Remove worktree" }).click();
+    await expect
+      .poll(async () => panel.locator("[data-worktree-run='run_ui']").count())
+      .toBe(0);
     expect(pageErrors).toEqual([]);
   }, 90_000);
 });

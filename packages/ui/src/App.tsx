@@ -56,6 +56,7 @@ import { ConsoleHeader } from "./components/ConsoleHeader.js";
 import { CronPanel } from "./components/CronPanel.js";
 import { ImproveBanner } from "./components/ImproveBanner.js";
 import { ImprovePanel } from "./components/ImprovePanel.js";
+import { WorkflowsVcsPanel } from "./components/WorkflowsVcsPanel.js";
 import { IntegrityBanner } from "./components/IntegrityBanner.js";
 import { LeftRail } from "./components/LeftRail.js";
 import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
@@ -87,6 +88,14 @@ import type {
   ImprovePromotionRecord,
   ImprovePromotionView,
 } from "./improveUi.js";
+import {
+  parseWorkflowInputs,
+  type DiscoveredWorkflowShape,
+  type WorkflowRunShape,
+  type WorkflowValidationShape,
+  type WorktreeDiffShape,
+  type WorktreeShape,
+} from "./workflowsUi.js";
 
 let streamSeq = 1;
 
@@ -165,6 +174,20 @@ export function App() {
   const [selectedEvidence, setSelectedEvidence] = useState<ImproveEvidenceRow | null>(null);
   const [selectedLesson, setSelectedLesson] = useState<ImproveLessonRecord | null>(null);
   const [improveBusy, setImproveBusy] = useState(false);
+  const [discoveredWorkflows, setDiscoveredWorkflows] = useState<DiscoveredWorkflowShape[]>([]);
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunShape[]>([]);
+  const [worktrees, setWorktrees] = useState<WorktreeShape[]>([]);
+  const [selectedWorkflowPath, setSelectedWorkflowPath] = useState("");
+  const [selectedWorkflowRunId, setSelectedWorkflowRunId] = useState("");
+  const [selectedWorktreeRunId, setSelectedWorktreeRunId] = useState("");
+  const [workflowValidation, setWorkflowValidation] = useState<WorkflowValidationShape | null>(
+    null
+  );
+  const [workflowInputsJson, setWorkflowInputsJson] = useState("{}");
+  const [worktreeDiff, setWorktreeDiff] = useState<WorktreeDiffShape | null>(null);
+  const [worktreeError, setWorktreeError] = useState("");
+  const [vcsPushNotice, setVcsPushNotice] = useState("");
+  const [workflowsBusy, setWorkflowsBusy] = useState(false);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -448,6 +471,7 @@ export function App() {
         }
         persistSessionId(sessionIdRef.current);
         await refreshImprove();
+        await refreshWorkflowsVcs();
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
             "sessions.get",
@@ -521,6 +545,36 @@ export function App() {
       pushStream(
         "error",
         err instanceof Error ? err.message : "Unable to refresh improve views"
+      );
+    }
+  }
+
+  async function refreshWorkflowsVcs(): Promise<void> {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      const [discovered, listedRuns] = await Promise.all([
+        client.request<{ workflows: DiscoveredWorkflowShape[] }>("workflows.discover"),
+        client.request<{ runs: WorkflowRunShape[] }>("workflows.listRuns"),
+      ]);
+      setDiscoveredWorkflows(discovered.workflows ?? []);
+      setWorkflowRuns(listedRuns.runs ?? []);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to refresh workflows"
+      );
+    }
+    try {
+      const listed = await client.request<{ worktrees: WorktreeShape[] }>("vcs.worktree.list");
+      setWorktrees(listed.worktrees ?? []);
+      setWorktreeError("");
+    } catch (err: unknown) {
+      setWorktrees([]);
+      setWorktreeError(
+        err instanceof Error
+          ? err.message
+          : "Unable to list worktrees. Enable vcs.local to inspect isolated run worktrees."
       );
     }
   }
@@ -1190,6 +1244,163 @@ export function App() {
     }
   }
 
+  const selectedWorkflow =
+    discoveredWorkflows.find((item) => item.path === selectedWorkflowPath) ?? null;
+  const selectedWorkflowRun =
+    workflowRuns.find((item) => item.runId === selectedWorkflowRunId) ?? null;
+  const selectedWorktree =
+    worktrees.find((item) => item.runId === selectedWorktreeRunId) ?? null;
+
+  async function inspectWorkflow(path: string): Promise<void> {
+    setSelectedWorkflowPath(path);
+    setWorkflowValidation(null);
+    try {
+      const validated = await clientRef.current?.request<WorkflowValidationShape>(
+        "workflows.validate",
+        { path }
+      );
+      if (validated) setWorkflowValidation(validated);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Workflow validation failed"
+      );
+    }
+  }
+
+  async function validateSelectedWorkflow(): Promise<void> {
+    if (!selectedWorkflowPath) return;
+    setWorkflowsBusy(true);
+    try {
+      const inputs = parseWorkflowInputs(workflowInputsJson);
+      const validated = await clientRef.current?.request<WorkflowValidationShape>(
+        "workflows.validate",
+        { path: selectedWorkflowPath, inputs }
+      );
+      if (validated) setWorkflowValidation(validated);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Workflow validation failed"
+      );
+    } finally {
+      setWorkflowsBusy(false);
+    }
+  }
+
+  async function runSelectedWorkflow(): Promise<void> {
+    if (!selectedWorkflowPath) return;
+    setWorkflowsBusy(true);
+    try {
+      const inputs = parseWorkflowInputs(workflowInputsJson);
+      const run = await clientRef.current?.request<WorkflowRunShape>("workflows.run", {
+        path: selectedWorkflowPath,
+        inputs,
+      });
+      if (run?.runId) {
+        setSelectedWorkflowRunId(run.runId);
+        pushStream("info", `Workflow run ${run.runId} ${run.state}.`);
+      }
+      await refreshWorkflowsVcs();
+    } catch (err: unknown) {
+      pushStream("error", err instanceof Error ? err.message : "Workflow run failed");
+    } finally {
+      setWorkflowsBusy(false);
+    }
+  }
+
+  async function cancelWorkflowRun(runId: string): Promise<void> {
+    setWorkflowsBusy(true);
+    try {
+      await clientRef.current?.request("workflows.cancel", { runId });
+      pushStream("info", `Cancelled workflow run ${runId}.`);
+      await refreshWorkflowsVcs();
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Workflow cancel failed"
+      );
+    } finally {
+      setWorkflowsBusy(false);
+    }
+  }
+
+  async function inspectWorkflowRun(runId: string): Promise<void> {
+    setSelectedWorkflowRunId(runId);
+    try {
+      const run = await clientRef.current?.request<WorkflowRunShape>("workflows.status", {
+        runId,
+      });
+      if (run) {
+        setWorkflowRuns((prev) => [run, ...prev.filter((item) => item.runId !== run.runId)]);
+      }
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to load workflow run"
+      );
+    }
+  }
+
+  async function inspectWorktreeDiff(runId: string): Promise<void> {
+    setSelectedWorktreeRunId(runId);
+    setWorkflowsBusy(true);
+    try {
+      const preview = await clientRef.current?.request<WorktreeDiffShape>(
+        "vcs.worktree.diff",
+        { runId }
+      );
+      if (preview) setWorktreeDiff(preview);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to inspect worktree diff"
+      );
+    } finally {
+      setWorkflowsBusy(false);
+    }
+  }
+
+  async function removeWorktree(runId: string): Promise<void> {
+    setWorkflowsBusy(true);
+    try {
+      await clientRef.current?.request("vcs.worktree.remove", { runId });
+      pushStream("info", `Removed worktree ${runId}.`);
+      if (selectedWorktreeRunId === runId) {
+        setSelectedWorktreeRunId("");
+        setWorktreeDiff(null);
+      }
+      await refreshWorkflowsVcs();
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Worktree remove failed"
+      );
+    } finally {
+      setWorkflowsBusy(false);
+    }
+  }
+
+  async function requestRemotePush(runId: string): Promise<void> {
+    setWorkflowsBusy(true);
+    setVcsPushNotice(
+      "Remote push requires vcs.remotePush plus explicit approval of the current diff. Approve the pending request if it appears."
+    );
+    try {
+      await inspectWorktreeDiff(runId);
+      await clientRef.current?.request("vcs.remotePush", { runId, remote: "origin" });
+      setVcsPushNotice(`Remote push completed for ${runId}.`);
+      pushStream("info", `Remote push completed for ${runId}.`);
+      await refreshWorkflowsVcs();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Remote push failed";
+      setVcsPushNotice(message);
+      pushStream("error", message);
+    } finally {
+      setWorkflowsBusy(false);
+    }
+  }
+
   async function verifyAudit(): Promise<void> {
     try {
       const res = await clientRef.current?.request<{
@@ -1532,6 +1743,37 @@ export function App() {
               onApprove={(candidateId) => void approveImproveCandidate(candidateId)}
               onReject={(candidateId) => void rejectImproveCandidate(candidateId)}
               onRollback={(promotionId) => void rollbackImprovePromotion(promotionId)}
+            />
+
+            <WorkflowsVcsPanel
+              lockdownActive={integrityLockdown.active}
+              workflows={discoveredWorkflows}
+              runs={workflowRuns}
+              worktrees={worktrees}
+              selectedWorkflow={selectedWorkflow}
+              selectedRun={selectedWorkflowRun}
+              selectedWorktree={selectedWorktree}
+              validation={workflowValidation}
+              diff={worktreeDiff}
+              inputsJson={workflowInputsJson}
+              worktreeError={worktreeError}
+              pushNotice={vcsPushNotice}
+              busy={workflowsBusy}
+              onRefresh={() => void refreshWorkflowsVcs()}
+              onSelectWorkflow={(path) => void inspectWorkflow(path)}
+              onSelectRun={(runId) => void inspectWorkflowRun(runId)}
+              onSelectWorktree={(runId) => {
+                setSelectedWorktreeRunId(runId);
+                setWorktreeDiff(null);
+                setVcsPushNotice("");
+              }}
+              onInputsJson={setWorkflowInputsJson}
+              onValidate={() => void validateSelectedWorkflow()}
+              onRun={() => void runSelectedWorkflow()}
+              onCancel={(runId) => void cancelWorkflowRun(runId)}
+              onInspectDiff={(runId) => void inspectWorktreeDiff(runId)}
+              onRemoveWorktree={(runId) => void removeWorktree(runId)}
+              onRemotePush={(runId) => void requestRemotePush(runId)}
             />
 
             <SnapshotsPanel

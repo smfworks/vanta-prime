@@ -11,7 +11,7 @@
 
 Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 16 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
 
-Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, Persistent Mode with a durable task ledger and per-round `SnapshotStore` checkpoints, Recursive Agent Improvement with hash-bound evidence, suggest-only lessons, sandboxed probes, and human-gated promotion, a stdio ACP server, an operator CLI (`vanta`), and a React Operator Console.
+Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, Persistent Mode with a durable task ledger and per-round `SnapshotStore` checkpoints, Recursive Agent Improvement with hash-bound evidence, suggest-only lessons, sandboxed probes, and human-gated promotion, declarative `*.vanta.yaml` workflows, git worktree-per-run isolation with diff-first remote push, a complete stdio ACP server for IDEs, an operator CLI (`vanta`), and a React Operator Console.
 
 ## Operator Console
 
@@ -73,7 +73,7 @@ Every privilege is a named capability selector. All sixteen start **OFF** on a f
 - `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, a durable task ledger with plan/steps and evidence links, per-round workspace checkpoints via `SnapshotStore`, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
 - `@vanta-prime/workflows` — declarative `*.vanta.yaml` workflows (`vanta.workflows/v1`) with typed inputs, deny-by-default capabilities, bounded `local`/`frontier` budgets, deterministic step interpolation, JSON-Schema output checks, and a `WorkflowRunner` that persists content-addressed receipts. Pre-execution validation rejects invalid YAML, unknown fields, cyclic or unresolved step references, invalid JSON Schemas, missing inputs, undeclared capabilities, and budget violations before any step runs. Step and workflow outputs pass only after Phase 1 `Verifier` gates (`VERIFY_PASS` / `VERIFY_FAIL`). Integrity lockdown blocks new runs. Optional `worktree: true` executes the run inside an isolated git worktree and tears that worktree down afterwards. Lifecycle events (`WORKFLOW_RUN_START`, `WORKFLOW_STEP_DONE`, `WORKFLOW_GATE_PASS`/`FAIL`, `WORKFLOW_RUN_COMPLETE`/`FAIL`) append to the hash-chained audit log. Gateway RPCs `workflows.discover|validate|run|status|listRuns|cancel` and `vanta workflow list|validate|run|runs|status` expose the same path.
 - `@vanta-prime/vcs` — git worktree-per-run isolation under `.vanta/worktrees/<runId>` on branch `vanta/run-<runId>`. Local operations require `vcs.local`. Remote push requires `vcs.remotePush`, a diff-first preview, and explicit `ApprovalBroker` approval bound to `argsSha256`. Integrity lockdown blocks mutating VCS operations and pushes. Lifecycle events (`VCS_WORKTREE_CREATED`, `VCS_COMMIT`, `VCS_PUSH_BLOCKED`, `VCS_PUSH_APPROVED`, `VCS_PUSH_DONE`, `VCS_WORKTREE_REMOVED`) append to the hash-chained audit log. Gateway RPCs `vcs.worktree.create|list|diff|commit|remove` and `vcs.remotePush`, plus `vanta vcs worktrees list|diff|remove` and `vanta vcs push`, expose the same path.
-- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, Improve (RAI) panel for proposals, promotions, evidence, and lessons, cron job manager, and the policy audit trail with chain verification.
+- `@vanta-prime/ui` — Black & Electric Blue React/Vite/Tailwind Operator Console: connection token gate, first-run Setup Wizard (provider test, posture presets, optional source ingest), capability switches with risk tiers and ask/allow modes, Regulatory Mode toggle, validated sources manager, layered Skills viewer/editor with live `skills.validate` feedback, session list with transcript search and live streaming render, operator stream, persistent run card with task ledger and round checkpoints, subagent list with kill switch, Improve (RAI) panel for proposals, promotions, evidence, and lessons, Workflows & VCS panel for discovered `*.vanta.yaml` files, run receipts, isolated worktrees, and diff-first remote push, cron job manager, and the policy audit trail with chain verification.
 
 Phase 4 adds Persistent Mode: a human-started run continues across rounds until its completion contract is met, paused, or stopped. The model can call `persistent_wait` for a bounded interruptible pause, consult read-only specialists, and spawn general subagents with capability subsets and a kill switch. `persistent_plan_update` keeps a durable task ledger of plan, steps, and evidence links. Before each round the gateway captures a `SnapshotStore` workspace checkpoint so an operator can roll back to the pre-round state with `persistent.rollback`.
 
@@ -128,6 +128,50 @@ pnpm build
 bash demos/d5-recursive-improvement/run.sh
 vanta improve demo
 ```
+
+## Phase 5 — Declarative workflows, worktrees, and ACP for IDEs
+
+Phase 5 adds typed `*.vanta.yaml` workflows, isolated git worktrees with diff-first remote push, and a complete ACP surface for editor/IDE clients. Slice 5.4 exposes those controls in the Operator Console and records the Phase 5 exit tests.
+
+| Slice | What landed |
+| --- | --- |
+| 5.1 | Declarative `*.vanta.yaml` workflows with pre-execution validation, bounded budgets, `Verifier` gates, and deterministic receipts. |
+| 5.2 | Git worktree-per-run isolation, `vcs.local` operations, and `vcs.remotePush` gated by capability plus diff-first approval. |
+| 5.3 | Complete ACP streaming, `session/request_permission` bridged to `ApprovalBroker`, `session/cancel`, and `session/load`. |
+| 5.4 | Operator Console **Workflows & VCS** panel, Phase 5 exit tests, and this documentation. |
+
+Hard safety invariants:
+
+- Workflows are validated before any step runs. Identical inputs produce identical validated outputs and receipt hashes.
+- Step and workflow outputs pass only after `Verifier` gates (`VERIFY_PASS` / `VERIFY_FAIL`).
+- Worktrees live under `.vanta/worktrees/<runId>` on branch `vanta/run-<runId>` and do not mutate the primary checkout.
+- `vcs.remotePush` always requires the capability **and** explicit human approval bound to the current diff. A changed preview after approval is rejected.
+- Integrity lockdown blocks new workflow runs, mutating VCS operations, and remote push.
+- ACP permission decisions resolve the exact pending `ApprovalBroker` request and never widen capability.
+
+Operator Console: open **Workflows & VCS** to list discovered `*.vanta.yaml` files, inspect validation status, declared capabilities, and budget profile, run or cancel a workflow, and review run history with `inputSha256` / `outputSha256` receipt hashes and gate status. The worktree view lists active run worktrees (branch, run ID, status), shows a unified diff preview, and can remove a worktree or request a diff-first remote push. The panel states that `vcs.remotePush` requires both capability and approval, and that Integrity Lockdown blocks the push.
+
+CLI:
+
+```bash
+vanta workflow list
+vanta workflow validate echo.vanta.yaml --input message=hello
+vanta workflow run echo.vanta.yaml --input message=hello
+vanta workflow runs
+vanta workflow status <runId>
+vanta vcs worktrees list
+vanta vcs worktrees diff <runId>
+vanta vcs worktrees remove <runId>
+vanta vcs push <runId> origin
+```
+
+ACP stdio server for an editor/IDE:
+
+```bash
+VANTA_WORKSPACE=./workspace node packages/acp-server/dist/main.js
+```
+
+Phase 5 exit tests cover identical workflow reruns, IDE approve/cancel/load over ACP, and remote push blocked unless capability and matching diff-first approval are both present.
 
 ## Quickstart
 
@@ -187,7 +231,7 @@ pnpm -r build
 pnpm test
 ```
 
-Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the Setup Wizard, approval flow, and sign-out in headless Chromium):
+Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the Setup Wizard, approval flow, Improve panel, Workflows & VCS panel, and sign-out in headless Chromium):
 
 ```bash
 pnpm test:ui-smoke
