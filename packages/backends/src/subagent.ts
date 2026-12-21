@@ -12,6 +12,7 @@ import {
   LocalBackend,
   SshBackend,
   type DockerBackendOptions,
+  type SshBackendOptions,
 } from "./implementations.js";
 import type {
   BackendKind,
@@ -42,6 +43,8 @@ export interface SubagentRun {
 export interface SubagentManagerOptions {
   docker?: DockerBackendOptions;
   sshConfigs?: Record<string, ConnectConfig>;
+  /** Test seam for the SSH transport. */
+  sshBackendOptions?: SshBackendOptions;
 }
 
 export class SubagentManager {
@@ -166,7 +169,7 @@ export class SubagentManager {
           blockedReason: "No SSH configuration provided for subagent.",
         };
       }
-      backend = new SshBackend(sshConfig);
+      backend = new SshBackend(sshConfig, this.options.sshBackendOptions);
     } else {
       backend = new LocalBackend();
     }

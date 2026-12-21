@@ -8,6 +8,19 @@ export type ApprovalRisk = "medium" | "high";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
 export type ApprovalBackend = "local" | "docker" | "ssh";
 
+export function approvalBackendForRequest(
+  toolName: string,
+  args: Record<string, unknown> | undefined
+): ApprovalBackend {
+  if (toolName === "backend_docker") return "docker";
+  if (toolName === "backend_ssh") return "ssh";
+  if (toolName === "subagent_spawn") {
+    const backendKind = args?.backendKind;
+    if (backendKind === "docker" || backendKind === "ssh") return backendKind;
+  }
+  return "local";
+}
+
 export interface ApprovalRequestInput {
   toolName: string;
   args: Record<string, unknown>;

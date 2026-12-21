@@ -313,16 +313,18 @@ export class CronScheduler {
   ): Promise<{ updated: boolean; blockedReason?: string }> {
     const job = this.getJob(id);
     if (!job) return { updated: false, blockedReason: "Unknown job" };
-    const gate = await this.gate({
-      agentId: ctx?.agentId ?? "operator",
-      sessionId: ctx?.sessionId ?? "gateway",
-      toolName: "cron.setEnabled",
-      requiredCapability: "scheduler.cronWrite",
-      args: { id: job.id, name: job.name, enabled },
-      regulatoryMode: ctx?.regulatoryMode ?? false,
-    });
-    if (!gate.allowed) {
-      return { updated: false, blockedReason: gate.reason ?? "Blocked by policy" };
+    if (!ctx?.skipPolicy) {
+      const gate = await this.gate({
+        agentId: ctx?.agentId ?? "operator",
+        sessionId: ctx?.sessionId ?? "gateway",
+        toolName: "cron.setEnabled",
+        requiredCapability: "scheduler.cronWrite",
+        args: { id: job.id, name: job.name, enabled },
+        regulatoryMode: ctx?.regulatoryMode ?? false,
+      });
+      if (!gate.allowed) {
+        return { updated: false, blockedReason: gate.reason ?? "Blocked by policy" };
+      }
     }
     this.db
       .prepare("UPDATE cron_jobs SET enabled = ? WHERE id = ?")

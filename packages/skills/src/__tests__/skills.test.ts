@@ -150,4 +150,41 @@ describe("SkillRegistry", () => {
     const loaded = await reg.loadSkill("new-skill");
     expect(loaded.body).toBe("Do the thing.");
   });
+
+  it("refuses symlinked skill and skills directories with skipPolicy", async () => {
+    const { registry: reg } = registry();
+    const outsideSkill = path.join(dir, "outside-skill");
+    fs.mkdirSync(outsideSkill);
+    fs.mkdirSync(path.join(dir, "skills"));
+    fs.symlinkSync(outsideSkill, path.join(dir, "skills", "new-skill"));
+
+    const skillResult = await reg.saveSkill({
+      agentId: "primary",
+      sessionId: "s1",
+      frontmatter: { name: "new-skill", description: "A new skill." },
+      body: "Should stay inside the workspace.",
+      regulatoryMode: false,
+      skipPolicy: true,
+    });
+    expect(skillResult.saved).toBe(false);
+    expect(skillResult.blockedReason).toMatch(/symlink/i);
+    expect(fs.existsSync(path.join(outsideSkill, "SKILL.md"))).toBe(false);
+
+    fs.rmSync(path.join(dir, "skills"), { recursive: true, force: true });
+    const outsideSkills = path.join(dir, "outside-skills");
+    fs.mkdirSync(outsideSkills);
+    fs.symlinkSync(outsideSkills, path.join(dir, "skills"));
+
+    const parentResult = await reg.saveSkill({
+      agentId: "primary",
+      sessionId: "s1",
+      frontmatter: { name: "another-skill", description: "Another skill." },
+      body: "Should also stay inside.",
+      regulatoryMode: false,
+      skipPolicy: true,
+    });
+    expect(parentResult.saved).toBe(false);
+    expect(parentResult.blockedReason).toMatch(/symlink/i);
+    expect(fs.readdirSync(outsideSkills)).toEqual([]);
+  });
 });

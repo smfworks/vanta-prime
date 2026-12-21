@@ -68,6 +68,8 @@ export interface RunTurnParams {
   agentId?: string;
   userPrompt: string;
   settings: VantaSecuritySettings;
+  /** Source label for nested approvals requested inside tool execution. */
+  approvalSource?: string;
   /**
    * Resolves human-in-the-loop approvals for enabled capabilities whose
    * approval mode is "ask". Without a callback, such calls are reported to
@@ -246,13 +248,16 @@ export class AgentRuntime {
       return;
     }
 
+    const policyArgs = tool.policyArgs
+      ? await tool.policyArgs(call.arguments)
+      : call.arguments;
     const ctx = {
       agentId,
       sessionId: params.sessionId,
       toolName: tool.name,
       requiredCapability: tool.requiredCapability,
       requiredCapabilities: tool.requiredCapabilities,
-      args: call.arguments,
+      args: policyArgs,
       backend: "local" as const,
       regulatoryMode: params.settings.regulatory.enabled,
     };
@@ -305,6 +310,7 @@ export class AgentRuntime {
       const rawResult = await tool.execute(verdict.args, {
         sessionId: params.sessionId,
         agentId,
+        approvalSource: params.approvalSource,
       });
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       messages.push({

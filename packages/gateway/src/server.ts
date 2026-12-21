@@ -25,9 +25,17 @@ import {
   OpenAiCompatibleProvider,
   type LlmProvider,
 } from "@vanta-prime/runtime";
-import { BrowserAutomation, LocalBackend, SubagentManager } from "@vanta-prime/backends";
+import {
+  BrowserAutomation,
+  LocalBackend,
+  SubagentManager,
+  type SubagentManagerOptions,
+} from "@vanta-prime/backends";
 import { CronScheduler } from "@vanta-prime/scheduler";
-import { ApprovalBroker } from "./approvals.js";
+import {
+  ApprovalBroker,
+  approvalBackendForRequest,
+} from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
 
 export const GATEWAY_VERSION = "0.1.0";
@@ -46,6 +54,8 @@ export interface GatewayOptions {
   approvalTimeoutMs?: number;
   /** Injectable browser automation (tests); defaults to an isolated Chromium instance. */
   browserAutomation?: BrowserAutomation;
+  /** Subagent backend options; SSH defaults can also come from VANTA_SSH_* env. */
+  subagentOptions?: SubagentManagerOptions;
 }
 
 export interface GatewayHandle {
@@ -106,6 +116,33 @@ function isApprovalMode(value: unknown): value is ApprovalMode {
   return value === "ask" || value === "allow";
 }
 
+function subagentOptionsFromEnv(): SubagentManagerOptions | undefined {
+  const host = process.env.VANTA_SSH_HOST?.trim();
+  const username = process.env.VANTA_SSH_USER?.trim();
+  if (!host || !username) return undefined;
+
+  const sshConfig: NonNullable<SubagentManagerOptions["sshConfigs"]>[string] = {
+    host,
+    username,
+  };
+  const rawPort = process.env.VANTA_SSH_PORT?.trim();
+  if (rawPort) {
+    const port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("VANTA_SSH_PORT must be an integer between 1 and 65535.");
+    }
+    sshConfig.port = port;
+  }
+  const privateKeyPath = process.env.VANTA_SSH_PRIVATE_KEY_PATH?.trim();
+  if (privateKeyPath) {
+    sshConfig.privateKey = fs.readFileSync(path.resolve(privateKeyPath), "utf8");
+  }
+  const password = process.env.VANTA_SSH_PASSWORD;
+  if (password) sshConfig.password = password;
+
+  return { sshConfigs: { default: sshConfig } };
+}
+
 export async function createGateway(
   options: GatewayOptions
 ): Promise<GatewayHandle> {
@@ -127,6 +164,7 @@ export async function createGateway(
     token,
     ...(options.llmApiKey ? [options.llmApiKey] : []),
     ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
+    ...(process.env.VANTA_SSH_PASSWORD ? [process.env.VANTA_SSH_PASSWORD] : []),
   ];
   const policy = new PolicyEngine(settings, {
     audit,
@@ -169,7 +207,11 @@ export async function createGateway(
       workspaceRoot,
       getNetworkAllowlist: () => settings.network.allowlist,
     });
-  const subagents = new SubagentManager(workspaceRoot, policy);
+  const subagents = new SubagentManager(
+    workspaceRoot,
+    policy,
+    options.subagentOptions ?? subagentOptionsFromEnv()
+  );
 
   const approvals = new ApprovalBroker({
     workspaceRoot,
@@ -264,12 +306,13 @@ export async function createGateway(
         agentId: "scheduler",
         userPrompt: job.prompt,
         settings: jobSettings,
+        approvalSource: "cron.execute",
         requestApproval: (req) =>
           approvals.request({
             ...req,
             agentId: "scheduler",
             sessionId: `cron_${job.id}`,
-            backend: "local",
+            backend: approvalBackendForRequest(req.toolName, req.args),
             source: "cron.execute",
           }),
       });
@@ -299,7 +342,7 @@ export async function createGateway(
           riskLevel: req.riskLevel,
           agentId: req.agentId ?? "scheduler",
           sessionId: req.sessionId ?? "scheduler",
-          backend: req.backend ?? "local",
+          backend: approvalBackendForRequest(req.toolName, req.args),
           source: "scheduler",
         }),
     }
@@ -593,12 +636,13 @@ export async function createGateway(
         agentId,
         userPrompt: prompt,
         settings,
+        approvalSource: "agent.prompt",
         requestApproval: (req) =>
           approvals.request({
             ...req,
             agentId,
             sessionId,
-            backend: "local",
+            backend: approvalBackendForRequest(req.toolName, req.args),
             source: "agent.prompt",
           }),
       });

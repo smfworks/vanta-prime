@@ -10,9 +10,10 @@ import type {
   SkillFrontmatter,
   SkillRegistry,
 } from "@vanta-prime/skills";
-import type {
-  ApprovalBackend,
-  ApprovalRequestInput,
+import {
+  approvalBackendForRequest,
+  type ApprovalBackend,
+  type ApprovalRequestInput,
 } from "./approvals.js";
 
 const MAX_OUTPUT_CHARS = 100_000;
@@ -28,7 +29,7 @@ export interface ToolSurfaceServices {
       agentId: string;
       sessionId: string;
       backend: ApprovalBackend;
-      source: "agent.prompt";
+      source: string;
     }
   ) => Promise<boolean>;
   isRegulatoryMode?: () => boolean;
@@ -352,7 +353,7 @@ export function registerCoreTools(
   runtime.registerTool({
     name: "subagent_spawn",
     description:
-      "Start an isolated child agent run from the workspace to complete one task.",
+      "Create an isolated child agent workspace and run record for one task.",
     requiredCapability: "subagents.spawn",
     parameters: {
       type: "object",
@@ -389,13 +390,11 @@ export function registerCoreTools(
                 riskLevel: request.riskLevel,
                 agentId: ctx.agentId,
                 sessionId: ctx.sessionId,
-                backend:
-                  request.toolName === "backend_ssh"
-                    ? "ssh"
-                    : request.toolName === "backend_docker"
-                      ? "docker"
-                      : "local",
-                source: "agent.prompt",
+                backend: approvalBackendForRequest(
+                  request.toolName,
+                  request.args
+                ),
+                source: ctx.approvalSource ?? "agent.prompt",
               })
           : undefined,
       });
@@ -555,6 +554,12 @@ export function registerCoreTools(
         id: { type: "string", description: "Scheduled job id." },
       },
       required: ["id"],
+    },
+    policyArgs(args) {
+      const id = typeof args.id === "string" ? args.id : "";
+      const job = id ? services.scheduler.getJob(id) : undefined;
+      if (!job) return { ...args };
+      return { ...args, name: job.name, cronExpr: job.cronExpr };
     },
     async execute(args, ctx) {
       const id = requireString(args, "id");

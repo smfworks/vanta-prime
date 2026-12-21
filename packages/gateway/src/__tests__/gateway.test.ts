@@ -4,7 +4,14 @@ import path from "node:path";
 import WebSocket from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { LlmProvider } from "@vanta-prime/runtime";
-import type { BrowserAutomation } from "@vanta-prime/backends";
+import type {
+  BrowserAutomation,
+  DockerClientHandle,
+  SshClientLike,
+  SshSftpLike,
+  SshSftpStatsLike,
+  SubagentManagerOptions,
+} from "@vanta-prime/backends";
 import { createGateway, type GatewayHandle } from "../server.js";
 
 const TOKEN = "test-gateway-token-0123456789";
@@ -70,6 +77,7 @@ type StartExtra = {
   model?: string;
   approvalTimeoutMs?: number;
   browserAutomation?: BrowserAutomation;
+  subagentOptions?: SubagentManagerOptions;
 };
 
 async function start(extra: StartExtra = {}): Promise<void> {
@@ -150,6 +158,64 @@ function oneRoundProvider(
       }
       return { content: finalContent, toolCalls: [] };
     },
+  };
+}
+
+function fakeDockerClient(): DockerClientHandle {
+  return {
+    async createContainer() {
+      return {
+        start: async () => undefined,
+        exec: async () => ({
+          output: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+        stop: async () => undefined,
+        remove: async () => undefined,
+      };
+    },
+  };
+}
+
+function fakeSshClient(): SshClientLike {
+  const readyHandlers: Array<() => void> = [];
+  const sftp: SshSftpLike = {
+    lstat(_path, cb) {
+      const err = Object.assign(new Error("not found"), { code: "ENOENT" });
+      const stats: SshSftpStatsLike = { isSymbolicLink: () => false };
+      cb(err, stats);
+    },
+    readlink(_path, cb) {
+      cb(new Error("not a symlink"), "");
+    },
+    end() {},
+  };
+  return {
+    on(event, cb) {
+      if (event === "ready") readyHandlers.push(cb as () => void);
+      return this;
+    },
+    connect() {
+      for (const cb of readyHandlers) cb();
+    },
+    sftp(cb) {
+      cb(undefined, sftp);
+    },
+    exec(_command, cb) {
+      const listeners = new Map<string, (arg?: unknown) => void>();
+      const stream = {
+        on(event: string, cb: (arg?: unknown) => void) {
+          listeners.set(event, cb);
+          return this;
+        },
+        stderr: { on() { return this; } },
+        destroy() {},
+      };
+      cb(undefined, stream as never);
+      queueMicrotask(() => {
+        listeners.get("close")?.(0);
+      });
+    },
+    end() {},
   };
 }
 
@@ -1895,6 +1961,11 @@ describe("Phase 3 model tool surface", () => {
       true
     );
     expect(approval.summary).toContain("scheduler.cronWrite");
+    expect(approval.args).toMatchObject({
+      id: jobId,
+      name: "phase3-ask-delete",
+      cronExpr: ADDRESS,
+    });
     const res = await promptPromise;
     expect((res.result as { blockedTools: unknown[] }).blockedTools).toEqual([]);
     const after = await c.rpc("cron.list");
@@ -1910,6 +1981,169 @@ describe("Phase 3 model tool surface", () => {
     expect(
       events.some((e) => e.toolName === "cron_delete" && e.code === "APPROVAL_GRANTED")
     ).toBe(true);
+  });
+
+  it("reports docker and ssh backends in subagent approval metadata", async () => {
+    const dockerMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-docker-meta",
+            name: "subagent_spawn",
+            arguments: { task: "docker child", backendKind: "docker" },
+          },
+        ],
+        dockerMessages
+      ),
+      model: "mock-model",
+      approvalTimeoutMs: 2000,
+      subagentOptions: { docker: { client: fakeDockerClient() } },
+    });
+    const dc = await connect();
+    await dc.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "ask",
+    });
+    await dc.rpc("settings.setCapability", {
+      key: "backends.docker",
+      enabled: true,
+      approval: "allow",
+    });
+    const dockerPrompt = dc.rpc("agent.prompt", {
+      sessionId: "phase3-docker-meta",
+      prompt: "run docker child",
+    });
+    const dockerApproval = await answerNextApproval(
+      dc,
+      new Set<string>(),
+      "subagent_spawn",
+      true
+    );
+    expect(dockerApproval.backend).toBe("docker");
+    expect(dockerApproval.source).toBe("agent.prompt");
+    expect(
+      ((await dockerPrompt).result as { blockedTools: unknown[] }).blockedTools
+    ).toEqual([]);
+    expect(dockerMessages.join("\n")).toContain('"spawned":true');
+
+    const sshMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-ssh-meta",
+            name: "subagent_spawn",
+            arguments: { task: "ssh child", backendKind: "ssh" },
+          },
+        ],
+        sshMessages
+      ),
+      model: "mock-model",
+      approvalTimeoutMs: 2000,
+      subagentOptions: {
+        sshConfigs: { default: { host: "example.invalid", username: "agent" } },
+        sshBackendOptions: { clientFactory: () => fakeSshClient() },
+      },
+    });
+    const sc = await connect();
+    await sc.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "ask",
+    });
+    await sc.rpc("settings.setCapability", {
+      key: "backends.ssh",
+      enabled: true,
+      approval: "ask",
+    });
+    const sshPrompt = sc.rpc("agent.prompt", {
+      sessionId: "phase3-ssh-meta",
+      prompt: "run ssh child",
+    });
+    const seen = new Set<string>();
+    const sshSpawnApproval = await answerNextApproval(
+      sc,
+      seen,
+      "subagent_spawn",
+      true
+    );
+    expect(sshSpawnApproval.backend).toBe("ssh");
+    expect(sshSpawnApproval.source).toBe("agent.prompt");
+
+    const sshBackendApproval = await answerNextApproval(
+      sc,
+      seen,
+      "backend_ssh",
+      true
+    );
+    expect(sshBackendApproval.backend).toBe("ssh");
+    expect(sshBackendApproval.source).toBe("agent.prompt");
+    expect(sshBackendApproval.riskLevel).toBe("high");
+    expect(
+      ((await sshPrompt).result as { blockedTools: unknown[] }).blockedTools
+    ).toEqual([]);
+    expect(sshMessages.join("\n")).toContain('"spawned":true');
+  });
+
+  it("labels nested approvals from cron execution with the cron source", async () => {
+    const toolMessages: string[] = [];
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-cron-source",
+            name: "subagent_spawn",
+            arguments: { task: "cron docker child", backendKind: "docker" },
+          },
+        ],
+        toolMessages
+      ),
+      model: "mock-model",
+      approvalTimeoutMs: 2000,
+      subagentOptions: { docker: { client: fakeDockerClient() } },
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "scheduler.cronWrite",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "ask",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "backends.docker",
+      enabled: true,
+      approval: "allow",
+    });
+    const created = await c.rpc("cron.create", {
+      name: "phase3-cron-source",
+      cronExpr: ADDRESS,
+      prompt: "run scheduled child",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    const jobId = (created.result as { job: { id: string } }).job.id;
+
+    const triggerPromise = c.rpc("cron.trigger", { id: jobId });
+    const approval = await answerNextApproval(
+      c,
+      new Set<string>(),
+      "subagent_spawn",
+      true
+    );
+    expect(approval.backend).toBe("docker");
+    expect(approval.source).toBe("cron.execute");
+    expect(approval.agentId).toBe("scheduler");
+    expect(approval.sessionId).toBe(`cron_${jobId}`);
+
+    const trigger = await triggerPromise;
+    expect((trigger.result as { executed: boolean }).executed).toBe(true);
+    expect(toolMessages.join("\n")).toContain('"spawned":true');
   });
 
   it("skips memory_write when its approval is denied", async () => {

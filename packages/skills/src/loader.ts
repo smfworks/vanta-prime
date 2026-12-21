@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PolicyEngine } from "@vanta-prime/policy";
+import { writeFileWithinRoot, type PolicyEngine } from "@vanta-prime/policy";
 import {
   parseSkillMarkdown,
   serializeSkillMarkdown,
@@ -22,6 +22,7 @@ export interface SaveSkillResult {
  * the full body loads on demand.
  */
 export class SkillRegistry {
+  private readonly workspaceRoot: string;
   private readonly skillsRoot: string;
   private summaries = new Map<string, SkillSummary>();
 
@@ -29,7 +30,8 @@ export class SkillRegistry {
     workspaceRoot: string,
     private readonly policy: PolicyEngine
   ) {
-    this.skillsRoot = path.resolve(workspaceRoot, "skills");
+    this.workspaceRoot = path.resolve(workspaceRoot);
+    this.skillsRoot = path.resolve(this.workspaceRoot, "skills");
   }
 
   get root(): string {
@@ -122,9 +124,15 @@ export class SkillRegistry {
       }
     }
 
-    const skillDir = path.join(this.skillsRoot, params.frontmatter.name);
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(path.join(skillDir, "SKILL.md"), content, "utf8");
+    const saveResult = await writeFileWithinRoot(
+      this.workspaceRoot,
+      relPath,
+      content,
+      "replace"
+    );
+    if (!saveResult.ok) {
+      return { saved: false, blockedReason: saveResult.reason };
+    }
     await this.reloadIndex();
 
     return { saved: true, path: relPath };

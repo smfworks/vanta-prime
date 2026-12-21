@@ -328,4 +328,34 @@ describe("CronScheduler", () => {
     ]);
     scheduler.close();
   });
+
+  it("honors skipPolicy on setEnabled after the runtime has approved it", async () => {
+    const seen: string[] = [];
+    const approval = vi.fn(async (req: { toolName: string }) => {
+      seen.push(req.toolName);
+      return true;
+    });
+    const { scheduler } = makeScheduler(
+      { capabilities: { "scheduler.cronWrite": { enabled: true } } },
+      approval
+    );
+    const created = await scheduler.createJob({
+      agentId: "primary",
+      sessionId: "s1",
+      name: "skip-set-enabled",
+      cronExpr: "0 2 * * *",
+      prompt: "p",
+      regulatoryMode: false,
+      targetChannel: "web",
+    });
+    expect(created.created).toBe(true);
+    const result = await scheduler.setEnabled(created.job!.id, false, {
+      agentId: "primary",
+      sessionId: "s1",
+      skipPolicy: true,
+    });
+    expect(result.updated).toBe(true);
+    expect(seen).toEqual(["cron.create"]);
+    scheduler.close();
+  });
 });

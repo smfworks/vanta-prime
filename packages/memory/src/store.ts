@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { PolicyEngine } from "@vanta-prime/policy";
+import { writeFileWithinRoot, type PolicyEngine } from "@vanta-prime/policy";
 
 export interface SessionTurnRecord {
   sessionId: string;
@@ -209,15 +209,16 @@ export class MemoryStore {
       }
     }
 
-    const fullPath = path.resolve(this.workspaceRoot, relPath);
-    const rootResolved = path.resolve(this.workspaceRoot);
-    if (!fullPath.startsWith(rootResolved + path.sep)) {
-      return { written: false, blockedReason: "Path leaves workspace" };
-    }
-
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
     const entry = `\n## ${params.heading} (${new Date().toISOString()})\n${params.content.trim()}\n`;
-    await fs.appendFile(fullPath, entry, "utf8");
+    const writeResult = await writeFileWithinRoot(
+      this.workspaceRoot,
+      relPath,
+      entry,
+      "append"
+    );
+    if (!writeResult.ok) {
+      return { written: false, blockedReason: writeResult.reason };
+    }
     return { written: true, path: relPath };
   }
 
