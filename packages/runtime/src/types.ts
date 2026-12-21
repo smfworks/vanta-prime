@@ -15,15 +15,25 @@ export interface ChatMessage {
   toolCalls?: ToolCall[];
 }
 
+export interface ToolExecutionContext {
+  sessionId: string;
+  agentId: string;
+  approvalSource?: string;
+}
+
 export interface RegisteredTool {
   name: string;
   description: string;
   requiredCapability?: CapabilityKey;
   requiredCapabilities?: CapabilityKey[];
   parameters: Record<string, unknown>;
+  /** Enrich policy and approval metadata without changing model-visible args. */
+  policyArgs?: (
+    args: Record<string, unknown>
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   execute: (
     args: Record<string, unknown>,
-    ctx: { sessionId: string; agentId: string }
+    ctx: ToolExecutionContext
   ) => Promise<string>;
 }
 

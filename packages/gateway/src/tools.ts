@@ -1,7 +1,40 @@
-import type { BrowserAutomation, LocalBackend } from "@vanta-prime/backends";
+import type {
+  BrowserAutomation,
+  LocalBackend,
+  SubagentManager,
+} from "@vanta-prime/backends";
+import type { MemoryStore } from "@vanta-prime/memory";
+import type { CronScheduler } from "@vanta-prime/scheduler";
 import type { AgentRuntime } from "@vanta-prime/runtime";
+import type {
+  SkillFrontmatter,
+  SkillRegistry,
+} from "@vanta-prime/skills";
+import {
+  approvalBackendForRequest,
+  type ApprovalBackend,
+  type ApprovalRequestInput,
+} from "./approvals.js";
 
 const MAX_OUTPUT_CHARS = 100_000;
+
+export interface ToolSurfaceServices {
+  skills: SkillRegistry;
+  memory: MemoryStore;
+  scheduler: CronScheduler;
+  subagents: SubagentManager;
+  /** For nested capability checks the runtime did not evaluate itself. */
+  requestApproval?: (
+    request: ApprovalRequestInput & {
+      agentId: string;
+      sessionId: string;
+      backend: ApprovalBackend;
+      source: string;
+    }
+  ) => Promise<boolean>;
+  isRegulatoryMode?: () => boolean;
+  onCronChanged?: () => void;
+}
 
 function requireString(
   args: Record<string, unknown>,
@@ -12,6 +45,63 @@ function requireString(
     throw new Error(`Argument '${key}' must be a non-empty string.`);
   }
   return value;
+}
+
+function optionalString(
+  args: Record<string, unknown>,
+  key: string
+): string | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`Argument '${key}' must be a non-empty string when provided.`);
+  }
+  return value;
+}
+
+function optionalBoolean(
+  args: Record<string, unknown>,
+  key: string
+): boolean | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") {
+    throw new Error(`Argument '${key}' must be a boolean when provided.`);
+  }
+  return value;
+}
+
+function optionalStringRecord(
+  args: Record<string, unknown>,
+  key: string
+): Record<string, string> | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Argument '${key}' must be an object of string values.`);
+  }
+  const record: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v !== "string") {
+      throw new Error(`Argument '${key}' must contain only string values.`);
+    }
+    record[k] = v;
+  }
+  return record;
+}
+
+function requiredSkillFrontmatter(args: Record<string, unknown>): SkillFrontmatter {
+  const frontmatter: SkillFrontmatter = {
+    name: requireString(args, "name"),
+    description: requireString(args, "description"),
+  };
+  const compatibility = optionalString(args, "compatibility");
+  if (compatibility !== undefined) frontmatter.compatibility = compatibility;
+  const allowedTools = optionalString(args, "allowed-tools");
+  if (allowedTools !== undefined) frontmatter["allowed-tools"] = allowedTools;
+  const metadata = optionalStringRecord(args, "metadata");
+  if (metadata !== undefined) frontmatter.metadata = metadata;
+  return frontmatter;
 }
 
 function capOutput(value: string): string {
@@ -28,7 +118,8 @@ function capOutput(value: string): string {
 export function registerCoreTools(
   runtime: AgentRuntime,
   localBackend: LocalBackend,
-  browserAutomation: BrowserAutomation
+  browserAutomation: BrowserAutomation,
+  services: ToolSurfaceServices
 ): void {
   runtime.registerTool({
     name: "fs_read",
@@ -256,6 +347,230 @@ export function registerCoreTools(
       } finally {
         clearTimeout(timer);
       }
+    },
+  });
+
+  runtime.registerTool({
+    name: "subagent_spawn",
+    description:
+      "Create an isolated child agent workspace and run record for one task.",
+    requiredCapability: "subagents.spawn",
+    parameters: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Task for the child agent." },
+        backendKind: {
+          type: "string",
+          enum: ["local", "docker", "ssh"],
+          description: "Isolation backend; defaults to local.",
+        },
+      },
+      required: ["task"],
+    },
+    async execute(args, ctx) {
+      const task = requireString(args, "task");
+      const rawBackend = optionalString(args, "backendKind") ?? "local";
+      if (rawBackend !== "local" && rawBackend !== "docker" && rawBackend !== "ssh") {
+        throw new Error("Argument 'backendKind' must be 'local', 'docker', or 'ssh'.");
+      }
+      const backendKind = rawBackend;
+      const result = await services.subagents.spawn({
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        task,
+        backendKind,
+        regulatoryMode: services.isRegulatoryMode?.() ?? false,
+        skipSpawnGate: true,
+        approval: services.requestApproval
+          ? (request) =>
+              services.requestApproval!({
+                toolName: request.toolName,
+                args: request.args,
+                summary: request.summary,
+                riskLevel: request.riskLevel,
+                agentId: ctx.agentId,
+                sessionId: ctx.sessionId,
+                backend: approvalBackendForRequest(
+                  request.toolName,
+                  request.args
+                ),
+                source: ctx.approvalSource ?? "agent.prompt",
+              })
+          : undefined,
+      });
+      if (!result.spawned || !result.run) {
+        return JSON.stringify({
+          spawned: false,
+          blockedReason: result.blockedReason ?? "Subagent spawn failed",
+        });
+      }
+      return JSON.stringify({
+        spawned: true,
+        runId: result.run.runId,
+        workspacePath: result.run.workspacePath,
+        backend: backendKind,
+      });
+    },
+  });
+
+  runtime.registerTool({
+    name: "memory_write",
+    description:
+      "Append a heading and note to this agent's curated memory or the current daily note.",
+    requiredCapability: "memory.autoPersist",
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          enum: ["curated", "daily"],
+          description: "Memory store to update.",
+        },
+        heading: { type: "string", description: "Markdown heading for the note." },
+        content: { type: "string", description: "Note content to append." },
+      },
+      required: ["target", "heading", "content"],
+    },
+    async execute(args, ctx) {
+      const target = requireString(args, "target");
+      if (target !== "curated" && target !== "daily") {
+        throw new Error("Argument 'target' must be 'curated' or 'daily'.");
+      }
+      const heading = requireString(args, "heading");
+      const content = requireString(args, "content");
+      const result = await services.memory.writeMemoryNote({
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        target,
+        heading,
+        content,
+        regulatoryMode: services.isRegulatoryMode?.() ?? false,
+        skipPolicy: true,
+      });
+      return JSON.stringify(result);
+    },
+  });
+
+  runtime.registerTool({
+    name: "skill_write",
+    description:
+      "Create or update a SKILL.md file in the workspace skills directory.",
+    requiredCapability: "skills.selfModify",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Lowercase skill name." },
+        description: { type: "string", description: "Short skill description." },
+        body: { type: "string", description: "Markdown instructions for the skill." },
+        compatibility: { type: "string", description: "Optional compatibility note." },
+        "allowed-tools": {
+          type: "string",
+          description: "Optional tool allowlist for the skill.",
+        },
+        metadata: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional string metadata.",
+        },
+      },
+      required: ["name", "description", "body"],
+    },
+    async execute(args, ctx) {
+      const frontmatter = requiredSkillFrontmatter(args);
+      const body = requireString(args, "body");
+      const result = await services.skills.saveSkill({
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        frontmatter,
+        body,
+        regulatoryMode: services.isRegulatoryMode?.() ?? false,
+        skipPolicy: true,
+      });
+      return JSON.stringify(result);
+    },
+  });
+
+  runtime.registerTool({
+    name: "cron_create",
+    description: "Create a scheduled job that runs a prompt on a cron schedule.",
+    requiredCapability: "scheduler.cronWrite",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Job name." },
+        cronExpr: { type: "string", description: "Standard five-field cron expression." },
+        prompt: { type: "string", description: "Prompt to run on schedule." },
+        timezone: { type: "string", description: "IANA timezone; defaults to UTC." },
+        regulatoryMode: {
+          type: "boolean",
+          description: "Whether the scheduled run uses regulatory mode.",
+        },
+        targetChannel: {
+          type: "string",
+          description: "Delivery channel; defaults to web.",
+        },
+        targetRecipient: {
+          type: "string",
+          description: "Optional recipient for external channels.",
+        },
+      },
+      required: ["name", "cronExpr", "prompt"],
+    },
+    async execute(args, ctx) {
+      const name = requireString(args, "name").trim();
+      const cronExpr = requireString(args, "cronExpr");
+      const prompt = requireString(args, "prompt").trim();
+      const timezone = optionalString(args, "timezone") ?? "UTC";
+      const regulatoryMode = optionalBoolean(args, "regulatoryMode") ?? false;
+      const targetChannel = optionalString(args, "targetChannel") ?? "web";
+      const targetRecipient = optionalString(args, "targetRecipient");
+      if (name.length === 0) throw new Error("Argument 'name' must not be blank.");
+      if (prompt.length === 0) throw new Error("Argument 'prompt' must not be blank.");
+      const result = await services.scheduler.createJob({
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        name,
+        cronExpr,
+        timezone,
+        prompt,
+        regulatoryMode,
+        gateRegulatoryMode: services.isRegulatoryMode?.() ?? false,
+        targetChannel,
+        targetRecipient,
+        skipPolicy: true,
+      });
+      if (result.created) services.onCronChanged?.();
+      return capOutput(JSON.stringify(result));
+    },
+  });
+
+  runtime.registerTool({
+    name: "cron_delete",
+    description: "Delete one scheduled job by id.",
+    requiredCapability: "scheduler.cronWrite",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Scheduled job id." },
+      },
+      required: ["id"],
+    },
+    policyArgs(args) {
+      const id = typeof args.id === "string" ? args.id : "";
+      const job = id ? services.scheduler.getJob(id) : undefined;
+      if (!job) return { ...args };
+      return { ...args, name: job.name, cronExpr: job.cronExpr };
+    },
+    async execute(args, ctx) {
+      const id = requireString(args, "id");
+      const result = await services.scheduler.deleteJob(id, {
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        regulatoryMode: services.isRegulatoryMode?.() ?? false,
+        skipPolicy: true,
+      });
+      if (result.deleted) services.onCronChanged?.();
+      return capOutput(JSON.stringify(result));
     },
   });
 }

@@ -11,6 +11,7 @@ import {
   type ToolCallContext,
   type ToolPolicyHook,
   type VantaSecuritySettings,
+  writeFileWithinRoot,
 } from "../index.js";
 
 let workspace: string;
@@ -575,5 +576,55 @@ describe("hash-chained audit log", () => {
     expect(check.ok).toBe(false);
     expect(check.brokenAt).toBe(2);
     reopened.close();
+  });
+});
+
+describe("confined writes", () => {
+  it("creates ordinary nested files inside the workspace", async () => {
+    const result = await writeFileWithinRoot(
+      workspace,
+      path.join("notes", "2026-12-20.md"),
+      "safe\n",
+      "replace"
+    );
+    expect(result.ok).toBe(true);
+    expect(fs.readFileSync(path.join(workspace, "notes", "2026-12-20.md"), "utf8")).toBe(
+      "safe\n"
+    );
+  });
+
+  it("blocks symlinked files and parent directories", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vp-outside-"));
+    try {
+      const outsideFile = path.join(outside, "target.md");
+      fs.writeFileSync(outsideFile, "outside");
+      fs.symlinkSync(outsideFile, path.join(workspace, "file.md"));
+      const fileResult = await writeFileWithinRoot(workspace, "file.md", "escaped", "append");
+      expect(fileResult).toMatchObject({ ok: false });
+      expect(fs.readFileSync(outsideFile, "utf8")).toBe("outside");
+
+      const outsideDir = path.join(outside, "dir");
+      fs.mkdirSync(outsideDir);
+      fs.symlinkSync(outsideDir, path.join(workspace, "linked"));
+      const dirResult = await writeFileWithinRoot(
+        workspace,
+        path.join("linked", "new.md"),
+        "escaped",
+        "replace"
+      );
+      expect(dirResult).toMatchObject({ ok: false });
+      expect(fs.existsSync(path.join(outsideDir, "new.md"))).toBe(false);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects absolute and traversal paths", async () => {
+    await expect(
+      writeFileWithinRoot(workspace, "/tmp/escaping.md", "x", "replace")
+    ).resolves.toMatchObject({ ok: false });
+    await expect(
+      writeFileWithinRoot(workspace, "../escaping.md", "x", "replace")
+    ).resolves.toMatchObject({ ok: false });
   });
 });

@@ -39,6 +39,8 @@ export interface SchedulerGateContext {
   agentId?: string;
   sessionId?: string;
   regulatoryMode?: boolean;
+  /** Runtime already evaluated the tool call and any operator approval. */
+  skipPolicy?: boolean;
 }
 
 export type SchedulerApprovalResolver = (
@@ -202,32 +204,36 @@ export class CronScheduler {
     gateRegulatoryMode?: boolean;
     targetChannel: string;
     targetRecipient?: string;
+    /** Runtime already evaluated cron_create and any operator approval. */
+    skipPolicy?: boolean;
   }): Promise<{
     created: boolean;
     job?: CronJobRecord;
     blockedReason?: string;
   }> {
-    const gate = await this.gate({
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      toolName: "cron.create",
-      requiredCapability: "scheduler.cronWrite",
-      args: {
-        name: params.name,
-        cronExpr: params.cronExpr,
-        timezone: params.timezone ?? "UTC",
-        prompt: params.prompt,
-        regulatoryMode: params.regulatoryMode,
-        targetChannel: params.targetChannel,
-        targetRecipient: params.targetRecipient ?? null,
-      },
-      regulatoryMode: params.gateRegulatoryMode ?? params.regulatoryMode,
-    });
-    if (!gate.allowed) {
-      return {
-        created: false,
-        blockedReason: gate.reason ?? "Blocked by policy",
-      };
+    if (!params.skipPolicy) {
+      const gate = await this.gate({
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        toolName: "cron.create",
+        requiredCapability: "scheduler.cronWrite",
+        args: {
+          name: params.name,
+          cronExpr: params.cronExpr,
+          timezone: params.timezone ?? "UTC",
+          prompt: params.prompt,
+          regulatoryMode: params.regulatoryMode,
+          targetChannel: params.targetChannel,
+          targetRecipient: params.targetRecipient ?? null,
+        },
+        regulatoryMode: params.gateRegulatoryMode ?? params.regulatoryMode,
+      });
+      if (!gate.allowed) {
+        return {
+          created: false,
+          blockedReason: gate.reason ?? "Blocked by policy",
+        };
+      }
     }
 
     const timezone = params.timezone ?? "UTC";
@@ -281,16 +287,18 @@ export class CronScheduler {
   ): Promise<{ deleted: boolean; blockedReason?: string }> {
     const job = this.getJob(id);
     if (!job) return { deleted: false, blockedReason: "Unknown job" };
-    const gate = await this.gate({
-      agentId: ctx?.agentId ?? "operator",
-      sessionId: ctx?.sessionId ?? "gateway",
-      toolName: "cron.delete",
-      requiredCapability: "scheduler.cronWrite",
-      args: { id: job.id, name: job.name, cronExpr: job.cronExpr },
-      regulatoryMode: ctx?.regulatoryMode ?? false,
-    });
-    if (!gate.allowed) {
-      return { deleted: false, blockedReason: gate.reason ?? "Blocked by policy" };
+    if (!ctx?.skipPolicy) {
+      const gate = await this.gate({
+        agentId: ctx?.agentId ?? "operator",
+        sessionId: ctx?.sessionId ?? "gateway",
+        toolName: "cron.delete",
+        requiredCapability: "scheduler.cronWrite",
+        args: { id: job.id, name: job.name, cronExpr: job.cronExpr },
+        regulatoryMode: ctx?.regulatoryMode ?? false,
+      });
+      if (!gate.allowed) {
+        return { deleted: false, blockedReason: gate.reason ?? "Blocked by policy" };
+      }
     }
     this.timers.get(id)?.stop();
     this.timers.delete(id);
@@ -305,16 +313,18 @@ export class CronScheduler {
   ): Promise<{ updated: boolean; blockedReason?: string }> {
     const job = this.getJob(id);
     if (!job) return { updated: false, blockedReason: "Unknown job" };
-    const gate = await this.gate({
-      agentId: ctx?.agentId ?? "operator",
-      sessionId: ctx?.sessionId ?? "gateway",
-      toolName: "cron.setEnabled",
-      requiredCapability: "scheduler.cronWrite",
-      args: { id: job.id, name: job.name, enabled },
-      regulatoryMode: ctx?.regulatoryMode ?? false,
-    });
-    if (!gate.allowed) {
-      return { updated: false, blockedReason: gate.reason ?? "Blocked by policy" };
+    if (!ctx?.skipPolicy) {
+      const gate = await this.gate({
+        agentId: ctx?.agentId ?? "operator",
+        sessionId: ctx?.sessionId ?? "gateway",
+        toolName: "cron.setEnabled",
+        requiredCapability: "scheduler.cronWrite",
+        args: { id: job.id, name: job.name, enabled },
+        regulatoryMode: ctx?.regulatoryMode ?? false,
+      });
+      if (!gate.allowed) {
+        return { updated: false, blockedReason: gate.reason ?? "Blocked by policy" };
+      }
     }
     this.db
       .prepare("UPDATE cron_jobs SET enabled = ? WHERE id = ?")

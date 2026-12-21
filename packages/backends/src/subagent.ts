@@ -12,6 +12,7 @@ import {
   LocalBackend,
   SshBackend,
   type DockerBackendOptions,
+  type SshBackendOptions,
 } from "./implementations.js";
 import type {
   BackendKind,
@@ -42,6 +43,8 @@ export interface SubagentRun {
 export interface SubagentManagerOptions {
   docker?: DockerBackendOptions;
   sshConfigs?: Record<string, ConnectConfig>;
+  /** Test seam for the SSH transport. */
+  sshBackendOptions?: SshBackendOptions;
 }
 
 export class SubagentManager {
@@ -113,21 +116,25 @@ export class SubagentManager {
     regulatoryMode: boolean;
     approval?: ApprovalResolver;
     sshConfig?: ConnectConfig;
+    /** Runtime already evaluated subagent_spawn and any operator approval. */
+    skipSpawnGate?: boolean;
   }): Promise<{ spawned: boolean; run?: SubagentRun; blockedReason?: string }> {
-    const spawnGate = await this.gate(
-      {
-        agentId: params.agentId,
-        sessionId: params.sessionId,
-        toolName: "subagent_spawn",
-        requiredCapability: "subagents.spawn",
-        args: { task: params.task, backendKind: params.backendKind },
-        backend: params.backendKind,
-        regulatoryMode: params.regulatoryMode,
-      },
-      params.approval
-    );
-    if (!spawnGate.allowed) {
-      return { spawned: false, blockedReason: spawnGate.reason };
+    if (!params.skipSpawnGate) {
+      const spawnGate = await this.gate(
+        {
+          agentId: params.agentId,
+          sessionId: params.sessionId,
+          toolName: "subagent_spawn",
+          requiredCapability: "subagents.spawn",
+          args: { task: params.task, backendKind: params.backendKind },
+          backend: params.backendKind,
+          regulatoryMode: params.regulatoryMode,
+        },
+        params.approval
+      );
+      if (!spawnGate.allowed) {
+        return { spawned: false, blockedReason: spawnGate.reason };
+      }
     }
 
     if (params.backendKind === "docker" || params.backendKind === "ssh") {
@@ -162,7 +169,7 @@ export class SubagentManager {
           blockedReason: "No SSH configuration provided for subagent.",
         };
       }
-      backend = new SshBackend(sshConfig);
+      backend = new SshBackend(sshConfig, this.options.sshBackendOptions);
     } else {
       backend = new LocalBackend();
     }

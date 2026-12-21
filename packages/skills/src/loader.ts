@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PolicyEngine } from "@vanta-prime/policy";
+import { writeFileWithinRoot, type PolicyEngine } from "@vanta-prime/policy";
 import {
   parseSkillMarkdown,
   serializeSkillMarkdown,
@@ -22,6 +22,7 @@ export interface SaveSkillResult {
  * the full body loads on demand.
  */
 export class SkillRegistry {
+  private readonly workspaceRoot: string;
   private readonly skillsRoot: string;
   private summaries = new Map<string, SkillSummary>();
 
@@ -29,7 +30,8 @@ export class SkillRegistry {
     workspaceRoot: string,
     private readonly policy: PolicyEngine
   ) {
-    this.skillsRoot = path.resolve(workspaceRoot, "skills");
+    this.workspaceRoot = path.resolve(workspaceRoot);
+    this.skillsRoot = path.resolve(this.workspaceRoot, "skills");
   }
 
   get root(): string {
@@ -90,37 +92,47 @@ export class SkillRegistry {
     frontmatter: SkillFrontmatter;
     body: string;
     regulatoryMode: boolean;
+    /** Runtime already evaluated skill_write and any operator approval. */
+    skipPolicy?: boolean;
   }): Promise<SaveSkillResult> {
     const content = serializeSkillMarkdown(params.frontmatter, params.body);
     const relPath = path.join("skills", params.frontmatter.name, "SKILL.md");
 
-    const verdict = await this.policy.evaluate({
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-      toolName: "skill_write",
-      requiredCapability: "skills.selfModify",
-      args: { path: relPath, name: params.frontmatter.name },
-      backend: "local",
-      regulatoryMode: params.regulatoryMode,
-    });
+    if (!params.skipPolicy) {
+      const verdict = await this.policy.evaluate({
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        toolName: "skill_write",
+        requiredCapability: "skills.selfModify",
+        args: { path: relPath, name: params.frontmatter.name },
+        backend: "local",
+        regulatoryMode: params.regulatoryMode,
+      });
 
-    if (verdict.action === "block") {
-      return {
-        saved: false,
-        blockedReason: verdict.blockedBy?.reason ?? "Blocked by policy",
-      };
-    }
-    if (verdict.action === "require_approval") {
-      return {
-        saved: false,
-        blockedReason:
-          verdict.approval?.summary ?? "Operator approval required to save skill",
-      };
+      if (verdict.action === "block") {
+        return {
+          saved: false,
+          blockedReason: verdict.blockedBy?.reason ?? "Blocked by policy",
+        };
+      }
+      if (verdict.action === "require_approval") {
+        return {
+          saved: false,
+          blockedReason:
+            verdict.approval?.summary ?? "Operator approval required to save skill",
+        };
+      }
     }
 
-    const skillDir = path.join(this.skillsRoot, params.frontmatter.name);
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(path.join(skillDir, "SKILL.md"), content, "utf8");
+    const saveResult = await writeFileWithinRoot(
+      this.workspaceRoot,
+      relPath,
+      content,
+      "replace"
+    );
+    if (!saveResult.ok) {
+      return { saved: false, blockedReason: saveResult.reason };
+    }
     await this.reloadIndex();
 
     return { saved: true, path: relPath };

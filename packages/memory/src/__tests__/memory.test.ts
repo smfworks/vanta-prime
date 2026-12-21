@@ -157,4 +157,39 @@ describe("durable notes", () => {
       ask.close();
     }
   });
+
+  it("refuses to follow a symlinked MEMORY.md or notes directory with skipPolicy", async () => {
+    const outsideFile = path.join(dir, "outside-memory.md");
+    fs.writeFileSync(outsideFile, "outside content", "utf8");
+    fs.symlinkSync(outsideFile, path.join(dir, "MEMORY.md"));
+
+    const fileResult = await store.writeMemoryNote({
+      agentId: "primary",
+      sessionId: "s1",
+      target: "curated",
+      heading: "Escaped",
+      content: "Should not write outside.",
+      regulatoryMode: false,
+      skipPolicy: true,
+    });
+    expect(fileResult.written).toBe(false);
+    expect(fileResult.blockedReason).toMatch(/symlink/i);
+    expect(fs.readFileSync(outsideFile, "utf8")).toBe("outside content");
+
+    const outsideNotes = path.join(dir, "outside-notes");
+    fs.mkdirSync(outsideNotes);
+    fs.symlinkSync(outsideNotes, path.join(dir, "notes"));
+    const dailyResult = await store.writeMemoryNote({
+      agentId: "primary",
+      sessionId: "s1",
+      target: "daily",
+      heading: "Escaped",
+      content: "Should not write outside.",
+      regulatoryMode: false,
+      skipPolicy: true,
+    });
+    expect(dailyResult.written).toBe(false);
+    expect(dailyResult.blockedReason).toMatch(/symlink/i);
+    expect(fs.readdirSync(outsideNotes)).toEqual([]);
+  });
 });
