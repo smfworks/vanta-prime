@@ -113,6 +113,53 @@ export interface SpecialistInvocation {
   tokens: number;
 }
 
+export type TaskStepStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "blocked"
+  | "skipped";
+
+export type TaskEvidenceKind =
+  | "audit"
+  | "snapshot"
+  | "gate"
+  | "ledger"
+  | "subagent"
+  | "file";
+
+export interface TaskEvidenceLink {
+  kind: TaskEvidenceKind;
+  ref: string;
+  sha256?: string;
+  note?: string;
+  at: string;
+}
+
+export interface TaskStep {
+  id: string;
+  title: string;
+  status: TaskStepStatus;
+  evidence: TaskEvidenceLink[];
+  updatedAt: string;
+  note?: string;
+}
+
+export interface TaskLedger {
+  planSummary: string;
+  steps: TaskStep[];
+  updatedAt: string;
+}
+
+export interface RoundCheckpoint {
+  round: number;
+  snapshotId: string;
+  createdAt: string;
+  filesCaptured: number;
+  label: string;
+  gatePassCount: number;
+}
+
 export interface PersistentRun {
   version: 1;
   runId: string;
@@ -143,6 +190,8 @@ export interface PersistentRun {
   recentSpecialists: SpecialistInvocation[];
   compactionCount: number;
   compactionThresholdChars: number;
+  taskLedger?: TaskLedger;
+  checkpoints: RoundCheckpoint[];
   createdAt: string;
   updatedAt: string;
 }
@@ -159,6 +208,11 @@ export const CONCURRENCY_SLOTS_MAX = 3;
 export const COMPACTION_RECENT_TURNS = 6;
 export const SPECIALIST_SUMMARY_MAX = 400;
 export const SPECIALIST_HISTORY_MAX = 8;
+export const TASK_NOTE_MAX = 300;
+export const TASK_PLAN_SUMMARY_MAX = 1_000;
+export const TASK_STEP_TITLE_MAX = 200;
+export const TASK_STEPS_MAX = 40;
+export const TASK_EVIDENCE_MAX = 12;
 
 export function clampGateTimeoutMs(value: unknown): number {
   const raw =

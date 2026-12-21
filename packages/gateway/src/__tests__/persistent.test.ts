@@ -928,4 +928,288 @@ describe("persistent gateway driver", () => {
     expect(compacted.sessionId).toBe("sess-compact");
     await client.rpc("persistent.stop", { sessionId: "sess-compact" });
   }, 15_000);
+
+  it("updates the task ledger only during an active persistent run", async () => {
+    const seenTools: string[][] = [];
+    let step = 0;
+    const provider: LlmProvider = {
+      id: "persist-plan",
+      async complete(req) {
+        seenTools.push((req.tools ?? []).map((tool) => tool.name));
+        if (step++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "plan-1",
+                name: "persistent_plan_update",
+                arguments: {
+                  planSummary: "Write then verify the note",
+                  steps: [
+                    {
+                      id: "write",
+                      title: "Write note",
+                      status: "in_progress",
+                      evidence: [
+                        {
+                          kind: "file",
+                          ref: "note.txt",
+                          note: "about to write",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            { id: "fin-plan", name: "persistent_finish", arguments: { summary: "planned" } },
+          ],
+        };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    fs.writeFileSync(path.join(workspace, "note.txt"), "seed\n");
+    await client.rpc("persistent.start", {
+      sessionId: "sess-plan",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+      allowUnverifiedCompletion: true,
+    });
+    const run = await waitForRun(
+      client,
+      "sess-plan",
+      (item) => item.state === "completed",
+      5000
+    );
+    expect(seenTools[0] ?? []).toContain("persistent_plan_update");
+    const ledger = run.taskLedger as {
+      planSummary: string;
+      steps: Array<{ id: string; status: string; evidence: unknown[] }>;
+    };
+    expect(ledger.planSummary).toBe("Write then verify the note");
+    expect(ledger.steps[0]?.status).toBe("in_progress");
+    expect(ledger.steps[0]?.evidence.length).toBeGreaterThan(0);
+    const audit = await client.rpc("audit.tail", { limit: 80 });
+    const events = (audit.result as { events: Array<{ code?: string }> }).events;
+    expect(events.some((event) => event.code === "PERSISTENT_PLAN_UPDATED")).toBe(true);
+  });
+
+  it("phase 4 exit: ledger, checkpoints, rollback, restart, kill, compaction, and audit", async () => {
+    fs.writeFileSync(path.join(workspace, "note.txt"), "pre-round-2\n");
+    let parentRound = 0;
+    let childStarted: (() => void) | undefined;
+    const childReady = new Promise<void>((resolve) => {
+      childStarted = resolve;
+    });
+    const provider: LlmProvider = {
+      id: "persist-phase4-exit",
+      async complete(req) {
+        const lastUser = [...req.messages].reverse().find((message) => message.role === "user");
+        if (lastUser?.content.includes("You are a bounded subagent.")) {
+          childStarted?.();
+          return new Promise((_resolve, reject) => {
+            const abort = (): void => {
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              reject(err);
+            };
+            if (req.signal?.aborted) {
+              abort();
+              return;
+            }
+            req.signal?.addEventListener("abort", abort, { once: true });
+          });
+        }
+        parentRound += 1;
+        if (parentRound === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "plan-r1",
+                name: "persistent_plan_update",
+                arguments: {
+                  planSummary: "Keep the original note, then mutate on round 2",
+                  steps: [
+                    {
+                      id: "mutate",
+                      title: "Mutate note on round 2",
+                      status: "pending",
+                      evidence: [{ kind: "file", ref: "note.txt", note: "seeded" }],
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        if (parentRound === 2) {
+          return {
+            content: `mutating ${"compact-me ".repeat(40)}`,
+            toolCalls: [
+              {
+                id: "write-r2",
+                name: "fs_write",
+                arguments: { path: "note.txt", content: "mutated-on-round-2\n" },
+              },
+              {
+                id: "plan-r2",
+                name: "persistent_plan_update",
+                arguments: {
+                  steps: [
+                    {
+                      id: "mutate",
+                      status: "completed",
+                      evidence: [{ kind: "file", ref: "note.txt", note: "mutated" }],
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return { content: `idle-${parentRound}-${"z".repeat(80)}`, toolCalls: [] };
+      },
+    };
+    await start(provider);
+    const client = await connect();
+    await client.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await client.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await client.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "allow",
+    });
+    await client.rpc("persistent.start", {
+      sessionId: "sess-phase4",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+      compactionThresholdChars: 400,
+      budget: { stuckRounds: 20, maxRounds: 20 },
+    });
+    const afterRound2 = await waitForRun(
+      client,
+      "sess-phase4",
+      (item) =>
+        Number((item.usage as { roundsCompleted?: number } | undefined)?.roundsCompleted) >= 2 &&
+        fs.existsSync(path.join(workspace, "note.txt")) &&
+        fs.readFileSync(path.join(workspace, "note.txt"), "utf8") === "mutated-on-round-2\n",
+      8000
+    );
+    const ledger = afterRound2.taskLedger as {
+      planSummary: string;
+      steps: Array<{ id: string; status: string; evidence: Array<{ kind: string }> }>;
+    };
+    expect(ledger.planSummary).toContain("original note");
+    expect(ledger.steps[0]?.status).toBe("completed");
+    expect(ledger.steps[0]?.evidence.some((item) => item.kind === "file")).toBe(true);
+    const checkpoints = afterRound2.checkpoints as Array<{
+      round: number;
+      snapshotId: string;
+    }>;
+    expect(checkpoints.some((item) => item.round === 1)).toBe(true);
+    expect(checkpoints.some((item) => item.round === 2)).toBe(true);
+    const listed = await client.rpc("persistent.checkpoints", { sessionId: "sess-phase4" });
+    expect(
+      ((listed.result as { checkpoints: unknown[] }).checkpoints ?? []).length
+    ).toBeGreaterThanOrEqual(2);
+    const auditCreated = await client.rpc("audit.tail", { limit: 120 });
+    expect(
+      (auditCreated.result as { events: Array<{ code?: string }> }).events.some(
+        (event) => event.code === "PERSISTENT_CHECKPOINT_CREATED"
+      )
+    ).toBe(true);
+
+    const rolled = await client.rpc("persistent.rollback", {
+      sessionId: "sess-phase4",
+      round: 1,
+    });
+    expect(rolled.error).toBeUndefined();
+    expect(fs.readFileSync(path.join(workspace, "note.txt"), "utf8")).toBe("pre-round-2\n");
+    const pausedAfterRollback = await client.rpc("persistent.status", {
+      sessionId: "sess-phase4",
+    });
+    expect((pausedAfterRollback.result as { state: string }).state).toBe("paused");
+    expect(
+      ((pausedAfterRollback.result as { taskLedger?: { planSummary?: string } }).taskLedger
+        ?.planSummary ?? "")
+    ).toContain("original note");
+    const auditRestored = await client.rpc("audit.tail", { limit: 120 });
+    expect(
+      (auditRestored.result as { events: Array<{ code?: string }> }).events.some(
+        (event) => event.code === "PERSISTENT_CHECKPOINT_RESTORED"
+      )
+    ).toBe(true);
+
+    await client.rpc("persistent.resume", { sessionId: "sess-phase4" });
+    const compacted = await waitForRun(
+      client,
+      "sess-phase4",
+      (item) => Number(item.compactionCount) > 0,
+      8000
+    );
+    expect(
+      ((compacted.taskLedger as { planSummary?: string } | undefined)?.planSummary ?? "")
+    ).toContain("original note");
+    expect(((compacted.checkpoints as unknown[]) ?? []).length).toBeGreaterThanOrEqual(2);
+
+    client.close();
+    await handle.close();
+    await start(provider);
+    const next = await connect();
+    const restarted = await waitForRun(
+      next,
+      "sess-phase4",
+      (item) => item.state === "paused"
+    );
+    expect(restarted.pauseReason).toBe("gateway_restarted");
+    expect(
+      ((restarted.taskLedger as { planSummary?: string } | undefined)?.planSummary ?? "")
+    ).toContain("original note");
+    expect(((restarted.checkpoints as unknown[]) ?? []).length).toBeGreaterThanOrEqual(2);
+
+    await next.rpc("persistent.start", {
+      sessionId: "sess-phase4-kill",
+      origin: "operator_console",
+      profile: "local",
+      contract: CONTRACT,
+    });
+    await waitForRun(next, "sess-phase4-kill", (item) => item.state === "active");
+    const spawned = await next.rpc("subagent.spawn", {
+      prompt: "hang-during-persistent",
+      parentSessionId: "sess-phase4-kill",
+      allowedCapabilities: ["filesystem.readWorkspace"],
+      allowedTools: ["fs_read"],
+      isolation: "in-process-restricted",
+      wait: false,
+    });
+    expect(spawned.error).toBeUndefined();
+    const childId = (spawned.result as { subagent: { id: string } }).subagent.id;
+    await childReady;
+    const paused = await next.rpc("persistent.pause", { sessionId: "sess-phase4-kill" });
+    expect((paused.result as { state: string }).state).toBe("paused");
+    const child = await next.rpc("subagent.status", { subagentId: childId });
+    expect((child.result as { status: string }).status).toBe("killed");
+
+    const verify = await next.rpc("audit.verify");
+    expect((verify.result as { ok: boolean }).ok).toBe(true);
+    await next.rpc("persistent.stop", { sessionId: "sess-phase4" });
+    await next.rpc("persistent.stop", { sessionId: "sess-phase4-kill" });
+  }, 25_000);
 });

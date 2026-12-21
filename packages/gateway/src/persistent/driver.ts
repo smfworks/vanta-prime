@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { LocalBackend } from "@vanta-prime/backends";
 import type { MemoryStore } from "@vanta-prime/memory";
 import type { AuditLog, PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
@@ -38,17 +41,28 @@ import {
   summarizeArgs,
   transition,
   PersistentRunStore,
+  applyTaskLedgerUpdate,
+  emptyTaskLedger,
+  clipTaskText,
+  TASK_PLAN_SUMMARY_MAX,
   type BudgetConfig,
   type BudgetProfile,
   type CompletionContract,
   type InterruptibleWaitHandle,
   type PersistentPauseReason,
   type PersistentRun,
+  type RoundCheckpoint,
   type RunOrigin,
   type SpecialistInvocation,
+  type TaskLedgerUpdate,
   type VerificationGate,
 } from "@vanta-prime/persistent";
-import { createProposal, type Verifier } from "@vanta-prime/verify";
+import {
+  createProposal,
+  restoreWorkspaceCheckpoint,
+  type SnapshotStore,
+  type Verifier,
+} from "@vanta-prime/verify";
 import type { ApprovalBroker } from "../approvals.js";
 import {
   formatSpecialistToolResult,
@@ -77,6 +91,7 @@ export interface PersistentDriverServices {
   broadcast: (event: string, params: Record<string, unknown>) => void;
   killSessionSubagents?: (sessionId: string, reason: string) => Promise<void>;
   killAllSubagents?: (reason: string) => Promise<void>;
+  snapshots: SnapshotStore;
 }
 
 interface QueueJob<T> {
@@ -247,6 +262,7 @@ export class PersistentDriver {
     { handle: InterruptibleWaitHandle; reason: string }
   >();
   private closed = false;
+  private readonly inflight = new Set<Promise<unknown>>();
 
   constructor(private readonly services: PersistentDriverServices) {
     this.store = new PersistentRunStore(services.workspaceRoot);
@@ -261,6 +277,7 @@ export class PersistentDriver {
     if (sessionId) {
       const run = this.store.load(sessionId);
       if (!run) throw new Error("No persistent run for this session.");
+      if (!Array.isArray(run.checkpoints)) run.checkpoints = [];
       return run;
     }
     return { runs: this.store.listAll() };
@@ -297,6 +314,7 @@ export class PersistentDriver {
     this.closed = true;
     this.interruptAllWaits("gateway_shutdown");
     this.queue.abortAll();
+    await Promise.allSettled([...this.inflight]);
     await this.services.killAllSubagents?.("gateway_restarted");
     for (const run of this.store.listAll()) {
       if (run.state !== "active") continue;
@@ -381,6 +399,7 @@ export class PersistentDriver {
         profile,
         params.compactionThresholdChars
       ),
+      checkpoints: [],
       createdAt,
       updatedAt: createdAt,
     };
@@ -574,9 +593,72 @@ export class PersistentDriver {
     return buildPersistentTools({ origin, sessionId, driver: this });
   }
 
+  checkpoints(sessionId: string): { sessionId: string; checkpoints: RoundCheckpoint[] } {
+    const run = this.requireRun(sessionId);
+    return { sessionId, checkpoints: run.checkpoints ?? [] };
+  }
+
+  async updatePlan(sessionId: string, args: Record<string, unknown>): Promise<string> {
+    const run = this.requireRun(sessionId);
+    if (run.state !== "active") {
+      throw new Error("persistent_plan_update is only valid for an active run.");
+    }
+    const redacted = await this.redactPlanArgs(run, args);
+    const update = this.parsePlanUpdate(redacted);
+    this.validateEvidence(run, update);
+    const current = run.taskLedger ?? emptyTaskLedger(nowIso());
+    run.taskLedger = applyTaskLedgerUpdate(current, { ...update, at: nowIso() });
+    run.updatedAt = nowIso();
+    this.store.save(run);
+    this.audit(run, "PERSISTENT_PLAN_UPDATED", "allow", run.taskLedger.planSummary || "plan updated");
+    this.emit(run);
+    return JSON.stringify({ updated: true, taskLedger: run.taskLedger });
+  }
+
+  async rollback(
+    sessionId: string,
+    params: Record<string, unknown>,
+    caller: string
+  ): Promise<PersistentRun> {
+    if (caller !== "operator") {
+      throw new Error("persistent.rollback is operator-only.");
+    }
+    let run = this.requireRun(sessionId);
+    if (run.state === "active") {
+      run = await this.pause(sessionId);
+    }
+    const checkpoint = this.resolveCheckpoint(run, params);
+    const restored = await restoreWorkspaceCheckpoint(checkpoint.snapshotId, {
+      workspaceRoot: this.services.workspaceRoot,
+      auditLog: this.services.audit,
+      sessionId,
+      agentId: run.agentId,
+    });
+    if (!restored.restored) {
+      throw new Error(restored.reason);
+    }
+    const current = this.store.load(sessionId) ?? run;
+    current.updatedAt = nowIso();
+    this.store.save(current);
+    this.audit(
+      current,
+      "PERSISTENT_CHECKPOINT_RESTORED",
+      "allow",
+      `Restored round ${checkpoint.round} checkpoint ${checkpoint.snapshotId}`
+    );
+    this.emit(current);
+    return current;
+  }
+
   private scheduleContinuation(sessionId: string, prompt?: string): void {
-    void this.queue.enqueue(sessionId, "continuation", async (controller) => {
-      await this.runContinuationRound(sessionId, controller, prompt);
+    const job = this.queue
+      .enqueue(sessionId, "continuation", async (controller) => {
+        await this.runContinuationRound(sessionId, controller, prompt);
+      })
+      .catch(() => undefined);
+    this.inflight.add(job);
+    void job.finally(() => {
+      this.inflight.delete(job);
     });
   }
 
@@ -605,6 +687,9 @@ export class PersistentDriver {
     }
 
     run = await this.maybeCompact(run);
+    if (run.state !== "active") return;
+
+    run = this.captureRoundCheckpoint(run);
     if (run.state !== "active") return;
 
     const remaining = remainingWallClockMs(run, Date.now());
@@ -1049,6 +1134,8 @@ export class PersistentDriver {
         contract: run.contract,
         gateResults: run.gateResults,
         ledger: run.ledger,
+        taskLedger: run.taskLedger,
+        checkpoints: run.checkpoints,
         recentTurns: COMPACTION_RECENT_TURNS,
       });
       if (!compacted.needed) return run;
@@ -1148,7 +1235,182 @@ export class PersistentDriver {
   private requireRun(sessionId: string): PersistentRun {
     const run = this.store.load(sessionId);
     if (!run) throw new Error("No persistent run for this session.");
+    if (!Array.isArray(run.checkpoints)) run.checkpoints = [];
     return run;
+  }
+
+  private captureRoundCheckpoint(run: PersistentRun): PersistentRun {
+    if (this.closed) return run;
+    const round = run.usage.roundsCompleted + 1;
+    const existing = (run.checkpoints ?? []).find((item) => item.round === round);
+    if (existing) return run;
+    let captured;
+    try {
+      captured = this.services.snapshots.takeWorkspaceCheckpoint({
+        sessionId: run.sessionId,
+        agentId: run.agentId,
+        label: `pre-round-${round}`,
+      });
+    } catch {
+      return run;
+    }
+    if (this.closed) return run;
+    const checkpoint: RoundCheckpoint = {
+      round,
+      snapshotId: captured.id,
+      createdAt: captured.createdAt,
+      filesCaptured: captured.filesCaptured,
+      label: captured.label,
+      gatePassCount: run.gateResults.filter((gate) => gate.status === "passed").length,
+    };
+    run.checkpoints = [...(run.checkpoints ?? []), checkpoint];
+    run.updatedAt = nowIso();
+    this.store.save(run);
+    this.audit(
+      run,
+      "PERSISTENT_CHECKPOINT_CREATED",
+      "allow",
+      `Round ${round} checkpoint ${captured.id}`
+    );
+    this.emit(run);
+    return run;
+  }
+
+  private resolveCheckpoint(
+    run: PersistentRun,
+    params: Record<string, unknown>
+  ): RoundCheckpoint {
+    const checkpoints = run.checkpoints ?? [];
+    if (typeof params.snapshotId === "string" && params.snapshotId.trim()) {
+      const found = checkpoints.find((item) => item.snapshotId === params.snapshotId);
+      if (!found) throw new Error("Unknown checkpoint snapshotId.");
+      return found;
+    }
+    const round =
+      typeof params.round === "number" && Number.isFinite(params.round)
+        ? Math.trunc(params.round)
+        : NaN;
+    if (!Number.isInteger(round) || round < 1) {
+      throw new Error("round or snapshotId is required.");
+    }
+    const found = [...checkpoints].reverse().find((item) => item.round === round);
+    if (!found) throw new Error(`No checkpoint recorded for round ${round}.`);
+    return found;
+  }
+
+  private parsePlanUpdate(args: Record<string, unknown>): Omit<TaskLedgerUpdate, "at"> {
+    const update: Omit<TaskLedgerUpdate, "at"> = {};
+    if (typeof args.planSummary === "string") {
+      update.planSummary = clipTaskText(args.planSummary, TASK_PLAN_SUMMARY_MAX);
+    }
+    if (args.steps !== undefined) {
+      if (!Array.isArray(args.steps)) throw new Error("steps must be an array.");
+      update.steps = args.steps as TaskLedgerUpdate["steps"];
+    }
+    if (typeof args.stepId === "string" && args.stepId.trim()) {
+      update.steps = [
+        ...(update.steps ?? []),
+        {
+          id: args.stepId.trim(),
+          title: typeof args.title === "string" ? args.title : undefined,
+          status: typeof args.status === "string" ? args.status : undefined,
+          note: typeof args.note === "string" ? args.note : undefined,
+          evidence: Array.isArray(args.evidence)
+            ? (args.evidence as NonNullable<TaskLedgerUpdate["steps"]>[number]["evidence"])
+            : undefined,
+        },
+      ];
+    }
+    if (update.planSummary === undefined && update.steps === undefined) {
+      throw new Error("persistent_plan_update requires planSummary, steps, or stepId.");
+    }
+    return update;
+  }
+
+  private validateEvidence(
+    run: PersistentRun,
+    update: Omit<TaskLedgerUpdate, "at">
+  ): void {
+    for (const step of update.steps ?? []) {
+      for (const link of step.evidence ?? []) {
+        const kind = typeof link.kind === "string" ? link.kind : "";
+        const ref = typeof link.ref === "string" ? link.ref.trim() : "";
+        if (!ref) throw new Error("Evidence ref is required.");
+        switch (kind) {
+          case "snapshot": {
+            const fileSnap = this.services.snapshots.getSnapshot(ref);
+            const workspaceSnap = this.services.snapshots.getWorkspaceCheckpoint(ref);
+            const roundSnap = (run.checkpoints ?? []).some((item) => item.snapshotId === ref);
+            if (!fileSnap && !workspaceSnap && !roundSnap) {
+              throw new Error(`Unknown snapshot evidence '${ref}'.`);
+            }
+            break;
+          }
+          case "gate": {
+            const known =
+              run.gates.some((gate) => gate.id === ref) ||
+              run.gateResults.some((gate) => gate.gateId === ref);
+            if (!known) throw new Error(`Unknown gate evidence '${ref}'.`);
+            break;
+          }
+          case "ledger": {
+            if (!run.ledger.entries.some((entry) => entry.key === ref)) {
+              throw new Error(`Unknown ledger evidence '${ref}'.`);
+            }
+            break;
+          }
+          case "file": {
+            if (ref.includes("..") || path.isAbsolute(ref)) {
+              throw new Error("File evidence must be a workspace-relative path.");
+            }
+            const target = path.resolve(this.services.workspaceRoot, ref);
+            if (typeof link.sha256 === "string" && link.sha256.trim() && fs.existsSync(target)) {
+              const digest = crypto
+                .createHash("sha256")
+                .update(fs.readFileSync(target))
+                .digest("hex");
+              if (digest !== link.sha256.trim()) {
+                throw new Error(`File evidence hash mismatch for '${ref}'.`);
+              }
+            }
+            break;
+          }
+          case "audit":
+          case "subagent":
+            break;
+          default:
+            throw new Error(
+              "Evidence kind must be audit, snapshot, gate, ledger, subagent, or file."
+            );
+        }
+      }
+    }
+  }
+
+  private async redactPlanArgs(
+    run: PersistentRun,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const redacted = await this.services.policy.redactOutput(
+      {
+        agentId: run.agentId,
+        sessionId: run.sessionId,
+        toolName: "persistent_plan_update",
+        args,
+        backend: "local",
+        regulatoryMode: this.services.getSettings().regulatory.enabled,
+      },
+      JSON.stringify(args)
+    );
+    try {
+      const parsed = JSON.parse(redacted.output) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fall through to the original args after clipping notes below.
+    }
+    return args;
   }
 
   private assertOperational(): void {

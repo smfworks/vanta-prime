@@ -883,6 +883,9 @@ export async function runCli(argv: string[]): Promise<number> {
       case "persistent pause":
       case "persistent resume":
       case "persistent stop":
+      case "persistent plan":
+      case "persistent checkpoints":
+      case "persistent rollback":
         return await cmdPersistent(layout, flags, command[1] ?? "", rest);
       case "subagents list":
       case "subagents status":
@@ -904,7 +907,7 @@ export async function runCli(argv: string[]): Promise<number> {
         );
       case "persistent":
         return fail(
-          "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId>",
+          "Usage: vanta persistent list | status <sessionId> | pause <sessionId> | resume <sessionId> | stop <sessionId> | plan <sessionId> | checkpoints <sessionId> | rollback <sessionId> --round <n>",
           flags.json
         );
       case "subagents":

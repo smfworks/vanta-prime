@@ -9,6 +9,7 @@ export * from "./wait.js";
 export * from "./slots.js";
 export * from "./specialists.js";
 export * from "./compaction.js";
+export * from "./task-ledger.js";
 export * from "./subagent-types.js";
 export * from "./subagent-capabilities.js";
 export * from "./subagent-budget.js";

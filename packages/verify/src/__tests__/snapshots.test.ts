@@ -7,6 +7,7 @@ import { AuditLog } from "@vanta-prime/policy";
 import {
   SnapshotStore,
   restoreSnapshot,
+  restoreWorkspaceCheckpoint,
 } from "../index.js";
 
 let workspace: string;
@@ -149,5 +150,41 @@ describe("SnapshotStore", () => {
     expect(
       audit.tail(20).some((event) => event.code === "ROLLBACK_REFUSED_INTEGRITY")
     ).toBe(true);
+  });
+
+  it("captures a workspace checkpoint and restores pre-round files while skipping internals", async () => {
+    fs.writeFileSync(path.join(workspace, "note.txt"), "before-round-2\n");
+    fs.mkdirSync(path.join(workspace, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "node_modules", "pkg", "index.js"), "skip-me");
+    fs.mkdirSync(path.join(workspace, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, ".git", "HEAD"), "ref: refs/heads/main\n");
+    fs.mkdirSync(path.join(workspace, "persistent"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "persistent", "sess.json"), "{}\n");
+
+    const checkpoint = store.takeWorkspaceCheckpoint({
+      sessionId: "s1",
+      agentId: "persistent",
+      label: "pre-round-2",
+    });
+    expect(checkpoint.filesCaptured).toBeGreaterThanOrEqual(1);
+    expect(store.listSnapshots()).toHaveLength(0);
+    expect(store.getWorkspaceCheckpoint(checkpoint.id)?.id).toBe(checkpoint.id);
+
+    fs.writeFileSync(path.join(workspace, "note.txt"), "after-round-2\n");
+    fs.writeFileSync(path.join(workspace, "created-later.txt"), "new\n");
+
+    const restored = await restoreWorkspaceCheckpoint(checkpoint.id, {
+      workspaceRoot: workspace,
+      auditLog: audit,
+      sessionId: "s1",
+      agentId: "operator",
+    });
+    expect(restored.restored).toBe(true);
+    expect(fs.readFileSync(path.join(workspace, "note.txt"), "utf8")).toBe("before-round-2\n");
+    expect(fs.existsSync(path.join(workspace, "created-later.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, "node_modules", "pkg", "index.js"), "utf8")).toBe(
+      "skip-me"
+    );
+    expect(fs.readFileSync(path.join(workspace, "persistent", "sess.json"), "utf8")).toBe("{}\n");
   });
 });

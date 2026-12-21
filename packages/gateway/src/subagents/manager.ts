@@ -592,6 +592,7 @@ export class GeneralSubagentManager {
           "persistent_status",
           "persistent_wait",
           "persistent_consult_specialists",
+          "persistent_plan_update",
         ],
         requestApproval: (req) =>
           this.options.approvals.request({

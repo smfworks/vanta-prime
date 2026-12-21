@@ -107,5 +107,58 @@ export function buildPersistentTools(input: {
       execute: async (args, ctx) =>
         input.driver.consultSpecialists(input.sessionId, args, ctx.signal),
     },
+    {
+      name: "persistent_plan_update",
+      description:
+        "Update the durable task ledger for the active persistent run: plan summary, step statuses, and evidence links to snapshots, gates, ledger keys, subagents, or workspace files.",
+      parameters: {
+        type: "object",
+        properties: {
+          planSummary: { type: "string", description: "Short plan summary." },
+          steps: {
+            type: "array",
+            description: "Steps to add or update.",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                title: { type: "string" },
+                status: {
+                  type: "string",
+                  enum: ["pending", "in_progress", "completed", "blocked", "skipped"],
+                },
+                note: { type: "string" },
+                evidence: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      kind: {
+                        type: "string",
+                        enum: ["audit", "snapshot", "gate", "ledger", "subagent", "file"],
+                      },
+                      ref: { type: "string" },
+                      sha256: { type: "string" },
+                      note: { type: "string" },
+                    },
+                    required: ["kind", "ref"],
+                  },
+                },
+              },
+              required: ["id"],
+            },
+          },
+          stepId: { type: "string" },
+          title: { type: "string" },
+          status: {
+            type: "string",
+            enum: ["pending", "in_progress", "completed", "blocked", "skipped"],
+          },
+          note: { type: "string" },
+          evidence: { type: "array" },
+        },
+      },
+      execute: async (args) => input.driver.updatePlan(input.sessionId, args),
+    },
   ];
 }
