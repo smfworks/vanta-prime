@@ -37,6 +37,7 @@ export interface CliFlags {
   dryRun: boolean;
   strict: boolean;
   overwrite: boolean;
+  index?: string;
   keyId?: string;
   key?: string;
   publicKey?: string;
@@ -81,7 +82,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     inputs: [],
     reconcile: false,
     dryRun: false,
-    strict: false,
+    strict: true,
     overwrite: false,
     requireSigned: false,
     artifact: [],
@@ -355,6 +356,19 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--strict") {
       flags.strict = true;
+      continue;
+    }
+    if (arg === "--no-strict") {
+      flags.strict = false;
+      continue;
+    }
+    if (arg === "--index") {
+      flags.index = takeValue(argv, i, "--index");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--index=")) {
+      flags.index = arg.slice("--index=".length);
       continue;
     }
     if (arg === "--overwrite") {

@@ -7,7 +7,7 @@ import {
 } from "./schema.js";
 
 const SECRET_KEY =
-  /(?:secret|token|password|passwd|authorization|api[_-]?key|private[_-]?key|credential|cookie)/i;
+  /(?:secret|token|password|passwd|authorization|api[_-]?key|private[_-]?key|credential|cookie|key|auth|session|signature|dsn)/i;
 const BINARY_KEY = /(bytes|binary|buffer|image|base64|data[_-]?uri|blob)/i;
 const DATA_URI = /^data:[a-z0-9.+/-]+;base64,/i;
 

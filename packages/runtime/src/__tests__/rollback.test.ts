@@ -15,6 +15,7 @@ import {
   AgentRuntime,
   type LlmCompletionResponse,
   type LlmProvider,
+  systemAgentContext,
 } from "../index.js";
 
 let dir: string;
@@ -105,6 +106,7 @@ describe("post-check rollback and quoted memory", () => {
     });
 
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-rollback",
       userPrompt: "write notes",
       settings,
@@ -141,6 +143,7 @@ describe("post-check rollback and quoted memory", () => {
       memory,
     });
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-memory",
       userPrompt: "hello",
       settings,

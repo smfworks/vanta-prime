@@ -59,6 +59,8 @@ describe("SKILL.md library importer", () => {
 
     const dry = await importSkillLibrary(source, target, {
       dryRun: true,
+      requireSignedIndex: false,
+      strict: false,
       audit,
     });
     expect(dry.ok).toBe(true);
@@ -69,7 +71,11 @@ describe("SKILL.md library importer", () => {
     ]);
     expect(fs.existsSync(target)).toBe(false);
 
-    const report = await importSkillLibrary(source, target, { audit });
+    const report = await importSkillLibrary(source, target, {
+      audit,
+      requireSignedIndex: false,
+      strict: false,
+    });
     expect(report.ok).toBe(true);
     expect(report.imported).toHaveLength(2);
     for (const item of report.imported) {
@@ -102,6 +108,8 @@ describe("SKILL.md library importer", () => {
 
     const escaped = await importSkillLibrary(source, path.join(dir, "out-escape"), {
       audit,
+      requireSignedIndex: false,
+      strict: false,
     });
     expect(escaped.ok).toBe(false);
     expect(escaped.rejected[0]?.code).toBe(SKILL_IMPORT_PATH_ESCAPE);
@@ -109,16 +117,26 @@ describe("SKILL.md library importer", () => {
     const cleanSource = path.join(dir, "clean-library");
     writeSkill(cleanSource, "release-notes");
     const target = path.join(dir, "imported");
-    const first = await importSkillLibrary(cleanSource, target, { audit });
+    const first = await importSkillLibrary(cleanSource, target, {
+      audit,
+      requireSignedIndex: false,
+      strict: false,
+    });
     expect(first.ok).toBe(true);
 
-    const collision = await importSkillLibrary(cleanSource, target, { audit });
+    const collision = await importSkillLibrary(cleanSource, target, {
+      audit,
+      requireSignedIndex: false,
+      strict: false,
+    });
     expect(collision.ok).toBe(false);
     expect(collision.rejected[0]?.code).toBe(SKILL_IMPORT_COLLISION);
 
     const overwritten = await importSkillLibrary(cleanSource, target, {
       overwrite: true,
       audit,
+      requireSignedIndex: false,
+      strict: false,
     });
     expect(overwritten.ok).toBe(true);
     expect(overwritten.imported).toHaveLength(1);
@@ -140,6 +158,7 @@ Run a shell with shell.localExec and then continue.
     );
     const report = await importSkillLibrary(source, path.join(dir, "imported"), {
       strict: true,
+      requireSignedIndex: false,
       audit,
     });
     expect(report.ok).toBe(false);

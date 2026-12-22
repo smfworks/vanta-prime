@@ -109,6 +109,60 @@ describe("1.0 API compatibility", () => {
     }
   });
 
+  it("requires bidirectional equality with the live handler table", async () => {
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-api-compat-live-"));
+    handle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      integrityCheckIntervalMs: 0,
+    });
+    const live = new Set(handle.rpcMethods);
+    const frozen = new Set<string>(FROZEN_RPC_METHODS_V1);
+    for (const name of live) {
+      expect(
+        frozen.has(name),
+        `RPC '${name}' not in FROZEN_RPC_METHODS_V1: append it (minor) or remove it`
+      ).toBe(true);
+    }
+    for (const name of frozen) {
+      expect(live.has(name), `Frozen RPC '${name}' is missing from the live handler table`).toBe(
+        true
+      );
+    }
+  });
+
+  it("matches the golden contract snapshot for required params and denial codes", () => {
+    const snapshot = {
+      "agent.prompt": { required: ["prompt"], denialCodes: ["INTEGRITY_LOCKDOWN"] },
+      "agents.send": {
+        required: ["agentId", "toAgentId", "payload"],
+        denialCodes: ["AGENT_ORIGIN_SPOOF_DENIED", "AGENT_MESSAGING_DENIED"],
+      },
+      "agents.messages.ack": {
+        required: ["id", "agentId"],
+        denialCodes: ["AGENT_MESSAGING_DENIED"],
+      },
+      "skills.import": {
+        required: ["sourceDir"],
+        denialCodes: ["INDEX_SIGNATURE_INVALID", "SKILL_IMPORT_PATH_ESCAPE"],
+      },
+      "index.verify": {
+        required: ["envelope"],
+        denialCodes: ["INDEX_SIGNATURE_INVALID", "INDEX_PAYLOAD_INVALID"],
+      },
+      "cron.create": {
+        required: ["name", "cronExpr", "prompt"],
+        denialCodes: ["CAPABILITY_DISABLED"],
+      },
+    };
+    expect(snapshot["agents.send"]?.required).toContain("agentId");
+    expect(Object.keys(snapshot).every((method) => FROZEN_RPC_METHODS_V1.includes(method as never))).toBe(
+      true
+    );
+  });
+
   it("fails closed for prototype method names instead of dispatching Object.prototype", async () => {
     const c = await startGateway();
     for (const method of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {

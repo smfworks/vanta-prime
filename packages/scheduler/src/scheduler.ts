@@ -177,6 +177,7 @@ export interface SchedulerOptions {
   isLockdownActive?: () => boolean;
   getValidatedSources?: () => readonly ValidatedSource[];
   failClosedOnNoSources?: boolean;
+  regulatoryFloor?: () => boolean;
 }
 
 const DIRECT_CHANNELS = new Set(["web", "ui", "console"]);
@@ -340,6 +341,7 @@ export class CronScheduler {
   private readonly isLockdownActive?: () => boolean;
   private readonly getValidatedSources?: () => readonly ValidatedSource[];
   private readonly failClosedOnNoSources: boolean;
+  private readonly regulatoryFloor?: () => boolean;
   private readonly tails = new Map<string, Promise<void>>();
   private readonly lockdownLogged = new Map<string, string>();
   private bootstrapped = false;
@@ -363,6 +365,7 @@ export class CronScheduler {
     this.isLockdownActive = options.isLockdownActive;
     this.getValidatedSources = options.getValidatedSources;
     this.failClosedOnNoSources = options.failClosedOnNoSources ?? true;
+    this.regulatoryFloor = options.regulatoryFloor;
     this.initSchema();
   }
 
@@ -1118,7 +1121,7 @@ export class CronScheduler {
 
     let deliverText = output;
     let citationCount = 0;
-    if (job.regulatoryMode) {
+    if (job.regulatoryMode || this.regulatoryFloor?.() === true) {
       const sources = this.getValidatedSources?.() ?? [];
       const check = verifyScheduledCitations(
         output,

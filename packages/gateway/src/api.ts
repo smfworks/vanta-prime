@@ -181,19 +181,31 @@ export function gatewayApiVersionInfo(): GatewayApiVersionInfo {
 
 const BLOCKED_PARAM_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/**
- * Copy JSON-RPC params into a null-prototype object and drop prototype keys.
- */
-export function sanitizeRpcParams(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return Object.create(null) as Record<string, unknown>;
+function sanitizeRpcValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeRpcValue(item));
+  }
+  if (!value || typeof value !== "object") {
+    return value;
   }
   const out = Object.create(null) as Record<string, unknown>;
   for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
     if (BLOCKED_PARAM_KEYS.has(key)) continue;
-    out[key] = nested;
+    out[key] = sanitizeRpcValue(nested);
   }
   return out;
+}
+
+/**
+ * Copy JSON-RPC params into a null-prototype object and drop prototype keys
+ * at every nested object and array depth.
+ */
+export function sanitizeRpcParams(value: unknown): Record<string, unknown> {
+  const sanitized = sanitizeRpcValue(value);
+  if (!sanitized || typeof sanitized !== "object" || Array.isArray(sanitized)) {
+    return Object.create(null) as Record<string, unknown>;
+  }
+  return sanitized as Record<string, unknown>;
 }
 
 export function lookupRpcHandler<T>(

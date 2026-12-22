@@ -190,12 +190,7 @@ export async function cmdIndex(
         const parsed = readJsonFile(path.resolve(envelopePath));
         const artifacts = parseArtifacts(flags.artifact);
         const result = verifySignedIndex(parsed, store, {
-          requireSigned: flags.requireSigned || Boolean(
-            parsed &&
-              typeof parsed === "object" &&
-              parsed !== null &&
-              "signature" in (parsed as SignedIndexEnvelope)
-          ),
+          requireSigned: flags.requireSigned !== false,
           artifacts: artifacts.length > 0 ? artifacts : undefined,
           audit,
           sessionId: "cli",

@@ -647,6 +647,11 @@ describe("hash-chained audit log", () => {
         entryHash
       );
     raw.close();
+    fs.writeFileSync(
+      `${auditPath}.anchor.json`,
+      `${JSON.stringify({ headHash: entryHash, rowCount: 1, lastCheckpointId: 0 })}\n`,
+      { mode: 0o600 }
+    );
 
     const audit = new AuditLog(auditPath);
     expect(audit.verifyChain()).toEqual({ ok: true, count: 1 });

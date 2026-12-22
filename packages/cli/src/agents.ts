@@ -152,7 +152,7 @@ export async function cmdAgents(
           }
         }
         const params: Record<string, unknown> = {
-          fromAgentId,
+          agentId: fromAgentId,
           toAgentId,
           payload,
         };
@@ -189,8 +189,11 @@ export async function cmdAgents(
           if (!messageId) {
             return fail("Usage: vanta agents messages ack <id> [--id <agentId>]", flags.json);
           }
-          const params: Record<string, unknown> = { id: messageId };
-          if (flags.from) params.agentId = flags.from;
+          const ackAgentId = flags.from?.trim() || flags.id?.trim() || "";
+          if (!ackAgentId) {
+            return fail("Usage: vanta agents messages ack <id> --from <agentId>", flags.json);
+          }
+          const params: Record<string, unknown> = { id: messageId, agentId: ackAgentId };
           return printResult(
             flags,
             await gatewayRpc(layout, flags, "agents.messages.ack", params)

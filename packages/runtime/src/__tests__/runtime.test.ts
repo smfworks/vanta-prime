@@ -17,6 +17,7 @@ import {
   type LlmCompletionRequest,
   type LlmCompletionResponse,
   type LlmProvider,
+  systemAgentContext,
 } from "../index.js";
 
 let dir: string;
@@ -91,6 +92,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s1",
       userPrompt: "read notes.txt",
       settings,
@@ -138,6 +140,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-docker",
       userPrompt: "read notes.txt",
       settings,
@@ -178,6 +181,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s1",
       userPrompt: "read config",
       settings,
@@ -218,6 +222,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s1",
       userPrompt: "list files",
       settings,
@@ -251,6 +256,7 @@ describe("AgentRuntime tool loop", () => {
     const requestApproval = vi.fn(async () => true);
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s1",
       userPrompt: "list files",
       settings,
@@ -269,6 +275,7 @@ describe("AgentRuntime tool loop", () => {
     ]);
     const runtime = buildRuntime({ provider, settings });
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s1",
       userPrompt: "call ghost",
       settings,
@@ -307,6 +314,7 @@ describe("AgentRuntime tool loop", () => {
     const runtime = buildRuntime({ provider, settings });
     const controller = new AbortController();
     const turn = runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-cancel",
       userPrompt: "hang please",
       settings,
@@ -367,6 +375,7 @@ describe("AgentRuntime tool loop", () => {
     );
 
     const turn = runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-approval-cancel",
       userPrompt: "list files",
       settings,
@@ -421,6 +430,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-usage",
       userPrompt: "call ghost",
       settings,
@@ -483,6 +493,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-limit",
       userPrompt: "keep calling tools",
       settings,
@@ -537,6 +548,7 @@ describe("AgentRuntime tool loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-redact-error",
       userPrompt: "read secret",
       settings,
@@ -589,6 +601,7 @@ describe("AgentRuntime persistent plumbing", () => {
       },
     });
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "hist-fail",
       userPrompt: "hello",
       settings,
@@ -613,6 +626,7 @@ describe("AgentRuntime persistent plumbing", () => {
       policy: new PolicyEngine(settings),
     });
     const deadline = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "deadline-1",
       userPrompt: "wait",
       settings,
@@ -634,6 +648,7 @@ describe("AgentRuntime persistent plumbing", () => {
       policy: new PolicyEngine(settings),
     });
     const failed = await failingRuntime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "provider-err",
       userPrompt: "go",
       settings,
@@ -653,6 +668,7 @@ describe("AgentRuntime persistent plumbing", () => {
       policy: new PolicyEngine(settings),
     });
     const estimated = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "usage-est",
       userPrompt: "estimate",
       settings,
@@ -686,6 +702,7 @@ describe("AgentRuntime persistent plumbing", () => {
     const abortRuntime = buildRuntime({ provider: aborting, settings });
     const controller = new AbortController();
     const turn = abortRuntime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "abort-persist",
       userPrompt: "hang",
       settings,
@@ -708,6 +725,7 @@ describe("AgentRuntime persistent plumbing", () => {
     ]);
     const runtime = buildRuntime({ provider, settings });
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "extra-tools",
       userPrompt: "status",
       settings,
@@ -760,6 +778,7 @@ describe("AgentRuntime Regulatory Mode", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "reg-1",
       userPrompt: "How long are records kept?",
       settings,
@@ -780,6 +799,7 @@ describe("AgentRuntime Regulatory Mode", () => {
     const { provider, seen } = providerWith([{ content: "unused", toolCalls: [] }]);
     const runtime = buildRuntime({ provider, settings });
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "reg-2",
       userPrompt: "anything",
       settings,
@@ -808,6 +828,7 @@ describe("AgentRuntime Regulatory Mode", () => {
     ]);
     const runtime = buildRuntime({ provider, settings, registry });
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "reg-3",
       userPrompt: "How long are records kept?",
       settings,

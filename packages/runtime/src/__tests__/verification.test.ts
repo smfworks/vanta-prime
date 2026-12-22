@@ -13,6 +13,7 @@ import {
   AgentRuntime,
   type LlmCompletionResponse,
   type LlmProvider,
+  systemAgentContext,
 } from "../index.js";
 
 let dir: string;
@@ -90,6 +91,7 @@ describe("AgentRuntime verification loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-repair",
       userPrompt: "read notes",
       settings,
@@ -158,6 +160,7 @@ describe("AgentRuntime verification loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-exhaust",
       userPrompt: "read notes",
       settings,
@@ -222,6 +225,7 @@ describe("AgentRuntime verification loop", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-post",
       userPrompt: "read notes",
       settings,

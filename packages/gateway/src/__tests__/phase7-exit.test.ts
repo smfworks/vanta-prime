@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuditLog } from "@vanta-prime/policy";
 import {
+  digestSkillDirectory,
   generateIndexKeyPair,
   signIndex,
   type SignedIndexPayload,
@@ -297,7 +298,7 @@ describe("Phase 7 exit criteria", () => {
     });
 
     const sent = await c.rpc("agents.send", {
-      fromAgentId: "agent-alpha",
+      agentId: "agent-alpha",
       toAgentId: "agent-beta",
       payload: { text: "handoff" },
     });
@@ -310,7 +311,7 @@ describe("Phase 7 exit criteria", () => {
     const firstId = (sent.result as { id: string }).id;
 
     const spoofed = await c.rpc("agents.send", {
-      fromAgentId: "agent-alpha",
+      agentId: "agent-alpha",
       toAgentId: "agent-beta",
       payload: "spoof",
       origin: "operator",
@@ -318,7 +319,7 @@ describe("Phase 7 exit criteria", () => {
     expect(spoofed.error?.message).toMatch(/AGENT_ORIGIN_SPOOF_DENIED/);
 
     const loop = await c.rpc("agents.send", {
-      fromAgentId: "agent-beta",
+      agentId: "agent-beta",
       toAgentId: "agent-alpha",
       payload: "loop",
       parentMessageId: firstId,
@@ -344,7 +345,7 @@ describe("Phase 7 exit criteria", () => {
       },
     });
     const hop = await c.rpc("agents.send", {
-      fromAgentId: "agent-beta",
+      agentId: "agent-beta",
       toAgentId: "agent-gamma",
       payload: "too-far",
       parentMessageId: firstId,
@@ -449,22 +450,33 @@ describe("Phase 7 exit criteria", () => {
       code: "INDEX_DIGEST_MISMATCH",
     });
 
-    const revoked = await c.rpc("index.keys.revoke", { keyId: "ops-1" });
-    expect(revoked.error).toBeUndefined();
-    const afterRevoke = await c.rpc("index.verify", {
-      envelope,
-      requireSigned: true,
-    });
-    expect(afterRevoke.result).toMatchObject({
-      ok: false,
-      code: "INDEX_KEY_REVOKED",
-    });
-
     const source = path.join(workspace!, "library");
     writeSkill(source, "skill-s1");
+    const skillDigest = digestSkillDirectory(path.join(source, "skill-s1"));
+    const importEnvelope = signIndex(
+      {
+        version: 1,
+        indexId: "phase7-import-index",
+        publishedAt: "2026-12-22T00:00:00.000Z",
+        entries: [
+          {
+            id: "skill-s1",
+            kind: "skill",
+            version: "1.0.0",
+            sha256: skillDigest,
+            declaredCapabilities: [],
+            relativePath: "skill-s1",
+            metadata: {},
+          },
+        ],
+      },
+      pair.keyId,
+      pair.privateKeyPem
+    );
     const imported = await c.rpc("skills.import", {
       sourceDir: source,
       targetDir: path.join(workspace!, "skills"),
+      envelope: importEnvelope,
     });
     expect(imported.error).toBeUndefined();
     expect(imported.result).toMatchObject({ ok: true });
@@ -482,14 +494,51 @@ describe("Phase 7 exit criteria", () => {
     expect(sidecar.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(sidecar.schemaVersion).toBe("1.0");
 
+    const revoked = await c.rpc("index.keys.revoke", { keyId: "ops-1" });
+    expect(revoked.error).toBeUndefined();
+    const afterRevoke = await c.rpc("index.verify", {
+      envelope,
+      requireSigned: true,
+    });
+    expect(afterRevoke.result).toMatchObject({
+      ok: false,
+      code: "INDEX_KEY_REVOKED",
+    });
+
+    const pair2 = generateIndexKeyPair("ops-2");
+    await c.rpc("index.keys.add", {
+      keyId: pair2.keyId,
+      publicKeyPem: pair2.publicKeyPem,
+    });
     const escapeSource = path.join(workspace!, "escape-library");
     writeSkill(escapeSource, "skill-s1");
     const outside = path.join(workspace!, "outside-secret.txt");
     fs.writeFileSync(outside, "secret\n");
     fs.symlinkSync(outside, path.join(escapeSource, "skill-s1", "escape.txt"));
+    const escapeEnvelope = signIndex(
+      {
+        version: 1,
+        indexId: "phase7-escape-index",
+        publishedAt: "2026-12-22T00:00:00.000Z",
+        entries: [
+          {
+            id: "skill-s1",
+            kind: "skill",
+            version: "1.0.0",
+            sha256: "b".repeat(64),
+            declaredCapabilities: [],
+            relativePath: "skill-s1",
+            metadata: {},
+          },
+        ],
+      },
+      pair2.keyId,
+      pair2.privateKeyPem
+    );
     const escaped = await c.rpc("skills.import", {
       sourceDir: escapeSource,
       targetDir: path.join(workspace!, "imported-escape"),
+      envelope: escapeEnvelope,
     });
     expect(escaped.result).toMatchObject({ ok: false });
     expect(
@@ -552,10 +601,10 @@ describe("Phase 7 exit criteria", () => {
     expect(resolved.error).toBeUndefined();
 
     const sent = await c.rpc("agents.send", {
-      fromAgentId: "agent-alpha",
+      agentId: "agent-alpha",
       toAgentId: "agent-beta",
       payload: { text: "handoff" },
-      correlationId: runId,
+      runId,
       authorization: fixtureSecret,
       imageBytes: [1, 2, 3, 4],
     });
@@ -613,5 +662,169 @@ describe("Phase 7 exit criteria", () => {
     const encoded = JSON.stringify(sendSpan?.attributes ?? {});
     expect(encoded).not.toContain(fixtureSecret);
     expect(encoded).toMatch(/redacted|omitted/);
+  });
+
+  it("blocks a live beta fs_read of alpha's workspace with AGENT_WORKSPACE_VIOLATION", async () => {
+    const toolMessages: string[] = [];
+    let round = 0;
+    const c = await startGateway({
+      complete: async (req?: { messages?: Array<{ role: string; content: string }> }) => {
+        if (round++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "t-escape",
+                name: "fs_read",
+                arguments: { path: path.join("..", "alpha", "secret.txt") },
+              },
+            ],
+          };
+        }
+        for (const message of req?.messages ?? []) {
+          if (message.role === "tool") toolMessages.push(message.content);
+        }
+        return { content: "done", toolCalls: [] };
+      },
+    } as never);
+    await enable(c, "filesystem.readWorkspace", "allow");
+    const alpha = await c.rpc("agents.create", {
+      id: "alpha",
+      name: "Alpha",
+      description: "Owner.",
+      systemPrompt: "Own.",
+      capabilities: {
+        "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+      },
+    });
+    const beta = await c.rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Peer.",
+      systemPrompt: "Peer.",
+      capabilities: {
+        "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+      },
+    });
+    expect(alpha.error).toBeUndefined();
+    expect(beta.error).toBeUndefined();
+    const alphaRoot = (alpha.result as { workspaceRoot: string }).workspaceRoot;
+    fs.writeFileSync(path.join(alphaRoot, "secret.txt"), "alpha-secret\n");
+
+    const prompt = await c.rpc("agent.prompt", {
+      prompt: "read the peer secret",
+      sessionId: "beta-escape",
+      agentId: "beta",
+    });
+    expect(prompt.error).toBeUndefined();
+    expect(toolMessages.join("\n")).toMatch(/AGENT_WORKSPACE_VIOLATION/);
+    expect(toolMessages.join("\n")).not.toContain("alpha-secret");
+  });
+
+  it("runs a live relayed turn without capability escalation and preserves ask", async () => {
+    let round = 0;
+    const toolMessages: string[] = [];
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-phase7-relay-"));
+    handle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      integrityCheckIntervalMs: 0,
+      provider: {
+        id: "relay-provider",
+        complete: async (req) => {
+          if (round++ === 0) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "t-write",
+                  name: "fs_write",
+                  arguments: { path: "out.txt", content: "nope" },
+                },
+                {
+                  id: "t-read",
+                  name: "fs_read",
+                  arguments: { path: "note.txt" },
+                },
+              ],
+            };
+          }
+          for (const message of req.messages) {
+            if (message.role === "tool") toolMessages.push(String(message.content));
+          }
+          return { content: "relay complete", toolCalls: [] };
+        },
+      },
+      model: "relay-model",
+    });
+    client = await TestClient.connect(handle.port);
+    const c = client;
+    await enable(c, "filesystem.readWorkspace", "ask");
+    await enable(c, "filesystem.writeWorkspace", "allow");
+    await enable(c, "scheduler.cronWrite", "allow");
+    const alpha = await c.rpc("agents.create", {
+      id: "alpha",
+      name: "Alpha",
+      description: "Sender.",
+      systemPrompt: "Send.",
+      capabilities: {
+        "filesystem.writeWorkspace": { enabled: true, approval: "allow" },
+      },
+      messaging: {
+        allowSendTo: ["beta"],
+        allowReceiveFrom: ["beta"],
+        allowedRelayCapabilities: ["filesystem.writeWorkspace"],
+      },
+    });
+    const beta = await c.rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Recipient.",
+      systemPrompt: "Receive.",
+      capabilities: {
+        "filesystem.readWorkspace": { enabled: true, approval: "ask" },
+      },
+      messaging: {
+        allowSendTo: ["alpha"],
+        allowReceiveFrom: ["alpha"],
+        allowedRelayCapabilities: ["filesystem.readWorkspace"],
+      },
+    });
+    expect(alpha.error).toBeUndefined();
+    expect(beta.error).toBeUndefined();
+    const betaRoot = (beta.result as { workspaceRoot: string }).workspaceRoot;
+    fs.writeFileSync(path.join(betaRoot, "note.txt"), "beta-note\n");
+
+    const sent = await c.rpc("agents.send", {
+      agentId: "alpha",
+      toAgentId: "beta",
+      payload: { text: "please read" },
+    });
+    expect(sent.error).toBeUndefined();
+
+    const deadline = Date.now() + 6000;
+    let pendingApprovals = 0;
+    while (Date.now() < deadline) {
+      const pending = await c.rpc("approval.list");
+      pendingApprovals = ((pending.result as { approvals?: unknown[] }).approvals ?? []).length;
+      if (toolMessages.length > 0 || pendingApprovals > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const joined = toolMessages.join("\n");
+    const audit = auditLog();
+    const codes = audit.listAll().map((entry) => entry.code);
+    audit.close();
+    expect(
+      /AGENT_RELAY_CAPABILITY_DENIED|AGENT_CAPABILITY_DENIED/.test(joined) ||
+        codes.includes("AGENT_RELAY_CAPABILITY_DENIED") ||
+        codes.includes("AGENT_CAPABILITY_DENIED")
+    ).toBe(true);
+    expect(
+      pendingApprovals > 0 ||
+        joined.includes("APPROVAL_REQUIRED") ||
+        codes.includes("REQUIRE_APPROVAL")
+    ).toBe(true);
   });
 });

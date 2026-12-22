@@ -3,6 +3,13 @@ import { z } from "zod";
 
 /** Frozen SKILL.md / provenance schema version for the 1.0 contract. */
 export const SKILL_SCHEMA_VERSION = "1.0";
+/**
+ * Forward-compat policy: 1.x readers accept schemaVersion "1.0" or omitted
+ * (treated as 1.0). Later 1.x schema versions may add optional fields.
+ * Unknown future versions such as "1.1" or "2.0" fail closed with
+ * SKILL_SCHEMA_UNSUPPORTED until a matching reader ships.
+ */
+export const SKILL_SCHEMA_UNSUPPORTED = "SKILL_SCHEMA_UNSUPPORTED";
 
 export const SKILL_NAME_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -46,7 +53,14 @@ export const SkillFrontmatterSchema = z
     compatibility: z.string().max(512).optional(),
     "allowed-tools": z.union([z.string(), z.array(z.string())]).optional(),
     metadata: z.record(SkillMetadataValueSchema).optional(),
-    schemaVersion: z.union([z.literal(SKILL_SCHEMA_VERSION), z.literal(1)]).optional(),
+    schemaVersion: z
+      .union([
+        z.literal(SKILL_SCHEMA_VERSION),
+        z.literal(1),
+        z.string().min(1),
+        z.number(),
+      ])
+      .optional(),
   })
   .passthrough();
 
@@ -172,6 +186,18 @@ export function parseSkillMarkdown(raw: string): {
   }
 
   const parsedYaml: unknown = parseSkillYaml(match[1]);
+  if (parsedYaml && typeof parsedYaml === "object" && !Array.isArray(parsedYaml)) {
+    const version = (parsedYaml as { schemaVersion?: unknown }).schemaVersion;
+    if (
+      version !== undefined &&
+      version !== SKILL_SCHEMA_VERSION &&
+      version !== 1
+    ) {
+      throw new Error(
+        `${SKILL_SCHEMA_UNSUPPORTED}: schemaVersion '${String(version)}' is not supported by the 1.0 reader.`
+      );
+    }
+  }
   const frontmatter = SkillFrontmatterSchema.parse(parsedYaml);
   const body = match[2].trim();
 
@@ -230,7 +256,9 @@ export const SkillProvenanceSidecarSchema = z
     sha256: z.string().regex(/^[a-f0-9]{64}$/i),
     declaredCapabilities: z.array(z.string()),
     importerVersion: z.string().min(1),
-    schemaVersion: z.union([z.literal(SKILL_SCHEMA_VERSION), z.literal(1)]).optional(),
+    schemaVersion: z
+      .union([z.literal(SKILL_SCHEMA_VERSION), z.literal(1), z.string().min(1), z.number()])
+      .optional(),
   })
   .passthrough();
 
@@ -238,6 +266,18 @@ export type SkillProvenanceSidecarV1 = z.infer<typeof SkillProvenanceSidecarSche
 
 export function parseSkillProvenanceSidecar(raw: unknown): SkillProvenanceSidecarV1 {
   assertNoPrototypeKeys(raw);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const version = (raw as { schemaVersion?: unknown }).schemaVersion;
+    if (
+      version !== undefined &&
+      version !== SKILL_SCHEMA_VERSION &&
+      version !== 1
+    ) {
+      throw new Error(
+        `${SKILL_SCHEMA_UNSUPPORTED}: schemaVersion '${String(version)}' is not supported by the 1.0 reader.`
+      );
+    }
+  }
   return SkillProvenanceSidecarSchema.parse(raw);
 }
 

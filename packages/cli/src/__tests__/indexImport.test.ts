@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { digestSkillDirectory } from "@vanta-prime/skills";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const cliSrc = path.join(repoRoot, "packages/cli/src/bin.ts");
@@ -137,8 +138,52 @@ description: Draft release notes.
 Write a short summary.
 `
     );
+    const skillDigest = digestSkillDirectory(library);
+    const importPayloadPath = path.join(home, "import-payload.json");
+    fs.writeFileSync(
+      importPayloadPath,
+      JSON.stringify({
+        version: 1,
+        indexId: "cli-import-index",
+        publishedAt: "2026-12-22T00:00:00.000Z",
+        entries: [
+          {
+            id: "release-notes",
+            kind: "skill",
+            version: "1.0.0",
+            sha256: skillDigest,
+            declaredCapabilities: [],
+            relativePath: "release-notes",
+            metadata: {},
+          },
+        ],
+      })
+    );
+    const signedImport = runCli(
+      [
+        "index",
+        "sign",
+        importPayloadPath,
+        "--key-id",
+        "ops-1",
+        "--key",
+        keygenJson.privateKeyPath,
+        "--json",
+      ],
+      home
+    );
+    expect(signedImport.status).toBe(0);
+    const importEnvelopePath = path.join(home, "import-envelope.json");
+    fs.writeFileSync(importEnvelopePath, signedImport.stdout);
     const imported = runCli(
-      ["skills", "import", path.join(home, "library"), "--json"],
+      [
+        "skills",
+        "import",
+        path.join(home, "library"),
+        "--index",
+        importEnvelopePath,
+        "--json",
+      ],
       home
     );
     expect(imported.status).toBe(0);

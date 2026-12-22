@@ -4,12 +4,13 @@ import path from "node:path";
 import type { LocalBackend } from "@vanta-prime/backends";
 import type { MemoryStore } from "@vanta-prime/memory";
 import type { AuditLog, PolicyEngine, VantaSecuritySettings } from "@vanta-prime/policy";
-import type {
-  AgentRuntime,
-  LlmProvider,
-  RegisteredTool,
-  RunTurnResult,
-  ToolCall,
+import {
+  systemAgentContext,
+  type AgentRuntime,
+  type LlmProvider,
+  type RegisteredTool,
+  type RunTurnResult,
+  type ToolCall,
 } from "@vanta-prime/runtime";
 import type { SkillRegistry } from "@vanta-prime/skills";
 import {
@@ -716,7 +717,11 @@ export class PersistentDriver {
     try {
       result = await this.services.runtime.runTurn({
         sessionId,
-        agentId: run.agentId,
+        agentContext: systemAgentContext({
+          agentId: run.agentId,
+          workspaceRoot: this.services.workspaceRoot,
+          settings: this.services.getSettings(),
+        }),
         userPrompt,
         settings: this.services.getSettings(),
         origin: run.origin,

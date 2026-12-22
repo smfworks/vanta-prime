@@ -71,8 +71,9 @@ export function validatePluginDir(
     const manifest = readPluginManifestFile(resolved);
     const api = checkVantaApiRange(manifest.vantaApi);
     if (!api.ok) {
+      const malformed = /invalid|empty|required|unsupported/i.test(api.reason ?? "");
       throw new PluginError(
-        "PLUGIN_API_INCOMPATIBLE",
+        malformed ? "PLUGIN_INVALID_MANIFEST" : "PLUGIN_API_INCOMPATIBLE",
         api.reason ?? "Incompatible vantaApi range."
       );
     }

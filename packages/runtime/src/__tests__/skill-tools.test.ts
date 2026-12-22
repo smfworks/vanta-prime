@@ -16,6 +16,7 @@ import {
   registerSkillTools,
   type LlmCompletionResponse,
   type LlmProvider,
+  systemAgentContext,
 } from "../index.js";
 
 let dir: string;
@@ -168,6 +169,7 @@ describe("skill tools", () => {
     const { runtime } = await buildSkillRuntime({ provider, settings });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-list",
       userPrompt: "list skills",
       settings,
@@ -204,6 +206,7 @@ describe("skill tools", () => {
     const { runtime, policy } = await buildSkillRuntime({ provider, settings });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-load",
       userPrompt: "load release-notes",
       settings,
@@ -253,6 +256,7 @@ describe("skill tools", () => {
     const { runtime } = await buildSkillRuntime({ provider, settings });
 
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-resource",
       userPrompt: "read the guide",
       settings,
@@ -309,6 +313,7 @@ describe("skill tools", () => {
     ]);
     const { runtime } = await buildSkillRuntime({ provider, settings });
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-escape",
       userPrompt: "try to escape",
       settings,
@@ -341,6 +346,7 @@ describe("skill tools", () => {
     const { provider, seen } = providerWith([{ content: "Hello.", toolCalls: [] }]);
     const { runtime } = await buildSkillRuntime({ provider, settings });
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-prompt",
       userPrompt: "hi",
       settings,
@@ -376,6 +382,7 @@ describe("allowed-tools enforcement", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-allow",
       userPrompt: "use the reader skill",
       settings,
@@ -411,6 +418,7 @@ describe("allowed-tools enforcement", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-deny-skill",
       userPrompt: "run a shell",
       settings,
@@ -478,6 +486,7 @@ describe("allowed-tools enforcement", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-intersect",
       userPrompt: "use both skills",
       settings,
@@ -517,6 +526,7 @@ describe("allowed-tools enforcement", () => {
     });
 
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-no-grant",
       userPrompt: "write a file",
       settings,
@@ -543,6 +553,7 @@ describe("allowed-tools enforcement", () => {
     ]);
     const { runtime } = await buildSkillRuntime({ provider, settings });
     const result = await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "s-inspect",
       userPrompt: "list skills after load",
       settings,

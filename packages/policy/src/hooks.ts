@@ -448,6 +448,10 @@ const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED]" },
   { pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, replacement: "[REDACTED]" },
   { pattern: /\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bxai-[A-Za-z0-9_-]{16,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replacement: "[REDACTED]" },
+  { pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]+\.[A-Za-z0-9._-]+\b/g, replacement: "[REDACTED]" },
   { pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, replacement: "[REDACTED]" },
   { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, replacement: "Bearer [REDACTED]" },
   {

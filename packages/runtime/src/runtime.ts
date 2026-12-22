@@ -1,10 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  assertAgentSkill,
+  assertAgentWorkspacePath,
+  evaluateAgentCapability,
+  evaluateAgentRelayedCapability,
+  isAgentError,
+} from "@vanta-prime/agents";
+import {
   isChannelOrigin,
   type PolicyEngine,
   type VantaSecuritySettings,
 } from "@vanta-prime/policy";
+import type { AgentContext } from "./agentContext.js";
 import type { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
   DEFAULT_HISTORY_BUDGET,
@@ -270,7 +278,7 @@ export const ITERATION_LIMIT_TURN_OUTPUT =
 
 export interface RunTurnParams {
   sessionId: string;
-  agentId?: string;
+  agentContext: AgentContext;
   userPrompt: string;
   /** Optional multimodal parts for the current user turn. Image payloads are not persisted. */
   userParts?: ChatContentPart[];
@@ -392,7 +400,7 @@ export class AgentRuntime {
     return [...(this.activeSkills.get(sessionId) ?? [])];
   }
 
-  private async buildSystemPrompt(): Promise<string> {
+  private async buildSystemPrompt(params?: RunTurnParams): Promise<string> {
     const sections: string[] = [
       "You are Vanta Prime, an autonomous agent built by SMF Works.",
       "Respect all policy denials. If a tool is blocked, do not attempt workarounds.",
@@ -415,7 +423,12 @@ export class AgentRuntime {
       sections.push(wrapQuotedMemory(memoryText.trim()));
     }
 
-    const summaries = this.cfg.skills?.listSummaries() ?? [];
+    const summaries = (this.cfg.skills?.listSummaries() ?? []).filter((skill) => {
+      if (!params?.agentContext.isolate || params.agentContext.unrestrictedSkills) {
+        return true;
+      }
+      return params.agentContext.allowedSkills.includes(skill.name);
+    });
     if (summaries.length > 0) {
       const list = summaries
         .map((s) => `- **${s.name}**: ${s.description}`)
@@ -649,7 +662,14 @@ export class AgentRuntime {
   }
 
   async runTurn(params: RunTurnParams): Promise<RunTurnResult> {
-    const agentId = params.agentId ?? "primary";
+    if (!params.agentContext?.agentId) {
+      throw new Error("runTurn requires a resolved AgentContext.");
+    }
+    const agentId = params.agentContext.agentId;
+    const turnSettings: VantaSecuritySettings = params.agentContext.isolate
+      ? { ...params.settings, workspaceRoot: params.agentContext.workspaceRoot }
+      : params.settings;
+    params = { ...params, settings: turnSettings };
     const startedAt = Date.now();
     this.activeSkills.set(params.sessionId, []);
 
@@ -757,7 +777,7 @@ export class AgentRuntime {
     const blockedTools: BlockedTool[] = [];
     const toolErrors: ToolError[] = [];
     const verifications: VerificationSummary[] = [];
-    const systemPrompt = await this.buildSystemPrompt();
+    const systemPrompt = await this.buildSystemPrompt(params);
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
       ...priorHistory,
@@ -970,6 +990,71 @@ export class AgentRuntime {
     };
   }
 
+  private enforceAgentIsolation(
+    params: RunTurnParams,
+    agentId: string,
+    toolName: string,
+    capability: string | undefined,
+    args: Record<string, unknown>
+  ): { code: string; reason: string } | null {
+    const context = params.agentContext;
+    if (!context.isolate) return null;
+    try {
+      if (toolName === "skill_load" || toolName === "skill_resource_read") {
+        const skillId =
+          typeof args.name === "string"
+            ? args.name
+            : typeof args.skill === "string"
+              ? args.skill
+              : "";
+        if (skillId && !context.unrestrictedSkills) {
+          assertAgentSkill(context.profile, skillId, {
+            audit: this.cfg.policy.getAuditLog(),
+            sessionId: params.sessionId,
+          });
+        }
+      }
+      for (const key of ["path", "cwd", "file", "targetPath"] as const) {
+        const raw = args[key];
+        if (typeof raw !== "string" || raw.length === 0) continue;
+        assertAgentWorkspacePath(context.profile, raw, {
+          audit: this.cfg.policy.getAuditLog(),
+          sessionId: params.sessionId,
+          peerWorkspaceRoots: context.peerWorkspaceRoots,
+        });
+      }
+    } catch (err: unknown) {
+      if (isAgentError(err)) {
+        return { code: err.code, reason: err.message };
+      }
+      return {
+        code: "AGENT_WORKSPACE_VIOLATION",
+        reason: err instanceof Error ? err.message : "Agent isolation check failed.",
+      };
+    }
+    void agentId;
+    void capability;
+    return null;
+  }
+
+  private rewriteAgentToolPaths(
+    params: RunTurnParams,
+    args: Record<string, unknown>
+  ): Record<string, unknown> {
+    const context = params.agentContext;
+    if (!context.isolate) return args;
+    const out = { ...args };
+    for (const key of ["path", "cwd", "file", "targetPath"] as const) {
+      const raw = out[key];
+      if (typeof raw !== "string" || raw.length === 0) continue;
+      const resolved = path.isAbsolute(raw)
+        ? raw
+        : path.join(context.workspaceRoot, raw);
+      out[key] = path.relative(context.backendWorkspaceRoot, resolved) || ".";
+    }
+    return out;
+  }
+
   private async handleToolCall(
     call: ToolCall,
     params: RunTurnParams,
@@ -1007,6 +1092,43 @@ export class AgentRuntime {
       ? await tool.policyArgs(call.arguments)
       : call.arguments;
     const backend = resolveExecutionBackend(tool, policyArgs, this.cfg.backend);
+
+    const isolationBlock = this.enforceAgentIsolation(
+      params,
+      agentId,
+      tool.name,
+      tool.requiredCapability,
+      policyArgs
+    );
+    if (isolationBlock) {
+      const classified = this.classifyAndAudit({
+        sessionId: params.sessionId,
+        agentId,
+        toolName: tool.name,
+        targetKey: this.targetKeyFor(tool.name, call.arguments),
+        input: { code: isolationBlock.code, reason: isolationBlock.reason },
+      });
+      blockedTools.push({
+        toolName: tool.name,
+        code: isolationBlock.code,
+        reason: isolationBlock.reason,
+        failureClass: classified.failureClass,
+        fallback: classified.fallback,
+      });
+      messages.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: JSON.stringify({
+          blocked: true,
+          code: isolationBlock.code,
+          reason: isolationBlock.reason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
+        }),
+      });
+      return;
+    }
+
     const ctx = {
       agentId,
       sessionId: params.sessionId,
@@ -1016,14 +1138,84 @@ export class AgentRuntime {
       args: policyArgs,
       backend,
       regulatoryMode: params.settings.regulatory.enabled,
-      origin: isChannelOrigin(params.origin)
-        ? params.origin
-        : isChannelOrigin(agentId)
-          ? agentId
-          : params.origin,
+      origin: params.agentContext.relay?.senderOrigin
+        ? params.agentContext.relay.senderOrigin
+        : isChannelOrigin(params.origin)
+          ? params.origin
+          : isChannelOrigin(agentId)
+            ? agentId
+            : params.origin,
     };
 
     const verdict = await this.cfg.policy.evaluate(ctx);
+    if (
+      params.agentContext.isolate &&
+      tool.requiredCapability &&
+      verdict.action !== "block"
+    ) {
+      const agentVerdict = params.agentContext.relay
+        ? evaluateAgentRelayedCapability(
+            params.settings,
+            params.agentContext.profile,
+            params.agentContext.relay.senderOrigin,
+            tool.requiredCapability,
+            policyArgs,
+            {
+              audit: this.cfg.policy.getAuditLog(),
+              sessionId: params.sessionId,
+            }
+          )
+        : evaluateAgentCapability(
+            params.settings,
+            params.agentContext.profile,
+            tool.requiredCapability,
+            policyArgs,
+            {
+              audit: this.cfg.policy.getAuditLog(),
+              sessionId: params.sessionId,
+              origin: params.origin,
+            }
+          );
+      if (!agentVerdict.allowed) {
+        const code = agentVerdict.code ?? "AGENT_CAPABILITY_DENIED";
+        const reason = agentVerdict.reason ?? "Agent capability denied.";
+        const classified = this.classifyAndAudit({
+          sessionId: params.sessionId,
+          agentId,
+          toolName: tool.name,
+          targetKey: this.targetKeyFor(tool.name, call.arguments),
+          input: { code, reason },
+        });
+        blockedTools.push({
+          toolName: tool.name,
+          code,
+          reason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
+        });
+        messages.push({
+          role: "tool",
+          toolCallId: call.id,
+          content: JSON.stringify({
+            blocked: true,
+            code,
+            reason,
+            failureClass: classified.failureClass,
+            fallback: classified.fallback,
+          }),
+        });
+        return;
+      }
+      if (agentVerdict.mode === "ask" && verdict.action === "allow") {
+        verdict.action = "require_approval";
+        verdict.approval = {
+          hookId: "agents.isolation",
+          capability: tool.requiredCapability,
+          summary: `Approve ${tool.requiredCapability} for agent '${agentId}'`,
+          riskLevel: "medium",
+        };
+      }
+    }
     const effectiveVerdict =
       tool.askOnly && verdict.action === "allow"
         ? {
@@ -1243,7 +1435,8 @@ export class AgentRuntime {
         argsSha256: executeArgs.proposal?.argsSha256,
         verificationTicket: executeArgs.ticket,
       };
-      const rawResult = await tool.execute(executeArgs.args, executeCtx);
+      const rewrittenArgs = this.rewriteAgentToolPaths(params, executeArgs.args);
+      const rawResult = await tool.execute(rewrittenArgs, executeCtx);
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       if (executeArgs.proposal && this.cfg.verifier) {
         await this.runPostCheck({

@@ -104,7 +104,7 @@ describe("gateway agents RPCs", () => {
     const listed = await c.rpc("agents.list");
     expect(
       (listed.result as { agents: Array<{ id: string }> }).agents.map((item) => item.id)
-    ).toEqual(["ops"]);
+    ).toEqual(["cron", "ops", "primary"]);
 
     const got = await c.rpc("agents.get", { id: "ops" });
     expect(got.result).toMatchObject({ id: "ops", skills: ["incident-notes"] });
@@ -153,7 +153,9 @@ describe("gateway agents RPCs", () => {
     const deleted = await c.rpc("agents.delete", { id: "ops" });
     expect(deleted.error).toBeUndefined();
     const afterDelete = await c.rpc("agents.list");
-    expect((afterDelete.result as { agents: unknown[] }).agents).toEqual([]);
+    expect(
+      (afterDelete.result as { agents: Array<{ id: string }> }).agents.map((item) => item.id)
+    ).toEqual(["cron", "primary"]);
 
     const audit = new AuditLog(path.join(workspace!, "vanta.db"));
     expect(audit.listAll().some((entry) => entry.code === "AGENT_PROFILE_CREATED")).toBe(
@@ -216,7 +218,7 @@ describe("gateway agents RPCs", () => {
     });
 
     const sent = await c.rpc("agents.send", {
-      fromAgentId: "alpha",
+      agentId: "alpha",
       toAgentId: "beta",
       payload: { text: "handoff" },
     });
@@ -246,7 +248,7 @@ describe("gateway agents RPCs", () => {
     expect(acked.result).toMatchObject({ id: messageId, status: "delivered" });
 
     const spoofed = await c.rpc("agents.send", {
-      fromAgentId: "alpha",
+      agentId: "alpha",
       toAgentId: "beta",
       payload: "spoof",
       origin: "user",

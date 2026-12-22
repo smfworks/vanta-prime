@@ -9,6 +9,7 @@ import {
 } from "@vanta-prime/backends";
 import type { MemoryStore } from "@vanta-prime/memory";
 import type { AuditLog, PolicyEngine } from "@vanta-prime/policy";
+import { systemAgentContext } from "@vanta-prime/runtime";
 import {
   SlotQueue,
   SubagentRunStore,
@@ -597,7 +598,11 @@ export class GeneralSubagentManager {
     try {
       const turn = await runtime.runTurn({
         sessionId: `${record.parentSessionId}:${record.id}`,
-        agentId: `subagent:${record.id}`,
+        agentContext: systemAgentContext({
+          agentId: `subagent:${record.id}`,
+          workspaceRoot: this.options.workspaceRoot,
+          settings: childPolicy.getSettings(),
+        }),
         userPrompt: [
           "You are a bounded subagent.",
           "Use only the tools provided. Do not spawn subagents or start persistent runs.",

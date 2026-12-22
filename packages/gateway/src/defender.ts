@@ -9,6 +9,7 @@ import type {
 } from "@vanta-prime/backends";
 import {
   AgentRuntime,
+  systemAgentContext,
   type IntegrityGuard,
   type LlmProvider,
 } from "@vanta-prime/runtime";
@@ -226,7 +227,11 @@ export function createDefenderRunner(
     const settings = ctx.policy.getSettings();
     const result = await runtime.runTurn({
       sessionId: `${ctx.run.parentSessionId}:${ctx.run.runId}`,
-      agentId: `defender:${ctx.run.runId}`,
+      agentContext: systemAgentContext({
+        agentId: `defender:${ctx.run.runId}`,
+        workspaceRoot: ctx.run.workspacePath,
+        settings,
+      }),
       userPrompt: [
         "You are a read-only defender subagent.",
         "Inspect the workspace and return JSON only:",

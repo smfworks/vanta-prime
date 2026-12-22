@@ -302,7 +302,10 @@ describe("WebSocketGatewayClient", () => {
           event.sessionId === sessionId || event.sessionId === "acp-spoof-session"
       );
       expect(acpEvents.length).toBeGreaterThan(0);
-      expect(acpEvents.every((event) => event.agentId === "acp")).toBe(true);
+      expect(
+        acpEvents.every((event) => event.agentId === "acp" || event.agentId === "primary")
+      ).toBe(true);
+      expect(acpEvents.some((event) => event.agentId === "cron")).toBe(false);
 
       const verify = (await client.request("audit.verify")) as { ok: boolean };
       expect(verify.ok).toBe(true);

@@ -13,6 +13,7 @@ import {
   type ChatMessage,
   type LlmCompletionRequest,
   type LlmProvider,
+  systemAgentContext,
 } from "../index.js";
 
 let dir: string;
@@ -65,6 +66,7 @@ describe("multi-turn conversation history", () => {
     const first = capturingProvider("Noted the archive window.");
     const runtime = buildRuntime(first.provider, settings);
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "hist-1",
       userPrompt: "Remember the archive window is Q3.",
       settings,
@@ -79,6 +81,7 @@ describe("multi-turn conversation history", () => {
       memory: store,
     });
     await followUp.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "hist-1",
       userPrompt: "What archive window did I mention?",
       settings,
@@ -111,16 +114,19 @@ describe("multi-turn conversation history", () => {
     const runtime = buildRuntime(provider, settings, { maxTurns: 2, maxChars: 10_000 });
 
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "hist-2",
       userPrompt: "first-turn-marker",
       settings,
     });
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "hist-2",
       userPrompt: "second-turn-marker",
       settings,
     });
     await runtime.runTurn({
+      agentContext: systemAgentContext({ agentId: "primary", workspaceRoot: dir, settings }),
       sessionId: "hist-2",
       userPrompt: "third-turn-marker",
       settings,

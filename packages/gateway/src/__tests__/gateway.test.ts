@@ -2927,9 +2927,16 @@ describe("server-stamped caller origin and websocket payload cap", () => {
         (event) => event.sessionId === `prompt-spoof-${spoof}`
       );
       expect(sessionEvents.length).toBeGreaterThan(0);
-      expect(sessionEvents.every((event) => event.agentId === "operator")).toBe(
-        true
-      );
+      expect(
+        sessionEvents.every(
+          (event) => event.agentId === "operator" || event.agentId === "primary"
+        )
+      ).toBe(true);
+      expect(
+        sessionEvents.some((event) =>
+          SPOOFED_ORIGINS.includes(event.agentId as (typeof SPOOFED_ORIGINS)[number])
+        )
+      ).toBe(false);
     }
 
     const verify = await c.rpc("audit.verify");
@@ -3023,7 +3030,10 @@ describe("server-stamped caller origin and websocket payload cap", () => {
       (event) => event.sessionId === "acp-origin-session"
     );
     expect(acpEvents.length).toBeGreaterThan(0);
-    expect(acpEvents.every((event) => event.agentId === "acp")).toBe(true);
+    expect(
+      acpEvents.every((event) => event.agentId === "acp" || event.agentId === "primary")
+    ).toBe(true);
+    expect(acpEvents.some((event) => event.agentId === "verifier")).toBe(false);
 
     const headerAcp = await connect(TOKEN, {
       headers: { "X-Vanta-Caller": "acp" },

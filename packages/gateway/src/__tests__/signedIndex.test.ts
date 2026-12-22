@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuditLog } from "@vanta-prime/policy";
 import {
+  digestSkillDirectory,
   generateIndexKeyPair,
   signIndex,
   type SignedIndexPayload,
@@ -160,9 +161,31 @@ describe("gateway index and skills.import RPCs", () => {
 
     const source = path.join(workspace!, "library");
     writeSkill(source, "release-notes");
+    const skillDigest = digestSkillDirectory(path.join(source, "release-notes"));
+    const importEnvelope = signIndex(
+      {
+        version: 1,
+        indexId: "gateway-import-index",
+        publishedAt: "2026-12-22T00:00:00.000Z",
+        entries: [
+          {
+            id: "release-notes",
+            kind: "skill",
+            version: "1.0.0",
+            sha256: skillDigest,
+            declaredCapabilities: [],
+            relativePath: "release-notes",
+            metadata: {},
+          },
+        ],
+      },
+      pair.keyId,
+      pair.privateKeyPem
+    );
     const imported = await c.rpc("skills.import", {
       sourceDir: source,
       targetDir: path.join(workspace!, "skills"),
+      envelope: importEnvelope,
     });
     expect(imported.error).toBeUndefined();
     expect(imported.result).toMatchObject({ ok: true });

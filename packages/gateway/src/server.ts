@@ -25,6 +25,7 @@ import {
   SETTINGS_UPDATED_CODE,
   SettingsValidationError,
   createSelfModifyTicket,
+  effectiveRegulatory,
   hashSelfModifyArgs,
   type ApprovalMode,
   type CallerOrigin,
@@ -49,6 +50,7 @@ import {
 import {
   ObservabilityStore,
   agentIdFromRpcParams,
+  allowlistRpcAttributes,
   componentForRpc,
   isObservabilityError,
   runIdFromRpcParams,
@@ -62,6 +64,7 @@ import {
   SKILL_NAME_REGEX,
   SkillRegistry,
   defaultIndexTrustStorePath,
+  digestSkillDirectory,
   importSkillLibrary,
   isSkillLayer,
   parseSkillMarkdown,
@@ -71,6 +74,12 @@ import {
   type IndexArtifactInput,
   type SkillSummary,
 } from "@vanta-prime/skills";
+import {
+  contextForProfile,
+  ensureSystemAgentProfiles,
+  relayPromptFor,
+  resolvePromptAgent,
+} from "./agentTurn.js";
 import { listImportedSkills } from "./importedSkills.js";
 import {
   gatewayApiVersionInfo,
@@ -104,6 +113,7 @@ import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
   registerSkillTools,
+  systemAgentContext,
   type LlmProvider,
   type ChatContentPart,
   type RunTurnResult,
@@ -291,6 +301,7 @@ export interface GatewayHandle {
   policy: PolicyEngine;
   getSettings(): VantaSecuritySettings;
   getIntegrityStatus(): IntegrityCheckResult;
+  rpcMethods: string[];
   close(): Promise<void>;
 }
 
@@ -589,6 +600,7 @@ export async function createGateway(
   const artifactStore = new ArtifactStore({ workspaceRoot, audit });
   const channelRuntime: { manager?: ChannelManager } = {};
   const agentStore = new AgentProfileStore({ workspaceRoot, audit });
+  ensureSystemAgentProfiles(agentStore, workspaceRoot);
   const agentRouter = new AgentRouter({ store: agentStore, audit });
   const indexTrust = new IndexTrustStore({
     storePath: defaultIndexTrustStorePath(workspaceRoot),
@@ -715,6 +727,49 @@ export async function createGateway(
       }
     },
   });
+
+  const consumeRelayedMessage = async (message: {
+    id: string;
+    toAgentId: string;
+    origin: string;
+    correlationId: string;
+    payload: unknown;
+    status: string;
+  }): Promise<void> => {
+    if (message.status !== "queued") return;
+    const profile = agentStore.require(message.toAgentId);
+    const sessionId = `relay_${message.id}`;
+    await runtime.runTurn({
+      sessionId,
+      agentContext: contextForProfile({
+        store: agentStore,
+        profile,
+        backendWorkspaceRoot: workspaceRoot,
+        relay: {
+          senderOrigin: message.origin,
+          messageId: message.id,
+          correlationId: message.correlationId,
+        },
+      }),
+      userPrompt: relayPromptFor(message as never),
+      settings,
+      origin: message.origin,
+      approvalSource: "agents.relay",
+      requestApproval: (req) =>
+        approvals.request({
+          ...req,
+          agentId: profile.id,
+          sessionId,
+          backend: approvalBackendForRequest(req.toolName, req.args),
+          source: "agents.relay",
+        }),
+    });
+    try {
+      agentBus.ack(message.id, { agentId: message.toAgentId });
+    } catch {
+      // Delivery ack is best-effort after the relayed turn.
+    }
+  };
 
   const localBackend = new LocalBackend();
   await localBackend.init(workspaceRoot);
@@ -1463,9 +1518,10 @@ export async function createGateway(
     async (job) => {
       const jobSettings: VantaSecuritySettings = {
         ...settings,
-        regulatory: { ...settings.regulatory, enabled: job.regulatoryMode },
+        regulatory: effectiveRegulatory(settings.regulatory, job.regulatoryMode),
       };
       const sessionId = `cron_${job.id}`;
+      const cronProfile = agentStore.require("cron");
       const result = await enqueueSessionTurn(sessionId, async (controller) => {
         if (controller.signal.aborted) {
           return cancelledTurnResult();
@@ -1473,7 +1529,11 @@ export async function createGateway(
         assertIntegrityReady("cron");
         return runtime.runTurn({
           sessionId,
-          agentId: "cron",
+          agentContext: contextForProfile({
+            store: agentStore,
+            profile: cronProfile,
+            backendWorkspaceRoot: workspaceRoot,
+          }),
           userPrompt: job.prompt,
           settings: jobSettings,
           approvalSource: "cron.execute",
@@ -1537,6 +1597,7 @@ export async function createGateway(
           ? fromRegistry
           : settings.regulatory.validatedSources;
       },
+      regulatoryFloor: () => settings.regulatory.enabled,
       approval: (req) =>
         approvals.request({
           toolName: req.toolName,
@@ -2616,6 +2677,7 @@ export async function createGateway(
         patch.blockedPathPatterns = params.blockedPathPatterns;
       }
       if ("providers" in params) patch.providers = params.providers;
+      if ("skills" in params) patch.skills = params.skills;
       if (Object.keys(patch).length === 0) {
         sendError(ws, id, -32602, "No updatable settings field provided.");
         return;
@@ -3058,7 +3120,15 @@ export async function createGateway(
 
     "agents.send"(ws, id, params) {
       try {
-        sendResult(ws, id, agentBus.send(params));
+        const authenticatedAgentId =
+          typeof params.agentId === "string" ? params.agentId.trim() : "";
+        if (!authenticatedAgentId) {
+          sendError(ws, id, -32602, "Authenticated agentId is required.");
+          return;
+        }
+        const sent = agentBus.sendAs(authenticatedAgentId, params);
+        sendResult(ws, id, sent);
+        void consumeRelayedMessage(sent).catch(() => undefined);
       } catch (err: unknown) {
         sendAgentError(ws, id, err, "agents.send failed.");
       }
@@ -3106,14 +3176,13 @@ export async function createGateway(
         return;
       }
       try {
-        sendResult(
-          ws,
-          id,
-          agentBus.ack(messageId, {
-            agentId:
-              typeof params.agentId === "string" ? params.agentId.trim() : undefined,
-          })
-        );
+        const ackAgentId =
+          typeof params.agentId === "string" ? params.agentId.trim() : "";
+        if (!ackAgentId) {
+          sendError(ws, id, -32602, "Authenticated agentId is required.");
+          return;
+        }
+        sendResult(ws, id, agentBus.ack(messageId, { agentId: ackAgentId }));
       } catch (err: unknown) {
         sendAgentError(ws, id, err, "agents.messages.ack failed.");
       }
@@ -3327,6 +3396,37 @@ export async function createGateway(
               : undefined,
         });
         sendResult(ws, id, result);
+        const inboundText =
+          typeof (result as { text?: unknown }).text === "string"
+            ? ((result as { text: string }).text)
+            : typeof params.text === "string"
+              ? params.text
+              : "";
+        if (inboundText.trim()) {
+          try {
+            const routed = agentRouter.resolve({
+              origin: `channel:${channelId}`,
+              channelId,
+              text: inboundText,
+            });
+            void runtime
+              .runTurn({
+                sessionId: `channel_${channelId}`,
+                agentContext: contextForProfile({
+                  store: agentStore,
+                  profile: routed.profile,
+                  backendWorkspaceRoot: workspaceRoot,
+                }),
+                userPrompt: inboundText,
+                settings,
+                origin: `channel:${channelId}`,
+                approvalSource: "channels.ingestInbound",
+              })
+              .catch(() => undefined);
+          } catch {
+            // No matching route: inbound ingest stays advisory unless a route exists.
+          }
+        }
       } catch (err: unknown) {
         const message =
           err instanceof ChannelError
@@ -4048,7 +4148,25 @@ export async function createGateway(
         return;
       }
       const sessionId = parsedSession.sessionId;
+      const promptProfile = resolvePromptAgent({
+        store: agentStore,
+        router: agentRouter,
+        workspaceRoot,
+        origin: originFor(ws),
+        agentId: typeof params.agentId === "string" ? params.agentId.trim() : undefined,
+        topic: typeof params.topic === "string" ? params.topic : undefined,
+        intent: typeof params.intent === "string" ? params.intent : undefined,
+        text: prompt,
+      });
       const agentId = originFor(ws);
+      const promptContext = contextForProfile({
+        store: agentStore,
+        profile: promptProfile,
+        backendWorkspaceRoot: workspaceRoot,
+      });
+      if (promptProfile.id === "primary") {
+        promptContext.agentId = originFor(ws);
+      }
       const runHumanTurn = async (controller: AbortController) => {
         if (controller.signal.aborted) {
           return cancelledTurnResult();
@@ -4056,7 +4174,7 @@ export async function createGateway(
         assertIntegrityReady("agent.prompt");
         return runtime.runTurn({
           sessionId,
-          agentId,
+          agentContext: promptContext,
           userPrompt: prompt,
           ...(userParts.length ? { userParts } : {}),
           settings,
@@ -4635,10 +4753,50 @@ export async function createGateway(
         return;
       }
       try {
+        const requireSignedIndex = settings.skills.requireSignedIndex !== false;
+        let verifiedEntries;
+        if (requireSignedIndex) {
+          const verified = verifySignedIndex(params.envelope ?? params.index, indexTrust, {
+            requireSigned: true,
+            audit,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          });
+          if (!verified.ok) {
+            sendError(ws, id, -32000, `${verified.code}: ${verified.reason}`);
+            return;
+          }
+          verifiedEntries = verified.verifiedEntries;
+          const sourceResolved = path.resolve(sourceDir);
+          for (const entry of verifiedEntries) {
+            const skillDir = path.join(
+              sourceResolved,
+              entry.relativePath ?? entry.id
+            );
+            if (fs.existsSync(path.join(skillDir, "SKILL.md"))) {
+              try {
+                const digest = digestSkillDirectory(skillDir);
+                if (digest.toLowerCase() !== entry.sha256.toLowerCase()) {
+                  sendError(
+                    ws,
+                    id,
+                    -32000,
+                    `INDEX_DIGEST_MISMATCH: skill '${entry.id}' digest does not match the signed index.`
+                  );
+                  return;
+                }
+              } catch {
+                // Path-escape and unreadable trees are rejected by importSkillLibrary.
+              }
+            }
+          }
+        }
         const report = await importSkillLibrary(path.resolve(sourceDir), targetResolved, {
           dryRun: params.dryRun === true,
           overwrite: params.overwrite === true,
-          strict: params.strict === true,
+          strict: params.strict !== false,
+          requireSignedIndex,
+          verifiedEntries,
           audit,
           sessionId: "gateway",
           agentId: originFor(ws),
@@ -4709,7 +4867,10 @@ export async function createGateway(
         ? (params.artifacts as IndexArtifactInput[])
         : undefined;
       const result = verifySignedIndex(envelope, indexTrust, {
-        requireSigned: params.requireSigned === true,
+        requireSigned:
+          params.requireSigned === false
+            ? settings.skills.requireSignedIndex === false
+            : true,
         artifacts,
         artifactRoot:
           typeof params.artifactRoot === "string" ? params.artifactRoot : undefined,
@@ -5560,10 +5721,7 @@ export async function createGateway(
             agentId,
             component: componentForRpc(request.method),
             operation: request.method,
-            attributes: {
-              method: request.method,
-              params,
-            },
+            attributes: allowlistRpcAttributes(request.method, params),
           });
         } catch {
           started = null;
@@ -5674,6 +5832,7 @@ export async function createGateway(
     policy,
     getSettings: () => settings,
     getIntegrityStatus: () => currentIntegrityStatus(),
+    rpcMethods: Object.keys(handlers),
     close,
   };
 }
