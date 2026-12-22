@@ -98,7 +98,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
 
     await gotoRoute(page, "chat");
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Read notes.txt");
-    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
 
     const pending = page.locator("#approval-banner");
     await pending.waitFor({ state: "visible", timeout: 10000 });
@@ -126,6 +126,9 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     expect(await page.locator("#stream").getByText(FINAL_OUTPUT).count()).toBe(1);
     expect(await roles.first().innerText()).toMatch(/^You/);
     expect(await roles.last().innerText()).toContain(FINAL_OUTPUT);
+    const step = page.locator('#stream [data-tool-step="fs_read"]');
+    expect(await step.getAttribute("data-state")).toBe("completed");
+    expect(await step.innerText()).toMatch(/Read notes\.txt[\s\S]*approved/);
 
     await gotoRoute(page, "activity/audit");
     await page.getByText("APPROVAL_GRANTED", { exact: false }).first().waitFor({
@@ -267,7 +270,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
       timeout: 10000,
     });
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("alpha session unique-aaa");
-    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.getByText("echo:alpha session unique-aaa", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -280,7 +283,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
 
     await page.getByRole("button", { name: "New session" }).click();
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("beta session unique-bbb");
-    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.getByText("echo:beta session unique-bbb", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -313,7 +316,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     });
 
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("STREAMTEST please");
-    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.getByLabel("Streaming assistant response").waitFor({
       state: "visible",
       timeout: 10000,
@@ -336,7 +339,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     });
 
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("HANGTEST please");
-    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.getByText("HANGING", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -485,7 +488,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
 
     await gotoRoute(page, "chat");
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Write draft.txt");
-    await page.getByRole("button", { name: /Execute/i }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
 
     const banner = page.locator("#approval-banner");
     await banner.waitFor({ state: "visible", timeout: 10000 });

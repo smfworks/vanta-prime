@@ -204,3 +204,57 @@ textarea::placeholder {
     scroll-behavior: auto !important;
   }
 }
+
+/* Assistant markdown ---------------------------------------------------- */
+
+.vp-markdown > * + * {
+  margin-top: 0.75rem;
+}
+
+.vp-markdown :where(ul, ol) {
+  padding-left: 1.5rem;
+}
+
+.vp-markdown ul {
+  list-style: disc;
+}
+
+.vp-markdown ol {
+  list-style: decimal;
+}
+
+.vp-markdown li + li,
+.vp-markdown li > :where(ul, ol) {
+  margin-top: 0.25rem;
+}
+
+.vp-markdown .contains-task-list {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+
+.vp-markdown blockquote {
+  border-left: 3px solid var(--vp-border);
+  color: var(--vp-text-secondary);
+  padding-left: 0.875rem;
+}
+
+.vp-markdown hr {
+  border-color: var(--vp-border);
+}
+
+.vp-markdown table {
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.vp-markdown :where(th, td) {
+  border: 1px solid var(--vp-border);
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+}
+
+.vp-markdown th {
+  background: var(--vp-raised);
+  font-weight: 600;
+}

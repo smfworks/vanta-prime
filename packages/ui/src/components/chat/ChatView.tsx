@@ -1,0 +1,300 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { runningTurn, type PromptInput, type SessionChat } from "../../chatStore.js";
+import { SUGGESTIONS } from "../../chatFormat.js";
+import type { SettingsShape } from "../../types.js";
+import { IconFolder, IconSliders } from "../icons.js";
+import { Button, EmptyState } from "../primitives.js";
+import { Composer, type AgentOption } from "./Composer.js";
+import { Inspector, type InspectorTab, type StepSelection } from "./Inspector.js";
+import { MessageTurn } from "./MessageTurn.js";
+
+const NEAR_BOTTOM_PX = 80;
+
+function StarterSuggestions({
+  settings,
+  sourceCount,
+  onPick,
+}: {
+  settings: SettingsShape | null;
+  sourceCount: number;
+  onPick: (text: string) => void;
+}) {
+  const needsSources = settings?.regulatory.enabled && sourceCount === 0;
+  return (
+    <EmptyState title="Ready for your first task">
+      {needsSources ? (
+        <p className="mb-3">
+          Regulatory Mode is on, but there are no validated sources to cite.{" "}
+          <a href="#/library/sources" className="text-vp-electric underline">
+            Add a source
+          </a>{" "}
+          first.
+        </p>
+      ) : null}
+      <ul className="space-y-2">
+        {SUGGESTIONS.map(({ text, capability }) => {
+          const off = capability && !settings?.capabilities[capability.key]?.enabled;
+          return (
+            <li key={text}>
+              <Button size="sm" disabled={Boolean(off)} onClick={() => onPick(text)}>
+                {text}
+              </Button>
+              {off ? (
+                <p className="mt-1 text-xs">
+                  Needs “{capability.label}”, which is off.{" "}
+                  <a href="#/settings/capabilities" className="text-vp-electric underline">
+                    Turn it on in Settings
+                  </a>
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </EmptyState>
+  );
+}
+
+export function ChatView({
+  sessionId,
+  title,
+  chat,
+  loading,
+  online,
+  settings,
+  sourceCount,
+  posture,
+  agents,
+  visionReady,
+  notice,
+  renderSessions,
+  onDraft,
+  onSend,
+  onStop,
+  onDismissFailure,
+  onRespond,
+}: {
+  sessionId: string;
+  title: string;
+  chat: SessionChat;
+  /** The saved transcript has not arrived yet. */
+  loading: boolean;
+  online: boolean;
+  settings: SettingsShape | null;
+  sourceCount: number;
+  posture: string;
+  agents: AgentOption[];
+  visionReady: boolean;
+  /** Approvals and load errors, shown above the conversation. */
+  notice: ReactNode;
+  renderSessions: (close: () => void) => ReactNode;
+  onDraft: (patch: Partial<PromptInput>) => void;
+  onSend: (input: PromptInput) => void;
+  onStop: () => void;
+  onDismissFailure: () => void;
+  onRespond: (approvalId: string, approved: boolean) => void;
+}) {
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [tab, setTab] = useState<InspectorTab>("step");
+  const [selection, setSelection] = useState<StepSelection | null>(null);
+  const [away, setAway] = useState(false);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const following = useRef(true);
+  const lastTop = useRef(0);
+  const { turns } = chat;
+  const running = runningTurn(chat);
+
+  function follow(): void {
+    following.current = true;
+    setAway(false);
+    const node = scroller.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }
+
+  useLayoutEffect(() => {
+    follow();
+    setSelection(null);
+  }, [sessionId]);
+
+  // New output moves the view only when the reader is already at the end.
+  useLayoutEffect(() => {
+    if (following.current) follow();
+  }, [turns]);
+
+  useEffect(() => {
+    if (!sessionsOpen && !inspectorOpen) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (sessionsOpen) setSessionsOpen(false);
+      else setInspectorOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sessionsOpen, inspectorOpen]);
+
+  // Stable callbacks keep finished turns from rendering again on every token.
+  const respond = useRef(onRespond);
+  respond.current = onRespond;
+  const handleRespond = useCallback(
+    (id: string, approved: boolean) => respond.current(id, approved),
+    []
+  );
+  const openTab = useCallback((next: InspectorTab) => {
+    setTab(next);
+    setInspectorOpen(true);
+  }, []);
+  const inspect = useCallback(
+    (turnId: string, stepId: string) => {
+      setSelection({ turnId, stepId });
+      openTab("step");
+    },
+    [openTab]
+  );
+
+  return (
+    <div className="flex h-[calc(100dvh-10rem)] min-h-[26rem] flex-col gap-3 lg:h-[calc(100dvh-6.5rem)]">
+      {notice}
+      <div
+        className={`grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-5 lg:grid-cols-[16rem_minmax(0,1fr)] ${
+          inspectorOpen ? "xl:grid-cols-[14rem_minmax(0,1fr)_19rem]" : ""
+        }`}
+      >
+        {/* One instance: a sidebar on wide screens, a drawer on narrow ones. */}
+        <div
+          role={sessionsOpen ? "dialog" : undefined}
+          aria-label={sessionsOpen ? "Sessions drawer" : undefined}
+          className={
+            sessionsOpen
+              ? "fixed inset-0 z-50 flex lg:static lg:z-auto lg:block lg:min-h-0"
+              : "hidden min-h-0 lg:block"
+          }
+        >
+          {sessionsOpen ? (
+            <button
+              type="button"
+              aria-label="Close sessions"
+              onClick={() => setSessionsOpen(false)}
+              className="absolute inset-0 bg-black/60 lg:hidden"
+            />
+          ) : null}
+          <div className="vp-scroll relative h-full w-[min(20rem,88vw)] overflow-y-auto bg-vp-surface lg:w-auto lg:bg-transparent">
+            {renderSessions(() => setSessionsOpen(false))}
+          </div>
+        </div>
+
+        <section
+          id="stream"
+          aria-label="Conversation"
+          className="vp-panel relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px]"
+        >
+          <div className="flex shrink-0 items-center gap-2 border-b border-vp-border px-3 py-2 sm:px-5">
+            <span className="lg:hidden">
+              <Button size="sm" onClick={() => setSessionsOpen(true)}>
+                <IconFolder /> Sessions
+              </Button>
+            </span>
+            <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>
+            {running ? (
+              <span className="flex shrink-0 items-center gap-2 text-xs text-vp-electric">
+                <span aria-hidden="true" className="vp-run-indicator h-2 w-2 rounded-full" />
+                <span className="sr-only sm:not-sr-only">Running</span>
+              </span>
+            ) : null}
+            <Button
+              size="sm"
+              aria-expanded={inspectorOpen}
+              onClick={() => setInspectorOpen((open) => !open)}
+            >
+              <IconSliders /> Inspector
+            </Button>
+          </div>
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={scroller}
+              data-chat-scroller
+              onScroll={(event) => {
+                const node = event.currentTarget;
+                const near =
+                  node.scrollHeight - node.scrollTop - node.clientHeight < NEAR_BOTTOM_PX;
+                // Growing content also changes the distance, so only a move up stops following.
+                if (near) following.current = true;
+                else if (node.scrollTop < lastTop.current) following.current = false;
+                lastTop.current = node.scrollTop;
+                setAway(!near && !following.current);
+              }}
+              className="vp-scroll h-full overflow-y-auto px-3 py-4 sm:px-5"
+            >
+              <div className="mx-auto max-w-[760px] space-y-8">
+                {turns.map((turn) => (
+                  <MessageTurn
+                    key={turn.id}
+                    turn={turn}
+                    selectedStepId={
+                      inspectorOpen && selection?.turnId === turn.id ? selection.stepId : undefined
+                    }
+                    onInspect={inspect}
+                    onOpenTab={openTab}
+                    onRespond={handleRespond}
+                  />
+                ))}
+                {turns.length === 0 ? (
+                  loading ? (
+                    <p className="text-sm text-vp-muted">Loading conversation…</p>
+                  ) : (
+                    <StarterSuggestions
+                      settings={settings}
+                      sourceCount={sourceCount}
+                      onPick={(text) => onDraft({ text })}
+                    />
+                  )
+                ) : null}
+              </div>
+            </div>
+            {away ? (
+              <Button
+                size="sm"
+                onClick={follow}
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-vp-elevated"
+              >
+                Jump to latest
+              </Button>
+            ) : null}
+          </div>
+          <Composer
+            key={sessionId}
+            draft={chat.draft}
+            failedSend={chat.failedSend}
+            online={online}
+            running={running !== undefined}
+            sending={running?.local === true}
+            stopping={running?.stopping === true}
+            posture={posture}
+            agents={agents}
+            visionReady={visionReady}
+            regulatoryOn={settings?.regulatory.enabled === true}
+            onDraft={onDraft}
+            onSend={(input) => {
+              follow();
+              onSend(input);
+            }}
+            onStop={onStop}
+            onDismissFailure={onDismissFailure}
+          />
+        </section>
+
+        {inspectorOpen ? (
+          <div className="fixed inset-y-0 right-0 z-40 w-[min(22rem,92vw)] bg-vp-surface xl:static xl:z-auto xl:min-h-0 xl:w-auto">
+            <Inspector
+              turns={turns}
+              tab={tab}
+              selection={selection}
+              onTab={setTab}
+              onClose={() => setInspectorOpen(false)}
+            />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

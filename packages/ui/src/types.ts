@@ -57,21 +57,53 @@ export interface CronShape {
 
 export type VerdictChip = "PASS" | "REPAIRED" | "FAIL" | "POST-CHECK FAIL";
 
-export interface StreamItem {
-  id: number;
-  kind: "info" | "block" | "delivery" | "error" | "verdict";
-  text: string;
-  /** Epoch milliseconds, used to place the event in the conversation. */
-  at: number;
-  chip?: VerdictChip;
+export interface BlockedToolShape {
+  toolName: string;
+  code: string;
+  reason: string;
+}
+
+export interface ToolErrorShape {
+  toolName: string;
+  message: string;
+}
+
+export interface VerificationShape {
+  proposalId?: string;
+  parentProposalId?: string;
+  toolName: string;
+  /** pass, repaired, fail, exhausted or post_check_fail. */
+  status: string;
+  reasons: string[];
+}
+
+export interface TurnUsageShape {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  estimated?: boolean;
+}
+
+export interface CitationShape {
+  handle: string;
+  sourceId: string;
+  title: string;
+  uri: string;
+  version: string;
+  location: string;
 }
 
 export interface PromptResult {
   output: string;
   regulatoryPassed?: boolean;
-  blockedTools?: Array<{ toolName: string; code: string; reason: string }>;
+  blockedTools?: BlockedToolShape[];
+  toolErrors?: ToolErrorShape[];
   cancelled?: boolean;
   stopReason?: string;
+  durationMs?: number;
+  usage?: TurnUsageShape;
+  verifications?: VerificationShape[];
+  manifest?: { citations?: CitationShape[] };
 }
 
 export interface TranscriptEntry {

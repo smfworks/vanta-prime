@@ -1105,6 +1105,61 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     expect(toolMessages[0]).not.toContain(TOKEN);
   });
 
+  it("scrubs secrets from agent.tool start arguments without changing the call", async () => {
+    // Assembled at run time so secret scanners do not flag this file.
+    const apiKey = ["sk", "a1b2c3d4".repeat(4)].join("-");
+    const body = `gateway=${TOKEN}\nkey ${apiKey}\n`;
+    let call = 0;
+    const provider: LlmProvider = {
+      id: "mock",
+      async complete() {
+        if (call++ > 0) return { content: "written", toolCalls: [] };
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "tc-scrub",
+              name: "fs_write",
+              arguments: {
+                path: "config.txt",
+                content: body,
+                password: "short-pw",
+                nested: { list: [`Bearer ${"z".repeat(24)}`, 7, true, null] },
+              },
+            },
+          ],
+        };
+      },
+    };
+    await restart({ provider, model: "mock-model" });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("agent.prompt", { sessionId: "web-scrub", prompt: "write the config" });
+
+    const start = c.events
+      .map((event) => event.params ?? {})
+      .find((params) => params.event === "agent.tool" && params.phase === "start");
+    expect(start).toEqual({
+      event: "agent.tool",
+      sessionId: "web-scrub",
+      phase: "start",
+      toolCallId: "tc-scrub",
+      toolName: "fs_write",
+      args: {
+        path: "config.txt",
+        content: "gateway=[REDACTED]\nkey [REDACTED]\n",
+        password: "[REDACTED]",
+        nested: { list: ["Bearer [REDACTED]", 7, true, null] },
+      },
+    });
+    // The tool itself still ran with the original content.
+    expect(fs.readFileSync(path.join(workspace, "config.txt"), "utf8")).toBe(body);
+  });
+
   it("shows a diff preview for fs_write approvals and skips writes when denied", async () => {
     fs.writeFileSync(path.join(workspace, "draft.txt"), "old\n");
     const toolMessages: string[] = [];

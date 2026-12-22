@@ -20,6 +20,7 @@ import {
   listProviderRoles,
   listPosturePresets,
   stampConnectionOrigin,
+  redactSettingsValue,
   scrubSecrets,
   verifyRegulatoryOutput,
   SETTINGS_UPDATED_CODE,
@@ -4279,7 +4280,8 @@ export async function createGateway(
                 phase: "start",
                 toolCallId: call.id,
                 toolName: call.name,
-                args: call.arguments,
+                // Observers get a scrubbed copy. The tool still receives the original.
+                args: redactSettingsValue(call.arguments, redactionSecrets),
               });
             },
             beforeToolExecute: ({ call }) => {

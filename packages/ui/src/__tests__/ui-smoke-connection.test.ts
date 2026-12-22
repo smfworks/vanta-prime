@@ -113,12 +113,12 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console connection", () => {
     await signIn(page);
     const input = page.getByPlaceholder("Give Vanta Prime a task…");
     await input.fill("before the restart");
-    await page.getByRole("button", { name: "Execute" }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.locator("#stream").getByText("echo:before the restart").waitFor({ state: "visible", timeout: 10_000 });
 
     hold = true;
     await input.fill("lost in transit");
-    await page.getByRole("button", { name: "Execute" }).click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.getByLabel("Streaming assistant response").waitFor({ state: "visible" });
     await first.close();
     await waitForConnection(page, "reconnecting");
