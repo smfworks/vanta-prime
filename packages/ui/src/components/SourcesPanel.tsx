@@ -37,10 +37,10 @@ export function SourcesPanel({
         <SectionTitle
           icon={<IconDatabase />}
           kicker="Regulatory evidence"
-          title="Validated Sources"
+          title="Sources"
           meta={`${sources.length} registered`}
         />
-        <span className="rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-vp-muted">
+        <span className="rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-1 text-xs text-vp-muted">
           SHA-256 · FTS5
         </span>
       </div>
@@ -53,7 +53,7 @@ export function SourcesPanel({
             <div className="mt-3 text-xs font-medium text-vp-text">
               No sources registered
             </div>
-            <div className="mt-1 text-[11px] text-vp-muted">
+            <div className="mt-1 text-xs text-vp-muted">
               Regulatory Mode holds the agent until evidence is
               validated.
             </div>
@@ -65,14 +65,14 @@ export function SourcesPanel({
                 key={s.id}
                 className="flex items-start gap-3 rounded-xl border border-vp-border/80 bg-vp-void/35 p-3 transition hover:border-vp-electric/30"
               >
-                <span className="mt-0.5 rounded-md border border-vp-electric/30 bg-vp-electric/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-vp-electric">
+                <span className="mt-0.5 rounded-md border border-vp-electric/30 bg-vp-electric/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-vp-electric">
                   {s.id}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-vp-text">
                     {s.title}
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[9px] text-vp-muted/80">
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs text-vp-muted">
                     <span>v{s.version}</span>
                     <span className="text-vp-border">/</span>
                     <span>{s.sha256.slice(0, 12)}…</span>
@@ -102,13 +102,13 @@ export function SourcesPanel({
           onSubmit={onIngest}
           className="mt-5 space-y-3 rounded-xl border border-vp-border/70 bg-vp-void/35 p-4"
         >
-          <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-vp-muted">
+          <div className="flex items-center gap-2 text-xs font-semibold text-vp-muted">
             <IconPlus className="h-3.5 w-3.5 text-vp-electric" />
             Register source
           </div>
           <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-6">
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Title
               </span>
               <input
@@ -119,7 +119,7 @@ export function SourcesPanel({
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 URI
               </span>
               <input
@@ -130,7 +130,7 @@ export function SourcesPanel({
               />
             </label>
             <label className="block sm:col-span-2">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Version
               </span>
               <input
@@ -141,7 +141,7 @@ export function SourcesPanel({
               />
             </label>
             <label className="block sm:col-span-6">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Source text
               </span>
               <textarea
@@ -154,7 +154,7 @@ export function SourcesPanel({
             </label>
           </div>
           <div className="flex items-center justify-between gap-3">
-            <span className="font-mono text-[9px] uppercase tracking-wider text-vp-muted/70">
+            <span className="text-xs text-vp-muted">
               Writes are policy-gated.
             </span>
             <button

@@ -1,110 +1,167 @@
-import { Backdrop } from "./primitives.js";
-import { IconArrowRight, IconKey, IconLock } from "./icons.js";
+import { useState } from "react";
+import { isLocalGateway, normalizeGatewayAddress, type GatewayConnectionError } from "../gateway.js";
+import { IconArrowRight } from "./icons.js";
+import { Badge, Button } from "./primitives.js";
+
+function ConnectionProblem({
+  error,
+  gateway,
+}: {
+  error: GatewayConnectionError;
+  gateway: string;
+}) {
+  if (error.kind === "unauthorized") {
+    return (
+      <>
+        <p className="font-semibold">The gateway rejected this token (401)</p>
+        <p className="mt-1 text-vp-muted">
+          The gateway is running, but this is not its current token. Copy the token again and
+          retry.
+        </p>
+      </>
+    );
+  }
+  return (
+    <>
+      <p className="font-semibold">{error.message}</p>
+      <p className="mt-1 text-vp-muted">Check both of these, then retry:</p>
+      <ul className="mt-1 list-disc space-y-1 pl-5 text-vp-muted">
+        <li>
+          The gateway is running and reachable at{" "}
+          <span className="break-all font-mono text-xs text-vp-text">{gateway}</span>.
+        </li>
+        <li>
+          The gateway allows this page&apos;s origin,{" "}
+          <span className="break-all font-mono text-xs text-vp-text">
+            {window.location.origin}
+          </span>
+          . Loopback origins are always allowed; add others to{" "}
+          <span className="font-mono text-xs text-vp-text">VANTA_ALLOWED_ORIGINS</span>.
+        </li>
+      </ul>
+    </>
+  );
+}
 
 export function ConnectionGate({
-  tokenInput,
-  onTokenInput,
-  onSubmit,
+  gateway,
+  initialToken,
+  connecting,
+  error,
+  onConnect,
 }: {
-  tokenInput: string;
-  onTokenInput: (value: string) => void;
-  onSubmit: (token: string) => void;
+  /** The resolved address that will be, or was, used. */
+  gateway: string;
+  initialToken: string;
+  connecting: boolean;
+  error: GatewayConnectionError | null;
+  onConnect: (gateway: string, token: string) => void;
 }) {
+  const [token, setToken] = useState(initialToken);
+  const [address, setAddress] = useState(gateway);
+  const resolved = normalizeGatewayAddress(address);
+
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-vp-void p-5 text-vp-text">
-      <Backdrop />
-      <div className="relative z-10 w-full max-w-md">
-        <div className="mb-8 flex flex-col items-center text-center">
-          <div className="relative mb-5">
-            <div className="vp-hero-halo absolute -inset-6 rounded-full" />
-            <div className="vp-orb-sm relative h-14 w-14 rounded-full" />
-          </div>
-          <div className="text-[10px] font-semibold uppercase tracking-[0.32em] text-vp-electric">
-            SMF Works
-          </div>
-          <h1 className="mt-2 text-3xl font-semibold tracking-[-0.04em]">
-            Vanta{" "}
-            <span className="bg-gradient-to-r from-vp-electric to-vp-deep bg-clip-text text-transparent">
-              Prime
-            </span>
-          </h1>
-          <p className="mt-2 max-w-sm text-sm leading-6 text-vp-muted">
-            Local-first agent operations, sealed behind a bearer token.
-          </p>
+    <div className="vp-connect-glow flex min-h-dvh items-center justify-center bg-vp-void p-4 text-vp-text">
+      <div className="w-full max-w-md">
+        <div className="mb-6 flex items-center justify-center gap-3">
+          <div
+            aria-hidden="true"
+            className="vp-mark h-9 w-9 rounded-full shadow-[0_0_24px_var(--vp-accent)]"
+          />
+          <h1 className="text-2xl font-semibold">Vanta Prime</h1>
         </div>
 
         <form
-          className="vp-panel vp-panel-electric vp-panel-top-line rounded-2xl p-6"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSubmit(tokenInput.trim());
+          className="vp-panel space-y-4 rounded-[14px] p-6"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (resolved && token.trim() && !connecting) onConnect(resolved, token.trim());
           }}
         >
-          <div className="mb-5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-vp-electric/30 bg-vp-electric/10 text-vp-electric">
-                <IconLock />
-              </span>
-              <div>
-                <div className="text-sm font-semibold">Connect to gateway</div>
-                <div className="font-mono text-[10px] text-vp-muted">127.0.0.1:4110</div>
-              </div>
-            </div>
-            <span className="rounded-full border border-vp-border bg-vp-void/60 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-vp-muted">
-              local
-            </span>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">Connect to gateway</h2>
+            {resolved ? (
+              <Badge>{isLocalGateway(resolved) ? "Local" : "Remote"}</Badge>
+            ) : null}
           </div>
 
-          <label
-            className="block text-[10px] font-semibold uppercase tracking-[0.18em] text-vp-muted"
-            htmlFor="gateway-token"
-          >
-            Gateway bearer token
-          </label>
-          <div className="relative mt-2">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-vp-muted/60">
-              <IconKey />
-            </span>
+          <div>
+            <label className="block text-sm font-medium" htmlFor="gateway-address">
+              Gateway address
+            </label>
+            <input
+              id="gateway-address"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              spellCheck={false}
+              autoCapitalize="none"
+              aria-invalid={!resolved}
+              aria-describedby="gateway-address-help"
+              className="vp-control mt-1.5 w-full rounded-md px-3 py-2.5 font-mono text-sm"
+            />
+            <p id="gateway-address-help" className="mt-1.5 text-xs text-vp-muted">
+              {resolved
+                ? "Remembered in this browser after you connect."
+                : "Enter an address such as http://127.0.0.1:18789."}
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium" htmlFor="gateway-token">
+              Gateway token
+            </label>
             <input
               id="gateway-token"
               type="password"
-              value={tokenInput}
-              onChange={(e) => onTokenInput(e.target.value)}
+              autoComplete="off"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
               placeholder="Paste gateway token"
-              className="vp-control w-full rounded-xl py-3 pl-10 pr-3 text-sm"
+              className="vp-control mt-1.5 w-full rounded-md px-3 py-2.5 text-sm"
             />
+            <div className="mt-1.5 space-y-1 text-xs text-vp-muted">
+              <p>
+                Find it in{" "}
+                <code className="font-mono text-vp-text">~/.vanta-prime/gateway.token</code> on the
+                machine running the gateway.
+              </p>
+              <p>
+                Started the gateway directly, without the CLI? Look in{" "}
+                <code className="font-mono text-vp-text">.gateway-token</code> inside its workspace
+                folder, or use the{" "}
+                <code className="font-mono text-vp-text">VANTA_GATEWAY_TOKEN</code> you set.
+              </p>
+            </div>
           </div>
-          <p className="mt-3 text-xs leading-5 text-vp-muted">
-            Read it from{" "}
-            <code className="rounded bg-vp-void px-1.5 py-0.5 font-mono text-[11px] text-vp-electric">
-              workspace/.gateway-token
-            </code>{" "}
-            or set{" "}
-            <code className="rounded bg-vp-void px-1.5 py-0.5 font-mono text-[11px] text-vp-muted">
-              VANTA_GATEWAY_TOKEN
-            </code>
-            {"."}
-          </p>
-          <button
-            type="submit"
-            disabled={!tokenInput.trim()}
-            className="vp-button-primary mt-5 flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed"
-          >
-            Open console <IconArrowRight className="h-4 w-4" />
-          </button>
-        </form>
 
-        <div className="mt-6 flex items-center justify-center gap-4 text-[10px] font-mono uppercase tracking-[0.16em] text-vp-muted/70">
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-vp-verified" /> local-first
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-vp-electric" /> secure
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-vp-warn" /> auditable
-          </span>
-        </div>
+          {error && !connecting ? (
+            <div
+              role="alert"
+              data-connection-error={error.kind}
+              className="rounded-md border border-vp-block/40 bg-vp-block/10 px-4 py-3 text-sm"
+            >
+              <ConnectionProblem error={error} gateway={gateway} />
+            </div>
+          ) : null}
+
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={connecting || !resolved || !token.trim()}
+            className="w-full py-2.5"
+          >
+            {connecting ? (
+              "Connecting…"
+            ) : error ? (
+              "Retry"
+            ) : (
+              <>
+                Open console <IconArrowRight className="h-4 w-4" />
+              </>
+            )}
+          </Button>
+        </form>
       </div>
     </div>
   );

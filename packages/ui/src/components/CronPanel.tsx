@@ -45,10 +45,10 @@ export function CronPanel({
         <SectionTitle
           icon={<IconCalendar />}
           kicker="Autonomous heartbeat"
-          title="Scheduled Jobs"
+          title="Schedules"
           meta={`${jobs.length} configured`}
         />
-        <span className="hidden rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-vp-muted sm:inline">
+        <span className="hidden rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-1 text-xs text-vp-muted sm:inline">
           croner · sqlite
         </span>
       </div>
@@ -61,8 +61,8 @@ export function CronPanel({
             <div className="mt-3 text-xs font-medium text-vp-text">
               No scheduled jobs
             </div>
-            <div className="mt-1 text-[11px] text-vp-muted">
-              Cron output is delivered back into the Operator Stream.
+            <div className="mt-1 text-xs text-vp-muted">
+              Cron output is delivered to Chat.
             </div>
           </div>
         ) : (
@@ -78,7 +78,7 @@ export function CronPanel({
                       <span
                         className={`h-2 w-2 rounded-full ${
                           job.enabled
-                            ? "bg-vp-verified shadow-[0_0_8px_#00E5A0]"
+                            ? "bg-vp-verified"
                             : "bg-vp-muted/50"
                         }`}
                       />
@@ -86,7 +86,7 @@ export function CronPanel({
                         {job.name}
                       </span>
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[9px] text-vp-muted/80">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-vp-muted">
                       <span className="rounded border border-vp-border/80 bg-vp-surface/50 px-1.5 py-0.5">
                         {job.cronExpr}
                       </span>
@@ -101,7 +101,7 @@ export function CronPanel({
                         </span>
                       )}
                     </div>
-                    <div className="mt-2 line-clamp-2 text-[11px] leading-5 text-vp-muted">
+                    <div className="mt-2 line-clamp-2 text-xs leading-5 text-vp-muted">
                       {job.prompt}
                     </div>
                   </div>
@@ -109,14 +109,14 @@ export function CronPanel({
                     <button
                       type="button"
                       onClick={() => onToggle(job.id, !job.enabled)}
-                      className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-[10px] font-medium"
+                      className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium"
                     >
                       {job.enabled ? "Pause" : "Enable"}
                     </button>
                     <button
                       type="button"
                       onClick={() => onTrigger(job.id)}
-                      className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-[10px] font-medium"
+                      className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium"
                     >
                       Run
                     </button>
@@ -139,13 +139,13 @@ export function CronPanel({
           onSubmit={onCreate}
           className="mt-5 space-y-3 rounded-xl border border-vp-border/70 bg-vp-void/35 p-4"
         >
-          <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-vp-muted">
+          <div className="flex items-center gap-2 text-xs font-semibold text-vp-muted">
             <IconPlus className="h-3.5 w-3.5 text-vp-electric" />
             New scheduled job
           </div>
           <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Job name
               </span>
               <input
@@ -156,7 +156,7 @@ export function CronPanel({
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Cron expression
               </span>
               <input
@@ -167,7 +167,7 @@ export function CronPanel({
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Target channel
               </span>
               <input
@@ -178,21 +178,21 @@ export function CronPanel({
               />
             </label>
             <label className="block cursor-pointer">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Regulatory Mode
               </span>
-              <span className="flex items-center gap-2 rounded-lg border border-vp-border/70 bg-vp-void/50 px-3 py-2 text-[11px] text-vp-muted">
+              <span className="flex items-center gap-2 rounded-lg border border-vp-border/70 bg-vp-void/50 px-3 py-2 text-xs text-vp-muted">
                 <input
                   type="checkbox"
                   checked={cronRegulatory}
                   onChange={(e) => onRegulatory(e.target.checked)}
-                  className="accent-[#00D2FF]"
+                  className="accent-vp-electric"
                 />
                 Require validated sources
               </span>
             </label>
             <label className="block sm:col-span-2 lg:col-span-4">
-              <span className="mb-1 block text-[9px] font-semibold uppercase tracking-[0.16em] text-vp-muted/75">
+              <span className="mb-1 block text-xs font-semibold text-vp-muted">
                 Prompt
               </span>
               <input
@@ -204,7 +204,7 @@ export function CronPanel({
             </label>
           </div>
           <div className="flex items-center justify-between gap-3">
-            <span className="font-mono text-[9px] uppercase tracking-wider text-vp-muted/70">
+            <span className="text-xs text-vp-muted">
               Cron writes are capability-gated.
             </span>
             <button

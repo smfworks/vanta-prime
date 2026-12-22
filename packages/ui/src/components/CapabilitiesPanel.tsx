@@ -22,15 +22,15 @@ export function CapabilitiesPanel({
   return (
     <section
       id="capabilities"
-      className="vp-panel vp-panel-top-line overflow-hidden rounded-2xl p-5"
+      className="vp-panel overflow-hidden rounded-2xl p-5"
     >
       <SectionTitle
         icon={<IconShield />}
         kicker="Security posture"
         title="Capabilities"
-        meta={`${enabledCount} of ${meta.length} online`}
+        meta={`${enabledCount} of ${meta.length} on`}
       />
-      <p className="mt-3 text-[11px] leading-5 text-vp-muted">
+      <p className="mt-3 text-xs leading-5 text-vp-muted">
         Every privileged capability starts off. Enable only what the
         mission needs; approvals stay with the operator.
       </p>
@@ -39,7 +39,7 @@ export function CapabilitiesPanel({
           {[0, 1, 2, 3].map((i) => (
             <div
               key={i}
-              className="vp-shimmer h-36 rounded-xl border border-vp-border/60"
+              className="vp-pulse h-36 rounded-xl border border-vp-border/60"
             />
           ))}
         </div>
@@ -53,14 +53,14 @@ export function CapabilitiesPanel({
             >
               <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
                 <div>
-                  <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-vp-electric">
+                  <div className="text-xs text-vp-electric">
                     {group.kicker}
                   </div>
                   <h3 className="text-sm font-semibold text-vp-text">{group.title}</h3>
                 </div>
-                <span className="font-mono text-[10px] text-vp-muted">
+                <span className="font-mono text-xs text-vp-muted">
                   {group.capabilities.filter((cap) => settings?.capabilities[cap.key]?.enabled).length}
-                  /{group.capabilities.length} online
+                  /{group.capabilities.length} on
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">

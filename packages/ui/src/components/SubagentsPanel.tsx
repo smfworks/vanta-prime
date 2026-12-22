@@ -29,7 +29,7 @@ export function SubagentsPanel({
           <button
             type="button"
             onClick={onRefresh}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
             Refresh
           </button>
@@ -37,7 +37,7 @@ export function SubagentsPanel({
             type="button"
             onClick={onKillAll}
             disabled={running.length === 0}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium text-vp-block disabled:opacity-40"
+            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-block disabled:opacity-40"
           >
             Kill All
           </button>
@@ -47,7 +47,7 @@ export function SubagentsPanel({
         {subagents.length === 0 ? (
           <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center">
             <div className="text-xs font-medium text-vp-text">No subagents yet</div>
-            <div className="mt-1 text-[11px] text-vp-muted">
+            <div className="mt-1 text-xs text-vp-muted">
               Subagents run with a narrowed capability subset. Kill stops a running child immediately.
             </div>
           </div>
@@ -63,18 +63,18 @@ export function SubagentsPanel({
                     <span className="truncate text-xs font-medium text-vp-text">
                       {child.name ?? child.id}
                     </span>
-                    <span className="rounded-full border border-vp-electric/25 bg-vp-electric/[0.06] px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-vp-electric">
+                    <span className="rounded-full border border-vp-electric/25 bg-vp-electric/[0.06] px-2 py-0.5 text-xs text-vp-electric">
                       {child.role}
                     </span>
-                    <span className="rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-vp-muted">
+                    <span className="rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-0.5 text-xs text-vp-muted">
                       {child.isolation ?? child.backend}
                     </span>
-                    <span className="rounded-full border border-vp-border/80 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-vp-muted">
+                    <span className="rounded-full border border-vp-border/80 px-2 py-0.5 text-xs text-vp-muted">
                       {child.status}
                     </span>
                   </div>
-                  <div className="mt-1 truncate text-[11px] text-vp-muted">{child.task}</div>
-                  <div className="mt-1 font-mono text-[9px] text-vp-muted/80">
+                  <div className="mt-1 truncate text-xs text-vp-muted">{child.task}</div>
+                  <div className="mt-1 font-mono text-xs text-vp-muted">
                     {child.capabilities.length}{" "}
                     {child.capabilities.length === 1 ? "capability" : "capabilities"}
                     {child.usage
@@ -88,7 +88,7 @@ export function SubagentsPanel({
                   <button
                     type="button"
                     onClick={() => onKill(child.id)}
-                    className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-[10px] font-medium text-vp-block"
+                    className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium text-vp-block"
                   >
                     Kill
                   </button>

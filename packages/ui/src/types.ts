@@ -1,4 +1,4 @@
-import type { WizardProviderEntry } from "./OnboardingWizard.js";
+import type { StoredProviders } from "./wizardProviders.js";
 
 export interface CapMeta {
   key: string;
@@ -16,10 +16,7 @@ export interface CapState {
 export interface SettingsShape {
   capabilities: Record<string, CapState>;
   regulatory: { enabled: boolean; validatedSources: unknown[] };
-  providers?: {
-    activeId?: string;
-    entries?: WizardProviderEntry[];
-  };
+  providers?: StoredProviders;
 }
 
 export interface SourceShape {
@@ -62,8 +59,10 @@ export type VerdictChip = "PASS" | "REPAIRED" | "FAIL" | "POST-CHECK FAIL";
 
 export interface StreamItem {
   id: number;
-  kind: "info" | "reply" | "block" | "delivery" | "error" | "verdict";
+  kind: "info" | "block" | "delivery" | "error" | "verdict";
   text: string;
+  /** Epoch milliseconds, used to place the event in the conversation. */
+  at: number;
   chip?: VerdictChip;
 }
 
@@ -188,4 +187,4 @@ export interface IntegrityStatusShape {
   badSourceIds: string[];
 }
 
-export type ConsoleStatus = "idle" | "connecting" | "online" | "offline";
+export type { ConnectionPhase as ConsoleStatus } from "./connectionState.js";

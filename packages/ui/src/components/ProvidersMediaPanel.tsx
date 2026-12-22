@@ -29,7 +29,7 @@ type ProvidersMediaTab = "providers" | "artifacts";
 function StatusBadge({ status, tone }: { status: string; tone: Phase6Tone }) {
   return (
     <span
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[tone]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -65,7 +65,7 @@ export function ProvidersMediaPanel({
         <SectionTitle
           icon={<IconServer />}
           kicker="Registry and content-addressed media"
-          title="Providers & Media"
+          title="Providers & media"
           meta={`${entries.length} providers · ${artifacts.length} artifacts`}
         />
         <div className="flex flex-wrap gap-2">
@@ -73,14 +73,14 @@ export function ProvidersMediaPanel({
             type="button"
             onClick={onCheckHealth}
             disabled={busy}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
           >
             Check health
           </button>
           <button
             type="button"
             onClick={onRefresh}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
             <IconRefresh className="h-3.5 w-3.5" />
             Refresh
@@ -102,7 +102,7 @@ export function ProvidersMediaPanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -116,7 +116,7 @@ export function ProvidersMediaPanel({
         {tab === "providers" ? (
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Fallback chains
               </h3>
               <ul className="space-y-2">
@@ -131,13 +131,13 @@ export function ProvidersMediaPanel({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-xs text-vp-text">{role}</span>
-                        <span className="font-mono text-[10px] text-vp-muted">
+                        <span className="font-mono text-xs text-vp-muted">
                           {declared.length} declared
                         </span>
                       </div>
                       <div
                         data-provider-chain={role}
-                        className="mt-1 font-mono text-[10px] text-vp-muted"
+                        className="mt-1 font-mono text-xs text-vp-muted"
                       >
                         {chain.length > 0 ? chain.join(" → ") : "(none)"}
                       </div>
@@ -148,7 +148,7 @@ export function ProvidersMediaPanel({
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Configured providers
               </h3>
               {entries.length === 0 ? (
@@ -172,20 +172,20 @@ export function ProvidersMediaPanel({
                             tone={healthTone(result)}
                           />
                         </div>
-                        <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                        <div className="mt-1 font-mono text-xs text-vp-muted">
                           {entry.id}
                           {catalog?.activeId === entry.id ? " · active" : ""}
                           {` · ${entry.kind}`}
                         </div>
-                        <div className="mt-1 text-[10px] text-vp-muted">
+                        <div className="mt-1 text-xs text-vp-muted">
                           roles {entry.roles.join(", ") || "(none)"}
                         </div>
-                        <div data-provider-host={entry.id} className="mt-1 font-mono text-[10px] text-vp-muted">
+                        <div data-provider-host={entry.id} className="mt-1 font-mono text-xs text-vp-muted">
                           hosts {entry.declaredHosts.join(", ") || "(none)"}
                         </div>
                         <div
                           data-provider-health={entry.id}
-                          className="mt-1 font-mono text-[10px] text-vp-muted"
+                          className="mt-1 font-mono text-xs text-vp-muted"
                         >
                           secret {entry.secretRef} · {entry.secretStatus}
                           {result ? ` · ${result.latencyMs} ms` : ""}
@@ -200,7 +200,7 @@ export function ProvidersMediaPanel({
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Content-addressed artifacts
               </h3>
               {artifacts.length === 0 ? (
@@ -227,7 +227,7 @@ export function ProvidersMediaPanel({
                         </div>
                         <div
                           data-artifact-sha={artifact.artifactId}
-                          className="mt-1 font-mono text-[10px] text-vp-muted"
+                          className="mt-1 font-mono text-xs text-vp-muted"
                         >
                           sha256 {shortHash(artifact.artifactSha256)} · {artifact.mimeType} ·{" "}
                           {formatBytes(artifact.byteLength)}
@@ -240,13 +240,13 @@ export function ProvidersMediaPanel({
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Provenance
               </h3>
               {selectedArtifact ? (
                 <div
                   data-artifact-detail={selectedArtifact.artifactId}
-                  className="space-y-2 rounded-xl border border-vp-border/70 bg-vp-void/40 p-3 font-mono text-[10px] text-vp-muted"
+                  className="space-y-2 rounded-xl border border-vp-border/70 bg-vp-void/40 p-3 font-mono text-xs text-vp-muted"
                 >
                   <div>provider {selectedArtifact.provenance.providerId}</div>
                   <div>model {selectedArtifact.provenance.model}</div>
@@ -256,7 +256,7 @@ export function ProvidersMediaPanel({
                     audit {shortHash(selectedArtifact.provenance.auditEntryHash)} · seq{" "}
                     {selectedArtifact.provenance.auditSeq}
                   </div>
-                  <div className="break-all text-vp-text/80">
+                  <div className="break-all text-vp-text">
                     {selectedArtifact.artifactSha256}
                   </div>
                 </div>

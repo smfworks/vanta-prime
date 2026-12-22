@@ -23,7 +23,7 @@ type IndexTab = "keys" | "skills";
 function StatusBadge({ status, tone }: { status: string; tone: Phase7Tone }) {
   return (
     <span
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[tone]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -50,13 +50,13 @@ export function SignedIndexPanel({
         <SectionTitle
           icon={<IconKey />}
           kicker="Trust store and provenance"
-          title="Signed Index & Skill Importers"
+          title="Signed indexes"
           meta={`${activeKeys} active keys · ${importedSkills.length} imported skills`}
         />
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           Refresh
@@ -85,7 +85,7 @@ export function SignedIndexPanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -109,7 +109,7 @@ export function SignedIndexPanel({
                 >
                   <div>
                     <div className="font-mono text-xs text-vp-text">{key.keyId}</div>
-                    <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                    <div className="mt-1 font-mono text-xs text-vp-muted">
                       added {key.addedAt}
                     </div>
                   </div>
@@ -135,10 +135,10 @@ export function SignedIndexPanel({
                   className="rounded-xl border border-vp-border/70 bg-vp-void/40 px-4 py-3"
                 >
                   <div className="text-sm font-semibold text-vp-text">{skill.name}</div>
-                  <div className="mt-1 font-mono text-[10px] text-vp-muted">{skill.layer}</div>
+                  <div className="mt-1 font-mono text-xs text-vp-muted">{skill.layer}</div>
                   <div
                     data-skill-digest={skill.name}
-                    className="mt-2 font-mono text-[10px] text-vp-electric"
+                    className="mt-2 font-mono text-xs text-vp-electric"
                   >
                     {skill.provenance ? shortDigest(skill.provenance.sha256) : "no digest"}
                   </div>

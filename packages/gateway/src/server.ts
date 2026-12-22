@@ -435,7 +435,7 @@ export async function createGateway(
   options: GatewayOptions
 ): Promise<GatewayHandle> {
   const host = options.host ?? "127.0.0.1";
-  const port = options.port ?? 4110;
+  const port = options.port ?? 18789;
   const workspaceRoot = path.resolve(options.workspaceRoot);
   const token = options.token;
 

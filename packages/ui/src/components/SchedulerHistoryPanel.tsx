@@ -24,7 +24,7 @@ type SchedulerHistoryTab = "jobs" | "history" | "receipts";
 function StatusBadge({ status, tone }: { status: string; tone: Phase6Tone }) {
   return (
     <span
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[tone]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -83,13 +83,13 @@ export function SchedulerHistoryPanel({
         <SectionTitle
           icon={<IconCalendar />}
           kicker="Catch-up, citations, and receipts"
-          title="Scheduler History"
+          title="Schedule history"
           meta={`${jobs.length} jobs · ${runs.length} runs · ${receipts.length} receipts`}
         />
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           Refresh
@@ -116,7 +116,7 @@ export function SchedulerHistoryPanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -154,7 +154,7 @@ export function SchedulerHistoryPanel({
                           tone={policy === "unknown" ? "warn" : "muted"}
                         />
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px] text-vp-muted">
+                      <div className="mt-1 flex flex-wrap gap-2 font-mono text-xs text-vp-muted">
                         <span>{job.cronExpr}</span>
                         <span>{job.targetChannel}</span>
                         {job.targetRecipient ? <span>{job.targetRecipient}</span> : null}
@@ -189,7 +189,7 @@ export function SchedulerHistoryPanel({
                       <span className="font-mono text-xs text-vp-text">{run.runId}</span>
                       <StatusBadge status={run.status} tone={runTone(run.status)} />
                     </div>
-                    <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                    <div className="mt-1 font-mono text-xs text-vp-muted">
                       job {run.jobId} · missed {run.missedCount}
                       {run.outputSha256 ? ` · output ${shortHash(run.outputSha256)}` : ""}
                     </div>
@@ -201,18 +201,18 @@ export function SchedulerHistoryPanel({
                         />
                       </span>
                       {run.regulatoryMode ? (
-                        <span className="font-mono text-[10px] text-vp-muted">
+                        <span className="font-mono text-xs text-vp-muted">
                           citations {run.citationCount}
                         </span>
                       ) : null}
                     </div>
                     {run.auditEntryHash ? (
-                      <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                      <div className="mt-1 font-mono text-xs text-vp-muted">
                         audit {shortHash(run.auditEntryHash)}
                       </div>
                     ) : null}
                     {run.error ? (
-                      <div className="mt-1 text-[11px] text-vp-block">{run.error}</div>
+                      <div className="mt-1 text-xs text-vp-block">{run.error}</div>
                     ) : null}
                   </li>
                 );
@@ -236,14 +236,14 @@ export function SchedulerHistoryPanel({
                     <span className="font-mono text-xs text-vp-text">{receipt.receiptId}</span>
                     <StatusBadge status={receipt.host} tone="muted" />
                   </div>
-                  <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                  <div className="mt-1 font-mono text-xs text-vp-muted">
                     {receipt.channelId} · {receipt.recipient} · output{" "}
                     {shortHash(receipt.outputSha256)}
                     {receipt.httpStatus ? ` · HTTP ${receipt.httpStatus}` : ""}
                   </div>
                   <div
                     data-scheduler-audit={receipt.receiptId}
-                    className="mt-1 font-mono text-[10px] text-vp-muted"
+                    className="mt-1 font-mono text-xs text-vp-muted"
                   >
                     audit {shortHash(receipt.auditEntryHash)}
                   </div>

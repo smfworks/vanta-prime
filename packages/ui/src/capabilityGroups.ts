@@ -99,3 +99,8 @@ export function groupCapabilities<T extends CapabilityMetaLike>(
 
   return grouped;
 }
+
+/** Policy requires a human decision for every remote push, so "allow" is never offered. */
+export function canAlwaysAllow(key: string): boolean {
+  return key !== "vcs.remotePush";
+}

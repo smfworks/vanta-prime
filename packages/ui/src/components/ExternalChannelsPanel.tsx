@@ -23,7 +23,7 @@ type ChannelsTab = "channels" | "receipts";
 function StatusBadge({ status, tone }: { status: string; tone: Phase6Tone }) {
   return (
     <span
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[tone]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -60,13 +60,13 @@ export function ExternalChannelsPanel({
         <SectionTitle
           icon={<IconSend />}
           kicker="Allowlists and origin grants"
-          title="External Channels"
+          title="Channels"
           meta={`${channels.length} channels · ${pending.length} pending`}
         />
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           Refresh
@@ -83,7 +83,7 @@ export function ExternalChannelsPanel({
 
         {pending.length > 0 ? (
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-warn">
+            <h3 className="text-xs font-semibold text-vp-warn">
               Pending channel send approvals
             </h3>
             {pending.map((approval) => (
@@ -94,7 +94,7 @@ export function ExternalChannelsPanel({
               >
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-vp-text">{approval.summary}</div>
-                  <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                  <div className="mt-1 font-mono text-xs text-vp-muted">
                     {approval.toolName}
                     {approval.riskLevel ? ` · ${approval.riskLevel}` : ""}
                   </div>
@@ -104,7 +104,7 @@ export function ExternalChannelsPanel({
                     type="button"
                     disabled={busy}
                     onClick={() => onRespondApproval(approval.id, true)}
-                    className="cursor-pointer rounded-lg border border-vp-verified/40 bg-vp-verified/10 px-3 py-1.5 text-[10px] font-medium text-vp-verified disabled:opacity-50"
+                    className="cursor-pointer rounded-lg border border-vp-verified/40 bg-vp-verified/10 px-3 py-1.5 text-xs font-medium text-vp-verified disabled:opacity-50"
                   >
                     Approve
                   </button>
@@ -112,16 +112,16 @@ export function ExternalChannelsPanel({
                     type="button"
                     disabled={busy}
                     onClick={() => onRespondApproval(approval.id, false)}
-                    className="cursor-pointer rounded-lg border border-vp-block/40 bg-vp-block/10 px-3 py-1.5 text-[10px] font-medium text-vp-block disabled:opacity-50"
+                    className="cursor-pointer rounded-lg border border-vp-block/40 bg-vp-block/10 px-3 py-1.5 text-xs font-medium text-vp-block disabled:opacity-50"
                   >
-                    Reject
+                    Deny
                   </button>
                 </div>
               </div>
             ))}
           </div>
         ) : (
-          <p data-channel-approval="none" className="text-[11px] text-vp-muted">
+          <p data-channel-approval="none" className="text-xs text-vp-muted">
             No pending channel send approvals.
           </p>
         )}
@@ -139,7 +139,7 @@ export function ExternalChannelsPanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -168,20 +168,20 @@ export function ExternalChannelsPanel({
                       tone={channel.enabled ? "verified" : "muted"}
                     />
                   </div>
-                  <div data-channel-origin={channel.id} className="mt-1 font-mono text-[10px] text-vp-muted">
+                  <div data-channel-origin={channel.id} className="mt-1 font-mono text-xs text-vp-muted">
                     origin {channel.origin}
                   </div>
-                  <div data-channel-host={channel.id} className="mt-1 font-mono text-[10px] text-vp-muted">
+                  <div data-channel-host={channel.id} className="mt-1 font-mono text-xs text-vp-muted">
                     hosts {channel.declaredHosts.join(", ") || "(none)"} · outbound{" "}
                     {channel.outboundHost || "—"}
                   </div>
                   <div
                     data-channel-allowlist={channel.id}
-                    className="mt-1 font-mono text-[10px] text-vp-muted"
+                    className="mt-1 font-mono text-xs text-vp-muted"
                   >
                     allowlist {channel.recipientAllowlist.join(", ") || "(empty)"}
                   </div>
-                  <div data-channel-grant={channel.id} className="mt-1 text-[10px] text-vp-muted">
+                  <div data-channel-grant={channel.id} className="mt-1 text-xs text-vp-muted">
                     grants{" "}
                     {channel.allowedCapabilities.length > 0
                       ? channel.allowedCapabilities.join(", ")
@@ -207,7 +207,7 @@ export function ExternalChannelsPanel({
                   </span>
                   <StatusBadge status={receipt.outcome} tone={receiptTone(receipt.outcome)} />
                 </div>
-                <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                <div className="mt-1 font-mono text-xs text-vp-muted">
                   {receipt.code} · sha256 {shortHash(receipt.messageSha256)}
                   {receipt.httpStatus ? ` · HTTP ${receipt.httpStatus}` : ""}
                 </div>

@@ -1,0 +1,73 @@
+import { useSyncExternalStore } from "react";
+import { areaById, viewById, type AreaId, type ViewId } from "./consoleNav.js";
+
+export interface Route {
+  area: AreaId;
+  view: ViewId;
+  /** Only set for chat routes such as #/chat/<sessionId>. */
+  sessionId?: string;
+}
+
+const HOME: Route = { area: "chat", view: "conversation" };
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export function isRoutableSessionId(value: string): boolean {
+  return SESSION_ID.test(value) && !value.includes("..");
+}
+
+/** Unknown areas fall back to Chat; unknown views fall back to the area default. */
+export function parseRoute(hash: string): Route {
+  const segments = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const area = areaById(segments[0] ?? "");
+  if (!area) return HOME;
+  if (area.id === "chat") {
+    let sessionId = "";
+    try {
+      sessionId = decodeURIComponent(segments[1] ?? "");
+    } catch {
+      // A malformed escape is treated as a missing session id.
+    }
+    return isRoutableSessionId(sessionId) ? { ...HOME, sessionId } : HOME;
+  }
+  const view = viewById(area.id, segments[1] ?? "") ?? area.views[0];
+  return { area: area.id, view: view.id };
+}
+
+export function formatRoute(route: Route): string {
+  if (route.area === "chat") {
+    return route.sessionId ? `#/chat/${encodeURIComponent(route.sessionId)}` : "#/chat";
+  }
+  return `#/${route.area}/${route.view}`;
+}
+
+export function areaHref(area: AreaId, sessionId?: string): string {
+  if (area === "chat") return formatRoute({ ...HOME, sessionId });
+  const found = areaById(area);
+  return found ? formatRoute({ area, view: found.views[0].id }) : formatRoute(HOME);
+}
+
+/** Adds a history entry. The hashchange event updates every subscriber. */
+export function navigate(hash: string): void {
+  if (window.location.hash !== hash) window.location.hash = hash;
+}
+
+/** Rewrites the current history entry, for canonical URLs. */
+export function replaceRoute(hash: string): void {
+  if (window.location.hash === hash) return;
+  window.history.replaceState(window.history.state, "", hash);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+function subscribe(onChange: () => void): () => void {
+  window.addEventListener("hashchange", onChange);
+  window.addEventListener("popstate", onChange);
+  return () => {
+    window.removeEventListener("hashchange", onChange);
+    window.removeEventListener("popstate", onChange);
+  };
+}
+
+export function useRoute(): Route {
+  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
+  return parseRoute(hash);
+}

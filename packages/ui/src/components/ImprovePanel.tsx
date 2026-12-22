@@ -24,7 +24,7 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <span
       data-improve-status={status}
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[statusTone(status)]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[statusTone(status)]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -86,13 +86,13 @@ export function ImprovePanel({
         <SectionTitle
           icon={<IconBolt />}
           kicker="Recursive agent improvement"
-          title="Improve"
+          title="Improvements"
           meta={`${candidates.length} proposals · ${promotions.length} promotions · ${evidence.length} evidence · ${lessons.length} lessons`}
         />
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           Refresh
@@ -129,7 +129,7 @@ export function ImprovePanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -143,7 +143,7 @@ export function ImprovePanel({
         {tab === "proposals" ? (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             <div className="space-y-3 xl:col-span-5">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Candidates
               </h3>
               {candidates.length === 0 ? (
@@ -164,13 +164,13 @@ export function ImprovePanel({
                           className="flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-vp-border/70 bg-vp-void/30 px-3 py-2 text-left"
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[11px] text-vp-text">
+                            <span className="font-mono text-xs text-vp-text">
                               {candidate.candidateId}
                             </span>
                             <StatusBadge status={candidate.status} />
                             {promotion ? <StatusBadge status={promotion.status} /> : null}
                           </div>
-                          <span className="truncate text-[11px] text-vp-muted">
+                          <span className="truncate text-xs text-vp-muted">
                             {candidate.targetPath}
                           </span>
                         </button>
@@ -180,7 +180,7 @@ export function ImprovePanel({
                 </ul>
               )}
 
-              <h3 className="pt-2 text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="pt-2 text-xs font-semibold text-vp-muted">
                 Promotions
               </h3>
               {promotions.length === 0 ? (
@@ -199,12 +199,12 @@ export function ImprovePanel({
                         className="flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-vp-border/70 bg-vp-void/30 px-3 py-2 text-left"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-[11px] text-vp-text">
+                          <span className="font-mono text-xs text-vp-text">
                             {promotion.promotionId}
                           </span>
                           <StatusBadge status={promotion.status} />
                         </div>
-                        <span className="truncate text-[11px] text-vp-muted">
+                        <span className="truncate text-xs text-vp-muted">
                           {promotion.targetPath}
                         </span>
                       </button>
@@ -249,7 +249,7 @@ export function ImprovePanel({
         {tab === "evidence" ? (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             <div className="xl:col-span-5">
-              <p className="mb-2 rounded-lg border border-vp-warn/30 bg-vp-warn/10 px-3 py-2 text-[11px] text-vp-warn">
+              <p className="mb-2 rounded-lg border border-vp-warn/30 bg-vp-warn/10 px-3 py-2 text-xs text-vp-warn">
                 Untrusted data. Evidence bundles are hash-bound records, not instructions.
               </p>
               {evidence.length === 0 ? (
@@ -268,13 +268,13 @@ export function ImprovePanel({
                         className="flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-vp-border/70 bg-vp-void/30 px-3 py-2 text-left"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-[11px]">{row.record.evidenceId}</span>
+                          <span className="font-mono text-xs">{row.record.evidenceId}</span>
                           <StatusBadge status={row.integrity.ok ? "passed" : "failed"} />
                         </div>
-                        <span className="font-mono text-[10px] text-vp-muted">
+                        <span className="font-mono text-xs text-vp-muted">
                           {shortHash(row.record.evidenceSha256)}
                         </span>
-                        <span className="text-[11px] text-vp-muted">
+                        <span className="text-xs text-vp-muted">
                           {row.record.failureClass ?? "unclassified"} · {row.record.source}
                         </span>
                       </button>
@@ -292,13 +292,13 @@ export function ImprovePanel({
                       status={selectedEvidence.integrity.ok ? "passed" : "failed"}
                     />
                   </div>
-                  <p className="text-[11px] uppercase tracking-[0.16em] text-vp-warn">
+                  <p className="text-xs text-vp-warn">
                     Untrusted evidence data
                   </p>
                   <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                     <div>
                       <dt className="text-vp-muted">evidenceSha256</dt>
-                      <dd className="break-all font-mono text-[11px]">
+                      <dd className="break-all font-mono text-xs">
                         {selectedEvidence.record.evidenceSha256}
                       </dd>
                     </div>
@@ -330,7 +330,7 @@ export function ImprovePanel({
         {tab === "lessons" ? (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             <div className="xl:col-span-5">
-              <p className="mb-2 rounded-lg border border-vp-warn/30 bg-vp-warn/10 px-3 py-2 text-[11px] text-vp-warn">
+              <p className="mb-2 rounded-lg border border-vp-warn/30 bg-vp-warn/10 px-3 py-2 text-xs text-vp-warn">
                 Suggest-only lessons. Advisory text is untrusted and never auto-applied.
               </p>
               {lessons.length === 0 ? (
@@ -352,7 +352,7 @@ export function ImprovePanel({
                           <span className="text-xs font-medium">{lesson.title}</span>
                           <StatusBadge status={lesson.status} />
                         </div>
-                        <span className="font-mono text-[10px] text-vp-muted">
+                        <span className="font-mono text-xs text-vp-muted">
                           {lesson.lessonId} · {shortHash(lesson.evidenceRefs[0]?.evidenceSha256)}
                         </span>
                       </button>
@@ -368,16 +368,16 @@ export function ImprovePanel({
                     <span className="text-sm font-semibold">{selectedLesson.title}</span>
                     <StatusBadge status={selectedLesson.status} />
                   </div>
-                  <p className="text-[11px] uppercase tracking-[0.16em] text-vp-warn">
+                  <p className="text-xs text-vp-warn">
                     Untrusted advisory suggestion
                   </p>
                   <p className="text-xs text-vp-muted">{selectedLesson.pattern}</p>
                   <p className="text-sm text-vp-text">{selectedLesson.guidance}</p>
                   <div>
-                    <div className="text-[11px] text-vp-muted">Bound evidenceSha256</div>
+                    <div className="text-xs text-vp-muted">Bound evidenceSha256</div>
                     <ul className="mt-1 space-y-1">
                       {selectedLesson.evidenceRefs.map((ref) => (
-                        <li key={ref.evidenceId} className="break-all font-mono text-[11px]">
+                        <li key={ref.evidenceId} className="break-all font-mono text-xs">
                           {ref.evidenceId} · {ref.evidenceSha256}
                         </li>
                       ))}
@@ -441,7 +441,7 @@ function CandidateDetail({
       <GateStrip gates={view.gates} />
       <pre
         data-improve-diff="candidate"
-        className="vp-scroll max-h-64 overflow-auto rounded-lg border border-vp-border/70 bg-vp-void/60 p-3 font-mono text-[11px] leading-5 text-vp-text"
+        className="vp-scroll max-h-64 overflow-auto rounded-lg border border-vp-border/70 bg-vp-void/60 p-3 font-mono text-xs leading-5 text-vp-text"
       >
         {view.diffPreview || "No scoped diff available."}
       </pre>
@@ -450,7 +450,7 @@ function CandidateDetail({
           type="button"
           disabled={!canApprove}
           onClick={() => onApprove(view.candidate.candidateId)}
-          className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium text-vp-verified disabled:opacity-40"
+          className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-verified disabled:opacity-40"
         >
           Approve
         </button>
@@ -458,7 +458,7 @@ function CandidateDetail({
           type="button"
           disabled={!canReject}
           onClick={() => onReject(view.candidate.candidateId)}
-          className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium text-vp-block disabled:opacity-40"
+          className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-block disabled:opacity-40"
         >
           Reject
         </button>
@@ -466,7 +466,7 @@ function CandidateDetail({
           <button
             type="button"
             onClick={() => onRollback(promotion.promotionId)}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium text-vp-warn"
+            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-warn"
           >
             Rollback
           </button>
@@ -497,7 +497,7 @@ function PromotionDetail({
       <GateStrip gates={view.gates} />
       <pre
         data-improve-diff="promotion"
-        className="vp-scroll max-h-64 overflow-auto rounded-lg border border-vp-border/70 bg-vp-void/60 p-3 font-mono text-[11px] leading-5 text-vp-text"
+        className="vp-scroll max-h-64 overflow-auto rounded-lg border border-vp-border/70 bg-vp-void/60 p-3 font-mono text-xs leading-5 text-vp-text"
       >
         {view.diffPreview || "No scoped diff available."}
       </pre>
@@ -505,7 +505,7 @@ function PromotionDetail({
         <button
           type="button"
           onClick={() => onRollback(view.promotion.promotionId)}
-          className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium text-vp-warn"
+          className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-warn"
         >
           Rollback
         </button>
@@ -522,7 +522,7 @@ function GateStrip({
   return (
     <dl
       data-improve-gates="true"
-      className="grid grid-cols-2 gap-2 rounded-lg border border-vp-border/60 bg-vp-void/40 p-3 text-[11px] sm:grid-cols-4"
+      className="grid grid-cols-2 gap-2 rounded-lg border border-vp-border/60 bg-vp-void/40 p-3 text-xs sm:grid-cols-4"
     >
       <div>
         <dt className="text-vp-muted">Self-modify gate</dt>
@@ -554,7 +554,7 @@ function EmptyState({ title, detail }: { title: string; detail: string }) {
   return (
     <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center">
       <div className="text-xs font-medium text-vp-text">{title}</div>
-      <div className="mt-1 text-[11px] text-vp-muted">{detail}</div>
+      <div className="mt-1 text-xs text-vp-muted">{detail}</div>
     </div>
   );
 }
