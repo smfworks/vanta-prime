@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   OPERATOR_TOKEN_KEY,
   clearOperatorToken,
   readOperatorToken,
+  stripTokenFromUrl,
   writeOperatorToken,
   type TokenStorage,
 } from "../tokenStorage.js";
@@ -52,6 +53,32 @@ describe("operator token storage", () => {
       "vanta-test-token-url-0123456789"
     );
     expect(local.getItem(OPERATOR_TOKEN_KEY)).toBeNull();
+  });
+
+  it("reports a token in the URL so the caller can remove it", () => {
+    const onUrlToken = vi.fn();
+    const stores = { session: memoryStorage(), local: memoryStorage(), onUrlToken };
+    readOperatorToken({ ...stores, search: "?theme=dark" });
+    expect(onUrlToken).not.toHaveBeenCalled();
+    readOperatorToken({ ...stores, search: "?token=" });
+    readOperatorToken({ ...stores, search: "?token=vanta-test-token-url-0123456789" });
+    expect(onUrlToken).toHaveBeenCalledTimes(2);
+  });
+
+  it("strips only the token from the URL and keeps the route", () => {
+    const replaceState = vi.fn();
+    const history = { state: { kept: true }, replaceState };
+    stripTokenFromUrl({
+      location: { pathname: "/app", search: "?a=1&token=secret&b=2", hash: "#/activity/audit" },
+      history,
+    });
+    expect(replaceState).toHaveBeenLastCalledWith(
+      { kept: true },
+      "",
+      "/app?a=1&b=2#/activity/audit"
+    );
+    stripTokenFromUrl({ location: { pathname: "/", search: "?token=secret", hash: "" }, history });
+    expect(replaceState).toHaveBeenLastCalledWith({ kept: true }, "", "/");
   });
 
   it("clears session and legacy local tokens on sign-out", () => {

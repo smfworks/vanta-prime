@@ -22,7 +22,7 @@ type AgentsTab = "profiles" | "routes" | "messages";
 function StatusBadge({ status, tone }: { status: string; tone: Phase7Tone }) {
   return (
     <span
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[tone]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -55,13 +55,13 @@ export function AgentsRoutingPanel({
         <SectionTitle
           icon={<IconNodes />}
           kicker="Profiles, routes, and stamped hops"
-          title="Multi-Agent Routing & Messaging"
+          title="Agents"
           meta={`${agents.length} agents · ${routes.length} rules · ${messages.length} messages`}
         />
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           Refresh
@@ -91,7 +91,7 @@ export function AgentsRoutingPanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -116,7 +116,7 @@ export function AgentsRoutingPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-sm font-semibold text-vp-text">{agent.name}</div>
-                      <div className="font-mono text-[10px] text-vp-muted">{agent.id}</div>
+                      <div className="font-mono text-xs text-vp-muted">{agent.id}</div>
                     </div>
                     <StatusBadge
                       status={agentStatusLabel(agent.enabled)}
@@ -126,19 +126,19 @@ export function AgentsRoutingPanel({
                   <p className="mt-2 text-xs leading-5 text-vp-muted">{agent.description}</p>
                   <div
                     data-agent-workspace={agent.id}
-                    className="mt-2 font-mono text-[10px] text-vp-muted"
+                    className="mt-2 font-mono text-xs text-vp-muted"
                   >
                     workspace {agent.workspaceRoot}
                   </div>
                   <div
                     data-agent-skills={agent.id}
-                    className="mt-1 font-mono text-[10px] text-vp-text"
+                    className="mt-1 font-mono text-xs text-vp-text"
                   >
                     skills {agent.skills.length > 0 ? agent.skills.join(", ") : "none"}
                   </div>
                   <div
                     data-agent-grants={agent.id}
-                    className="mt-1 font-mono text-[10px] text-vp-text"
+                    className="mt-1 font-mono text-xs text-vp-text"
                   >
                     grants{" "}
                     {enabledCapabilityGrants(agent.capabilities).join(", ") || "deny-by-default"}
@@ -162,7 +162,7 @@ export function AgentsRoutingPanel({
                 >
                   <div>
                     <div className="font-mono text-xs text-vp-text">{rule.id}</div>
-                    <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                    <div className="mt-1 font-mono text-xs text-vp-muted">
                       priority {rule.priority} → {rule.targetAgentId}
                     </div>
                   </div>
@@ -195,13 +195,13 @@ export function AgentsRoutingPanel({
                   </div>
                   <div
                     data-message-origin={message.id}
-                    className="mt-2 font-mono text-[10px] text-vp-electric"
+                    className="mt-2 font-mono text-xs text-vp-electric"
                   >
                     {message.origin}
                   </div>
                   <div
                     data-message-hops={message.id}
-                    className="mt-1 font-mono text-[10px] text-vp-muted"
+                    className="mt-1 font-mono text-xs text-vp-muted"
                   >
                     hop {message.hopDepth}
                   </div>

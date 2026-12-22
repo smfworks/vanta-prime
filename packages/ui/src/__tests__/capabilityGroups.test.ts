@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CAPABILITY_GROUPS,
+  canAlwaysAllow,
   groupCapabilities,
   type CapabilityMetaLike,
 } from "../capabilityGroups.js";
@@ -122,5 +123,10 @@ describe("capability grouping", () => {
     const grouped = groupCapabilities(SAMPLE.filter((cap) => cap.key.startsWith("filesystem")));
     expect(grouped.map((group) => group.id)).toEqual(["workspace"]);
     expect(grouped[0]?.capabilities).toHaveLength(2);
+  });
+
+  it("never offers unattended remote pushes", () => {
+    expect(canAlwaysAllow("vcs.remotePush")).toBe(false);
+    expect(canAlwaysAllow("vcs.local")).toBe(true);
   });
 });

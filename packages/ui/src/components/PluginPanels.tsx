@@ -102,7 +102,7 @@ export function PluginPanels({
         <SectionTitle
           icon={<IconPlug />}
           kicker="Extensions"
-          title="Plugin panels"
+          title="Plugins"
           meta="Sandboxed frames, no gateway token"
         />
         <button
@@ -125,7 +125,7 @@ export function PluginPanels({
             >
               <div className="mb-3 flex items-baseline justify-between gap-3">
                 <h3 className="text-sm font-semibold text-vp-text">{panel.title}</h3>
-                <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-vp-muted">
+                <span className="text-xs text-vp-muted">
                   {panel.pluginId}
                 </span>
               </div>

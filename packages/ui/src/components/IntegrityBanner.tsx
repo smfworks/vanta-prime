@@ -5,16 +5,16 @@ export function IntegrityBanner({ lockdown }: { lockdown: IntegrityLockdownShape
   return (
     <div
       role="alert"
-      className="border-b-4 border-vp-block bg-vp-block px-4 py-3 text-vp-void shadow-[0_0_32px_rgba(255,51,102,0.45)]"
+      className="border-b-4 border-vp-block bg-vp-block px-4 py-3 text-vp-void"
     >
       <div className="mx-auto flex max-w-[1640px] flex-col gap-1 sm:px-2">
-        <p className="font-mono text-sm font-black uppercase tracking-[0.22em]">
+        <p className="font-mono text-sm font-black">
           INTEGRITY LOCKDOWN
         </p>
         <p className="text-sm font-semibold">
           {lockdown.reason || "Audit or validated-source integrity verification failed."}
         </p>
-        <p className="font-mono text-[11px] uppercase tracking-[0.12em]">
+        <p className="text-xs">
           {lockdown.detectedAt
             ? `Detected ${lockdown.detectedAt}`
             : "Detection time unavailable"}

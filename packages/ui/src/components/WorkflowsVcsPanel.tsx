@@ -27,7 +27,7 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <span
       data-workflow-status={status}
-      className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${BADGE_TONES[statusTone(status)]}`}
+      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[statusTone(status)]}`}
     >
       {status.replaceAll("_", " ")}
     </span>
@@ -104,7 +104,7 @@ export function WorkflowsVcsPanel({
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" />
           Refresh
@@ -135,7 +135,7 @@ export function WorkflowsVcsPanel({
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
                 tab === id
                   ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : "vp-button-ghost"
@@ -149,7 +149,7 @@ export function WorkflowsVcsPanel({
         {tab === "workflows" ? (
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Discovered workflows
               </h3>
               {workflows.length === 0 ? (
@@ -174,7 +174,7 @@ export function WorkflowsVcsPanel({
                           </span>
                           <StatusBadge status={workflow.valid ? "valid" : "invalid"} />
                         </div>
-                        <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                        <div className="mt-1 font-mono text-xs text-vp-muted">
                           {workflow.path}
                           {workflow.version ? ` · v${workflow.version}` : ""}
                         </div>
@@ -186,7 +186,7 @@ export function WorkflowsVcsPanel({
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Validation and run
               </h3>
               {selectedWorkflow ? (
@@ -210,12 +210,12 @@ export function WorkflowsVcsPanel({
                   ) : null}
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div>
-                      <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-vp-muted">
+                      <div className="text-xs text-vp-muted">
                         Declared capabilities
                       </div>
                       <p
                         data-workflow-capabilities="declared"
-                        className="mt-1 font-mono text-[11px] text-vp-text"
+                        className="mt-1 font-mono text-xs text-vp-text"
                       >
                         {declaredCapabilities.length > 0
                           ? declaredCapabilities.join(", ")
@@ -225,12 +225,12 @@ export function WorkflowsVcsPanel({
                       </p>
                     </div>
                     <div>
-                      <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-vp-muted">
+                      <div className="text-xs text-vp-muted">
                         Budget profile
                       </div>
                       <p
                         data-workflow-budget="profile"
-                        className="mt-1 font-mono text-[11px] text-vp-text"
+                        className="mt-1 font-mono text-xs text-vp-text"
                       >
                         {budgetProfile}
                       </p>
@@ -243,7 +243,7 @@ export function WorkflowsVcsPanel({
                       ))}
                     </ul>
                   ) : null}
-                  <label className="block text-[10px] uppercase tracking-[0.14em] text-vp-muted">
+                  <label className="block text-xs text-vp-muted">
                     Inputs JSON
                     <textarea
                       data-workflow-inputs="json"
@@ -258,7 +258,7 @@ export function WorkflowsVcsPanel({
                       type="button"
                       disabled={busy}
                       onClick={onValidate}
-                      className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium"
+                      className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
                     >
                       Validate
                     </button>
@@ -266,7 +266,7 @@ export function WorkflowsVcsPanel({
                       type="button"
                       disabled={busy || lockdownActive}
                       onClick={onRun}
-                      className="cursor-pointer rounded-lg border border-vp-electric/40 bg-vp-electric/10 px-3 py-1.5 text-[10px] font-medium text-vp-electric disabled:opacity-50"
+                      className="cursor-pointer rounded-lg border border-vp-electric/40 bg-vp-electric/10 px-3 py-1.5 text-xs font-medium text-vp-electric disabled:opacity-50"
                     >
                       Run
                     </button>
@@ -278,7 +278,7 @@ export function WorkflowsVcsPanel({
             </div>
 
             <div className="space-y-3 lg:col-span-2">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Run history
               </h3>
               {runs.length === 0 ? (
@@ -286,7 +286,7 @@ export function WorkflowsVcsPanel({
               ) : (
                 <div className="overflow-x-auto">
                   <table className="min-w-full text-left text-xs">
-                    <thead className="font-mono text-[9px] uppercase tracking-[0.14em] text-vp-muted">
+                    <thead className="text-xs text-vp-muted">
                       <tr>
                         <th className="px-2 py-2">Run</th>
                         <th className="px-2 py-2">Workflow</th>
@@ -308,24 +308,24 @@ export function WorkflowsVcsPanel({
                             <button
                               type="button"
                               onClick={() => onSelectRun(run.runId)}
-                              className="cursor-pointer font-mono text-[11px] text-vp-electric"
+                              className="cursor-pointer font-mono text-xs text-vp-electric"
                             >
                               {run.runId}
                             </button>
                           </td>
-                          <td className="px-2 py-2 font-mono text-[11px]">{run.workflowName}</td>
+                          <td className="px-2 py-2 font-mono text-xs">{run.workflowName}</td>
                           <td className="px-2 py-2">
                             <StatusBadge status={run.state} />
                           </td>
                           <td
-                            className="px-2 py-2 font-mono text-[10px]"
+                            className="px-2 py-2 font-mono text-xs"
                             data-receipt-input={run.runId}
                             title={receiptInputSha256(run)}
                           >
                             {shortHash(receiptInputSha256(run))}
                           </td>
                           <td
-                            className="px-2 py-2 font-mono text-[10px]"
+                            className="px-2 py-2 font-mono text-xs"
                             data-receipt-output={run.runId}
                             title={receiptOutputSha256(run) ?? undefined}
                           >
@@ -340,12 +340,12 @@ export function WorkflowsVcsPanel({
                                 type="button"
                                 disabled={busy}
                                 onClick={() => onCancel(run.runId)}
-                                className="cursor-pointer rounded-lg border border-vp-block/40 px-2 py-1 text-[10px] text-vp-block"
+                                className="cursor-pointer rounded-lg border border-vp-block/40 px-2 py-1 text-xs text-vp-block"
                               >
                                 Cancel
                               </button>
                             ) : (
-                              <span className="text-[10px] text-vp-muted">—</span>
+                              <span className="text-xs text-vp-muted">—</span>
                             )}
                           </td>
                         </tr>
@@ -357,7 +357,7 @@ export function WorkflowsVcsPanel({
               {selectedRun ? (
                 <div
                   data-workflow-run-detail={selectedRun.runId}
-                  className="rounded-xl border border-vp-border/70 bg-vp-void/40 p-3 font-mono text-[11px] text-vp-muted"
+                  className="rounded-xl border border-vp-border/70 bg-vp-void/40 p-3 font-mono text-xs text-vp-muted"
                 >
                   <div>receiptHash: {selectedRun.receipt?.receiptHash ?? "—"}</div>
                   <div>inputSha256: {receiptInputSha256(selectedRun)}</div>
@@ -371,7 +371,7 @@ export function WorkflowsVcsPanel({
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Active run worktrees
               </h3>
               {worktreeError ? (
@@ -402,7 +402,7 @@ export function WorkflowsVcsPanel({
                           <span className="font-mono text-xs text-vp-text">{worktree.runId}</span>
                           <StatusBadge status={worktreeStatus(worktree, runs)} />
                         </div>
-                        <div className="mt-1 font-mono text-[10px] text-vp-muted">
+                        <div className="mt-1 font-mono text-xs text-vp-muted">
                           {worktree.branch}
                         </div>
                       </button>
@@ -413,7 +413,7 @@ export function WorkflowsVcsPanel({
             </div>
 
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-vp-muted">
+              <h3 className="text-xs font-semibold text-vp-muted">
                 Diff-first preview
               </h3>
               <p
@@ -433,7 +433,7 @@ export function WorkflowsVcsPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => onInspectDiff(selectedWorktree.runId)}
-                      className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium"
+                      className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
                     >
                       Inspect diff
                     </button>
@@ -441,7 +441,7 @@ export function WorkflowsVcsPanel({
                       type="button"
                       disabled={busy || lockdownActive}
                       onClick={() => onRemoveWorktree(selectedWorktree.runId)}
-                      className="cursor-pointer rounded-lg border border-vp-block/40 px-3 py-1.5 text-[10px] text-vp-block disabled:opacity-50"
+                      className="cursor-pointer rounded-lg border border-vp-block/40 px-3 py-1.5 text-xs text-vp-block disabled:opacity-50"
                     >
                       Remove worktree
                     </button>
@@ -449,7 +449,7 @@ export function WorkflowsVcsPanel({
                       type="button"
                       disabled={busy || lockdownActive}
                       onClick={() => onRemotePush(selectedWorktree.runId)}
-                      className="cursor-pointer rounded-lg border border-vp-electric/40 bg-vp-electric/10 px-3 py-1.5 text-[10px] font-medium text-vp-electric disabled:opacity-50"
+                      className="cursor-pointer rounded-lg border border-vp-electric/40 bg-vp-electric/10 px-3 py-1.5 text-xs font-medium text-vp-electric disabled:opacity-50"
                     >
                       Request remote push
                     </button>
@@ -462,7 +462,7 @@ export function WorkflowsVcsPanel({
                   {diff && diff.runId === selectedWorktree.runId ? (
                     <pre
                       data-worktree-diff="unified"
-                      className="max-h-80 overflow-auto rounded-lg border border-vp-border/60 bg-vp-void/70 p-3 font-mono text-[10px] leading-5 text-vp-text"
+                      className="max-h-80 overflow-auto rounded-lg border border-vp-border/60 bg-vp-void/70 p-3 font-mono text-xs leading-5 text-vp-text"
                     >
                       {diff.unifiedDiff || diff.status || "(no textual diff)"}
                     </pre>

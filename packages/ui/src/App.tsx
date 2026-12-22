@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { GatewayClient } from "./rpcClient.js";
 import {
   OnboardingWizard,
@@ -18,20 +18,35 @@ import {
   type SessionSummary,
 } from "./SessionsPanel.js";
 import { persistSessionId, readStoredSessionId } from "./sessionMemory.js";
+import { ConnectionSupervisor, type ConnectionSnapshot } from "./connectionState.js";
+import { viewById, type NavCounts } from "./consoleNav.js";
+import {
+  PANEL_LOAD_KEYS,
+  PANEL_LOAD_TITLES,
+  type PanelLoadKey,
+  type PanelLoads,
+} from "./panelLoads.js";
+import { formatRoute, navigate, parseRoute, replaceRoute, useRoute } from "./router.js";
 import {
   browserTokenStorage,
   clearLegacyLocalStorageToken,
   clearOperatorToken,
   readOperatorToken,
+  stripTokenFromUrl,
   writeOperatorToken,
 } from "./tokenStorage.js";
-import { resolveGatewayHttpBase } from "./gateway.js";
+import {
+  isConnectionClosed,
+  readSavedGatewayAddress,
+  resolveGatewayHttpBase,
+  saveGatewayAddress,
+  type GatewayConnectionError,
+} from "./gateway.js";
 import type {
   ApprovalRecord,
   AuditShape,
   CapMeta,
   CapResult,
-  ConsoleStatus,
   CronCreateResult,
   CronShape,
   IngestResult,
@@ -48,11 +63,12 @@ import type {
   TriggerResult,
   VerdictChip,
 } from "./types.js";
+import { AppShell } from "./components/AppShell.js";
 import { ApprovalBanner } from "./components/ApprovalBanner.js";
 import { AuditPanel } from "./components/AuditPanel.js";
 import { CapabilitiesPanel } from "./components/CapabilitiesPanel.js";
 import { ConnectionGate } from "./components/ConnectionGate.js";
-import { ConsoleHeader } from "./components/ConsoleHeader.js";
+import { ConnectionPanel } from "./components/ConnectionPanel.js";
 import { CronPanel } from "./components/CronPanel.js";
 import { ImproveBanner } from "./components/ImproveBanner.js";
 import { ImprovePanel } from "./components/ImprovePanel.js";
@@ -63,9 +79,17 @@ import { SchedulerHistoryPanel } from "./components/SchedulerHistoryPanel.js";
 import { AgentsRoutingPanel } from "./components/AgentsRoutingPanel.js";
 import { SignedIndexPanel } from "./components/SignedIndexPanel.js";
 import { ObservabilityPanel } from "./components/ObservabilityPanel.js";
-import { IntegrityBanner } from "./components/IntegrityBanner.js";
-import { LeftRail } from "./components/LeftRail.js";
-import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
+import { IconFolder } from "./components/icons.js";
+import { PanelSlot } from "./components/PanelSlot.js";
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  ToastRegion,
+  useToasts,
+  type ConfirmRequest,
+} from "./components/primitives.js";
 import { PluginPanels } from "./components/PluginPanels.js";
 import { SkillsPanel } from "./components/SkillsPanel.js";
 import { SnapshotsPanel } from "./components/SnapshotsPanel.js";
@@ -125,16 +149,61 @@ import type {
 
 let streamSeq = 1;
 
-export function App() {
-  const [token, setToken] = useState<string>(() => {
-    const storage = browserTokenStorage();
-    return readOperatorToken({
-      ...storage,
-      search: window.location.search,
-    });
+/** One attempt to open the console. A new object starts a new connection. */
+interface ConnectionTarget {
+  gateway: string;
+  token: string;
+}
+
+function resolvedGateway(): string {
+  // The UI smoke test injects this port before load so it can bind a free port.
+  const injected = (window as typeof window & { __VANTA_GATEWAY_PORT__?: unknown })
+    .__VANTA_GATEWAY_PORT__;
+  const injectedPort =
+    typeof injected === "number" &&
+    Number.isInteger(injected) &&
+    injected > 0 &&
+    injected < 65536
+      ? injected
+      : null;
+  return resolveGatewayHttpBase({
+    hostname: window.location.hostname || "127.0.0.1",
+    injectedPort,
+    configured: import.meta.env.VITE_VANTA_GATEWAY as string | undefined,
+    saved: readSavedGatewayAddress(),
   });
-  const [tokenInput, setTokenInput] = useState(token);
-  const [status, setStatus] = useState<ConsoleStatus>("idle");
+}
+
+/** Applies every request that succeeded, then reports the first failure. */
+async function settleAll(tasks: Array<Promise<void>>): Promise<void> {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+export function App() {
+  const route = useRoute();
+  const { toasts, notify, dismiss } = useToasts();
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const [gateway, setGateway] = useState(resolvedGateway);
+  const [target, setTarget] = useState<ConnectionTarget | null>(() => {
+    const token = readOperatorToken({
+      ...browserTokenStorage(),
+      search: window.location.search,
+      onUrlToken: () => stripTokenFromUrl(window),
+    });
+    return token ? { gateway: resolvedGateway(), token } : null;
+  });
+  const [connection, setConnection] = useState<ConnectionSnapshot>({
+    phase: "idle",
+    attempt: 0,
+  });
+  /** True once a connection has succeeded; the console stays open while reconnecting. */
+  const [opened, setOpened] = useState(false);
+  const [gateError, setGateError] = useState<GatewayConnectionError | null>(null);
+  const [version, setVersion] = useState("");
+  const [panelLoads, setPanelLoads] = useState<PanelLoads>({});
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [meta, setMeta] = useState<CapMeta[]>([]);
   const [settings, setSettings] = useState<SettingsShape | null>(null);
   const [sources, setSources] = useState<SourceShape[]>([]);
@@ -148,14 +217,14 @@ export function App() {
     reason: "",
     detectedAt: "",
   });
-  const [stream, setStream] = useState<StreamItem[]>([
-    { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
-  ]);
+  const [stream, setStream] = useState<StreamItem[]>([]);
 
   const [prompt, setPrompt] = useState("");
   const [turnRunning, setTurnRunning] = useState(false);
   const [auditCheck, setAuditCheck] = useState<string>("");
-  const [sessionId, setSessionId] = useState<string>(() => readStoredSessionId());
+  const [sessionId, setSessionId] = useState<string>(
+    () => parseRoute(window.location.hash).sessionId ?? readStoredSessionId()
+  );
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [sessionSearch, setSessionSearch] = useState("");
@@ -222,7 +291,7 @@ export function App() {
   const [channelReceipts, setChannelReceipts] = useState<ChannelReceiptView[]>([]);
   const [schedulerRuns, setSchedulerRuns] = useState<SchedulerRunView[]>([]);
   const [schedulerReceipts, setSchedulerReceipts] = useState<SchedulerReceiptView[]>([]);
-  const [phase6Busy, setPhase6Busy] = useState(false);
+  const [providersBusy, setProvidersBusy] = useState(false);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfileView[]>([]);
   const [routingRules, setRoutingRules] = useState<RoutingRuleView[]>([]);
   const [agentMessages, setAgentMessages] = useState<AgentMessageView[]>([]);
@@ -239,8 +308,6 @@ export function App() {
   const [cronPrompt, setCronPrompt] = useState("");
   const [cronRegulatory, setCronRegulatory] = useState(false);
   const [cronChannel, setCronChannel] = useState("web");
-  const [rail, setRail] = useState("capabilities");
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
   const [providers, setProviders] = useState<{
@@ -250,95 +317,360 @@ export function App() {
   const [presets, setPresets] = useState<WizardPreset[]>([]);
 
   const clientRef = useRef<GatewayClient | null>(null);
+  const supervisorRef = useRef<ConnectionSupervisor | null>(null);
   const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
 
-  function pushStream(
-    kind: StreamItem["kind"],
-    text: string,
-    chip?: VerdictChip
-  ): void {
-    setStream((prev) => [{ id: streamSeq++, kind, text, chip }, ...prev].slice(0, 200));
+  /** Adds a live event to the conversation. Results of other actions use notify(). */
+  function pushStream(kind: StreamItem["kind"], text: string, chip?: VerdictChip): void {
+    setStream((prev) =>
+      [...prev, { id: streamSeq++, kind, text, chip, at: Date.now() }].slice(-200)
+    );
   }
 
-  async function refreshSessions(): Promise<void> {
-    try {
-      const listed = await clientRef.current?.request<{ sessions: SessionSummary[] }>(
-        "sessions.list"
+  function requireClient(): GatewayClient {
+    if (!clientRef.current) throw new Error("The gateway is not connected.");
+    return clientRef.current;
+  }
+
+  /** Each loader owns one data domain, so a failure stays with the panels it feeds. */
+  const loaders: Record<PanelLoadKey, () => Promise<void>> = {
+    approvals: async () => {
+      const res = await requireClient().request<{ approvals: ApprovalRecord[] }>("approval.list");
+      setApprovals(res.approvals);
+    },
+    integrity: async () => {
+      const res = await requireClient().request<IntegrityStatusShape>("integrity.status");
+      if (res.lockdown) setIntegrityLockdown(res.lockdown);
+    },
+    capabilities: async () => {
+      const client = requireClient();
+      const [caps, current] = await Promise.all([
+        client.request<CapMeta[]>("policy.capabilities"),
+        client.request<SettingsShape>("settings.get"),
+      ]);
+      setMeta(caps);
+      setSettings(current);
+    },
+    onboarding: async () => {
+      const client = requireClient();
+      const [listed, posture] = await Promise.all([
+        client.request<{ activeId: string; entries: WizardProviderEntry[] }>("providers.list"),
+        client.request<{ presets: WizardPreset[] }>("policy.posturePresets"),
+      ]);
+      setProviders(listed);
+      setPresets(posture.presets);
+    },
+    sessions: async () => {
+      const res = await requireClient().request<{ sessions: SessionSummary[] }>("sessions.list");
+      setSessions(res.sessions);
+    },
+    transcript: async () => {
+      const wanted = sessionIdRef.current;
+      const page = await requireClient().request<{ entries: TranscriptEntry[] }>("sessions.get", {
+        sessionId: wanted,
+      });
+      // The operator may have switched sessions while this was loading.
+      if (sessionIdRef.current === wanted) setTranscript(page.entries ?? []);
+    },
+    audit: async () => {
+      const res = await requireClient().request<{ events: AuditShape[] }>("audit.tail", {
+        limit: 50,
+      });
+      setAudit(res.events);
+    },
+    improve: async () => {
+      const client = requireClient();
+      await settleAll([
+        client
+          .request<{ evidence: ImproveEvidenceRow[] }>("evidence.list")
+          .then((res) => setImproveEvidence(res.evidence ?? [])),
+        client
+          .request<{ lessons: ImproveLessonRecord[] }>("improve.lessons.list")
+          .then((res) => setImproveLessons(res.lessons ?? [])),
+        client
+          .request<{ candidates: ImproveCandidateRecord[] }>("improve.candidates.list")
+          .then((res) => setImproveCandidates(res.candidates ?? [])),
+        client
+          .request<{ promotions: ImprovePromotionRecord[] }>("improve.promotions.list")
+          .then((res) => setImprovePromotions(res.promotions ?? [])),
+      ]);
+    },
+    agents: async () => {
+      const client = requireClient();
+      await settleAll([
+        client
+          .request<{ agents: AgentProfileView[] }>("agents.list")
+          .then((res) => setAgentProfiles(res.agents ?? [])),
+        client
+          .request<{ rules: RoutingRuleView[] }>("agents.routes.list")
+          .then((res) => setRoutingRules(res.rules ?? [])),
+        client
+          .request<{ messages: AgentMessageView[] }>("agents.messages.list")
+          .then((res) => setAgentMessages(res.messages ?? [])),
+        client
+          .request<{ spans: TimelineSpanView[] }>("observability.timeline.list")
+          .then((res) => setTimelineSpans(res.spans ?? [])),
+        client.request<UsageSummaryView>("observability.usage.summary").then(setUsageSummary),
+      ]);
+    },
+    snapshots: async () => {
+      const res = await requireClient().request<{ snapshots: SnapshotShape[] }>("snapshot.list");
+      setSnapshots(res.snapshots);
+    },
+    schedules: async () => {
+      const res = await requireClient().request<{ jobs: CronShape[] }>("cron.list");
+      setJobs(res.jobs);
+    },
+    history: async () => {
+      const client = requireClient();
+      await settleAll([
+        client
+          .request<{ runs: SchedulerRunView[] }>("scheduler.history")
+          .then((res) => setSchedulerRuns(res.runs ?? [])),
+        client
+          .request<{ receipts: SchedulerReceiptView[] }>("scheduler.receipts")
+          .then((res) => setSchedulerReceipts(res.receipts ?? [])),
+      ]);
+    },
+    workflows: async () => {
+      const client = requireClient();
+      // Listing worktrees fails while vcs.local is off; the panel explains that itself.
+      await client
+        .request<{ worktrees: WorktreeShape[] }>("vcs.worktree.list")
+        .then((res) => {
+          setWorktrees(res.worktrees ?? []);
+          setWorktreeError("");
+        })
+        .catch((err: unknown) => {
+          setWorktrees([]);
+          setWorktreeError(
+            err instanceof Error
+              ? err.message
+              : "Unable to list worktrees. Enable vcs.local to inspect isolated run worktrees."
+          );
+        });
+      await settleAll([
+        client
+          .request<{ workflows: DiscoveredWorkflowShape[] }>("workflows.discover")
+          .then((res) => setDiscoveredWorkflows(res.workflows ?? [])),
+        client
+          .request<{ runs: WorkflowRunShape[] }>("workflows.listRuns")
+          .then((res) => setWorkflowRuns(res.runs ?? [])),
+      ]);
+    },
+    persistent: async () => {
+      const wanted = sessionIdRef.current;
+      const run = await requireClient()
+        .request<PersistentRunShape>("persistent.status", { sessionId: wanted })
+        .catch((err: unknown) => {
+          if (isConnectionClosed(err)) throw err;
+          // The gateway answers with an error when the session has no run.
+          return null;
+        });
+      if (sessionIdRef.current === wanted) setPersistentRun(run?.runId ? run : null);
+    },
+    subagents: async () => {
+      const res = await requireClient().request<{ subagents: SubagentShape[] }>("subagent.list");
+      setSubagents(res.subagents);
+    },
+    sources: async () => {
+      const res = await requireClient().request<{ sources: SourceShape[] }>("sources.list");
+      setSources(res.sources);
+    },
+    skills: async () => {
+      const res = await requireClient().request<SkillDiscoveryShape>("skills.list");
+      setSkills(res.skills ?? []);
+      setInvalidSkills(res.invalidSkills ?? []);
+    },
+    indexes: async () => {
+      const client = requireClient();
+      await settleAll([
+        client
+          .request<{
+            keys: TrustedIndexKeyView[];
+            lastVerification: IndexVerificationView | null;
+          }>("index.keys.list")
+          .then((res) => {
+            setIndexKeys(res.keys ?? []);
+            setIndexVerification(res.lastVerification ?? null);
+          }),
+        client
+          .request<{ skills: ImportedSkillView[] }>("skills.imported")
+          .then((res) => setImportedSkills(res.skills ?? [])),
+      ]);
+    },
+    plugins: async () => {
+      const client = requireClient();
+      const listed = await client.request<{ panels: PluginUiPanelShape[] }>("plugins.ui.list");
+      // Panels that fail confinement checks are left out.
+      const fetched = await Promise.allSettled(
+        (listed.panels ?? []).map((panel) =>
+          client.request<{ panel: PluginUiPanelContentShape }>("plugins.ui.get", {
+            pluginId: panel.pluginId,
+            panelId: panel.id,
+          })
+        )
       );
-      if (listed) setSessions(listed.sessions);
-    } catch {
-      // ignore
-    }
-  }
+      setPluginPanels(
+        fetched.flatMap((result) =>
+          result.status === "fulfilled" && result.value?.panel ? [result.value.panel] : []
+        )
+      );
+    },
+    providers: async () => {
+      const client = requireClient();
+      const [listed, roles, artifactPage] = await Promise.all([
+        client.request<ProviderCatalog>("providers.list"),
+        client.request<{ roles: ProviderCatalog["roles"] }>("providers.roles"),
+        client.request<{ artifacts: ArtifactListItem[] }>("artifacts.list"),
+      ]);
+      setProviderCatalog({ ...listed, roles: roles.roles });
+      setArtifacts(artifactPage.artifacts ?? []);
+    },
+    channels: async () => {
+      const client = requireClient();
+      await settleAll([
+        client
+          .request<{ channels: ChannelView[] }>("channels.list")
+          .then((res) => setChannels(res.channels ?? [])),
+        client
+          .request<{ receipts: ChannelReceiptView[] }>("channels.receipts")
+          .then((res) => setChannelReceipts(res.receipts ?? [])),
+      ]);
+    },
+  };
 
-  async function loadSessionTranscript(nextSessionId: string): Promise<void> {
+  async function load(key: PanelLoadKey): Promise<void> {
     try {
-      const page = await clientRef.current?.request<{
-        entries: TranscriptEntry[];
-      }>("sessions.get", { sessionId: nextSessionId });
-      setTranscript(page?.entries ?? []);
+      await loaders[key]();
+      setPanelLoads((prev) => ({ ...prev, [key]: { loaded: true } }));
     } catch (err: unknown) {
-      setTranscript([]);
-      pushStream(
-        "error",
-        err instanceof Error ? err.message : "Unable to load session transcript"
-      );
+      // A dropped connection has its own banner, and reconnecting reloads everything.
+      if (isConnectionClosed(err) || !clientRef.current) return;
+      setPanelLoads((prev) => ({
+        ...prev,
+        [key]: {
+          loaded: prev[key]?.loaded ?? false,
+          error: err instanceof Error ? err.message : "The gateway did not say why.",
+        },
+      }));
     }
   }
 
-  async function activateSession(nextSessionId: string): Promise<void> {
+  async function loadVersion(): Promise<void> {
+    try {
+      const res = await requireClient().request<{ version?: string }>("system.status");
+      setVersion(res.version ? `v${res.version}` : "");
+    } catch {
+      setVersion("");
+    }
+  }
+
+  const refreshSessions = () => load("sessions");
+  const refreshAudit = () => load("audit");
+  const refreshSkills = () => load("skills");
+  const refreshSnapshots = () => load("snapshots");
+  const refreshSubagents = () => load("subagents");
+  const refreshImprove = () => load("improve");
+  const refreshWorkflowsVcs = () => load("workflows");
+
+  function activateSession(nextSessionId: string): void {
+    sessionIdRef.current = nextSessionId;
     setSessionId(nextSessionId);
     persistSessionId(nextSessionId);
     setStreaming(false);
     setStreamingText("");
-    setStream([
-      { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
-    ]);
-    await loadSessionTranscript(nextSessionId);
+    setStream([]);
+    setTranscript([]);
+    setPersistentRun(null);
+    void load("transcript");
+    void load("persistent");
   }
 
-  function startNewSession(): void {
-    const next = createSessionId();
-    setSessionId(next);
-    persistSessionId(next);
+  function openSession(nextSessionId: string): void {
+    setSessionsOpen(false);
+    navigate(formatRoute({ area: "chat", view: "conversation", sessionId: nextSessionId }));
+  }
+
+  // The URL names the active conversation, so reload, back and forward all work.
+  useEffect(() => {
+    if (route.area !== "chat") return;
+    if (!route.sessionId) {
+      replaceRoute(
+        formatRoute({ area: "chat", view: "conversation", sessionId: sessionIdRef.current })
+      );
+    } else if (route.sessionId !== sessionIdRef.current) {
+      activateSession(route.sessionId);
+    }
+  }, [route.area, route.sessionId]);
+
+  useEffect(() => {
+    setSessionsOpen(false);
+    const label = viewById(route.area, route.view)?.label;
+    document.title = `${route.area === "chat" ? "Chat" : label} · Vanta Prime`;
+    window.scrollTo(0, 0);
+  }, [route.area, route.view]);
+
+  useEffect(() => {
+    if (!sessionsOpen) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setSessionsOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sessionsOpen]);
+
+  function returnToGate(error: GatewayConnectionError | null): void {
+    setOpened(false);
+    setGateError(error);
+    setPanelLoads({});
+    setWizardOpen(false);
+    setConfirmRequest(null);
+    setWizardAutoChecked(false);
+    // The next connection may be a different gateway, so carry nothing over.
+    setVersion("");
+    setSettings(null);
+    setMeta([]);
+    setApprovals([]);
+    setIntegrityLockdown({ active: false, reason: "", detectedAt: "" });
+    setSources([]);
+    setJobs([]);
+    setSessions([]);
     setTranscript([]);
-    setStreaming(false);
-    setStreamingText("");
-    setSessionHits([]);
-    setStream([
-      { id: streamSeq++, kind: "info", text: "Vanta Prime Operator Console ready." },
-    ]);
+    setStream([]);
   }
 
   useEffect(() => {
-    if (!token) return;
-    const configured = import.meta.env.VITE_VANTA_GATEWAY as string | undefined;
-    // The UI smoke test injects this port before load so it can bind a free port.
-    const injectedPort = (
-      window as typeof window & { __VANTA_GATEWAY_PORT__?: unknown }
-    ).__VANTA_GATEWAY_PORT__;
-    const gatewayPort =
-      typeof injectedPort === "number" &&
-      Number.isInteger(injectedPort) &&
-      injectedPort > 0 &&
-      injectedPort < 65536
-        ? injectedPort
-        : null;
-    const hostname = window.location.hostname || "127.0.0.1";
-    const httpBase = resolveGatewayHttpBase({
-      hostname,
-      injectedPort: gatewayPort,
-      configured,
-    });
-    const client = new GatewayClient(httpBase, token);
+    if (!target) return;
+    const client = new GatewayClient(target.gateway, target.token);
     clientRef.current = client;
-    setStatus("connecting");
+    const supervisor = new ConnectionSupervisor({
+      connect: () => client.connect(),
+      onChange: (next) => {
+        setConnection(next);
+        if (next.phase !== "offline") return;
+        if (next.error?.kind === "unauthorized") clearOperatorToken(browserTokenStorage());
+        returnToGate(next.error ?? null);
+      },
+      onOnline: () => {
+        const storage = browserTokenStorage();
+        writeOperatorToken(storage.session, target.token);
+        clearLegacyLocalStorageToken(storage.local);
+        saveGatewayAddress(target.gateway);
+        persistSessionId(sessionIdRef.current);
+        setGateError(null);
+        setOpened(true);
+        void loadVersion();
+        for (const key of PANEL_LOAD_KEYS) void load(key);
+      },
+    });
+    supervisorRef.current = supervisor;
+    client.onClose(() => supervisor.handleClose());
 
     client.onEvent((event, params) => {
       if (event === "settingsChanged" && params.settings) {
         setSettings(params.settings as SettingsShape);
-        void refreshProviders();
+        void load("onboarding");
       }
       if (event === "sourcesChanged" && Array.isArray(params.sources)) {
         setSources(params.sources as SourceShape[]);
@@ -347,10 +679,8 @@ export function App() {
         setJobs(params.jobs as CronShape[]);
       }
       if (event === "cron.delivery") {
-        pushStream(
-          "delivery",
-          `Scheduled delivery [${String(params.channel ?? "")}]: ${String(params.message ?? "")}`
-        );
+        pushStream("delivery", `${String(params.channel ?? "")}: ${String(params.message ?? "")}`);
+        notify("success", `Scheduled delivery to ${String(params.channel ?? "the console")}.`);
       }
       if (event === "approval.requested" && params.approval) {
         const next = params.approval as ApprovalRecord;
@@ -379,10 +709,6 @@ export function App() {
         pushStream("info", `Snapshot recorded for ${next.path} (${next.toolName}).`);
       }
       if (event === "snapshot.restored") {
-        pushStream(
-          "info",
-          `Restored snapshot ${String(params.snapshotId ?? "")} for ${String(params.path ?? "")}.`
-        );
         void refreshSnapshots();
       }
       if (
@@ -417,10 +743,6 @@ export function App() {
               ? next.badSourceIds.filter((item): item is string => typeof item === "string")
               : undefined,
           });
-          pushStream(
-            "error",
-            `INTEGRITY LOCKDOWN: ${typeof next.reason === "string" ? next.reason : "Integrity verification failed"}`
-          );
         }
       }
       if (event === "agent.delta") {
@@ -437,7 +759,7 @@ export function App() {
         event === "improve.promotion.updated" ||
         event === "improve.probe.updated"
       ) {
-        void refreshImprove();
+        void load("improve");
       }
       if (event === "persistent.updated" && params.run) {
         const next = params.run as PersistentRunShape;
@@ -471,243 +793,55 @@ export function App() {
       }
     });
 
-    client
-      .connect()
-      .then(async () => {
-        setStatus("online");
-        const [caps, st, src, aud, cron, pending, snaps, kids, integrity, listed, posture, listedSessions, listedSkills, listedPluginUi, listedPersistent] =
-          await Promise.all([
-            client.request<CapMeta[]>("policy.capabilities"),
-            client.request<SettingsShape>("settings.get"),
-            client.request<{ sources: SourceShape[] }>("sources.list"),
-            client.request<{ events: AuditShape[] }>("audit.tail", { limit: 50 }),
-            client.request<{ jobs: CronShape[] }>("cron.list"),
-            client.request<{ approvals: ApprovalRecord[] }>("approval.list"),
-            client.request<{ snapshots: SnapshotShape[] }>("snapshot.list"),
-            client.request<{ subagents: SubagentShape[] }>("subagent.list"),
-            client.request<IntegrityStatusShape>("integrity.status"),
-            client.request<{ activeId: string; entries: WizardProviderEntry[] }>(
-              "providers.list"
-            ),
-            client.request<{ presets: WizardPreset[] }>("policy.posturePresets"),
-            client.request<{ sessions: SessionSummary[] }>("sessions.list"),
-            client.request<SkillDiscoveryShape>("skills.list"),
-            client.request<{ panels: PluginUiPanelShape[] }>("plugins.ui.list"),
-            client.request<PersistentRunShape>("persistent.status", {
-              sessionId: sessionIdRef.current,
-            }).catch(() => null),
-          ]);
-        setMeta(caps);
-        setSettings(st);
-        setSources(src.sources);
-        setAudit(aud.events);
-        setJobs(cron.jobs);
-        setApprovals(pending.approvals);
-        setSnapshots(snaps.snapshots);
-        setSubagents(kids.subagents);
-        setProviders(listed);
-        setPresets(posture.presets);
-        setSessions(listedSessions.sessions);
-        setSkills(listedSkills.skills ?? []);
-        setInvalidSkills(listedSkills.invalidSkills ?? []);
-        await loadPluginPanels(client, listedPluginUi.panels ?? []);
-        if (listedPersistent && listedPersistent.runId) {
-          setPersistentRun(listedPersistent);
-        }
-        persistSessionId(sessionIdRef.current);
-        await refreshImprove();
-        await refreshWorkflowsVcs();
-        await refreshPhase6();
-        await refreshPhase7();
-        try {
-          const page = await client.request<{ entries: TranscriptEntry[] }>(
-            "sessions.get",
-            { sessionId: sessionIdRef.current }
-          );
-          setTranscript(page.entries ?? []);
-        } catch {
-          setTranscript([]);
-        }
-        if (integrity?.lockdown) setIntegrityLockdown(integrity.lockdown);
-      })
-      .catch((err: unknown) => {
-        setStatus("offline");
-        pushStream(
-          "error",
-          err instanceof Error ? err.message : "Unable to connect to the gateway"
-        );
-      });
+    void supervisor.start();
 
     return () => {
-      clientRef.current?.close();
-      clientRef.current = null;
+      supervisor.stop();
+      client.close();
+      if (clientRef.current === client) clientRef.current = null;
+      if (supervisorRef.current === supervisor) supervisorRef.current = null;
     };
-  }, [token]);
+  }, [target]);
+
+  function signOut(): void {
+    clearOperatorToken(browserTokenStorage());
+    setTarget(null);
+    setConnection({ phase: "idle", attempt: 0 });
+    returnToGate(null);
+  }
 
   useEffect(() => {
-    if (status !== "online" || !settings || wizardAutoChecked) return;
+    if (connection.phase !== "online" || !settings || wizardAutoChecked) return;
     setWizardAutoChecked(true);
     if (!isWizardDismissed() && needsProviderOnboarding(settings)) {
       setWizardOpen(true);
     }
-  }, [status, settings, wizardAutoChecked]);
+  }, [connection.phase, settings, wizardAutoChecked]);
 
   function closeWizard(completed: boolean): void {
     markWizardDismissed();
     setWizardOpen(false);
-    if (completed) {
-      pushStream("info", "Setup wizard completed.");
-    }
+    if (completed) notify("success", "Setup complete.");
     void refreshAudit();
-    void refreshProviders();
-  }
-
-  async function refreshProviders(): Promise<void> {
-    try {
-      const listed = await clientRef.current?.request<{
-        activeId: string;
-        entries: WizardProviderEntry[];
-      }>("providers.list");
-      if (listed) setProviders(listed);
-    } catch {
-      // ignore
-    }
-  }
-
-  async function refreshImprove(): Promise<void> {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      const [evidence, lessons, candidates, promotions] = await Promise.all([
-        client.request<{ evidence: ImproveEvidenceRow[] }>("evidence.list"),
-        client.request<{ lessons: ImproveLessonRecord[] }>("improve.lessons.list"),
-        client.request<{ candidates: ImproveCandidateRecord[] }>("improve.candidates.list"),
-        client.request<{ promotions: ImprovePromotionRecord[] }>("improve.promotions.list"),
-      ]);
-      setImproveEvidence(evidence.evidence ?? []);
-      setImproveLessons(lessons.lessons ?? []);
-      setImproveCandidates(candidates.candidates ?? []);
-      setImprovePromotions(promotions.promotions ?? []);
-    } catch (err: unknown) {
-      pushStream(
-        "error",
-        err instanceof Error ? err.message : "Unable to refresh improve views"
-      );
-    }
-  }
-
-  async function refreshWorkflowsVcs(): Promise<void> {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      const [discovered, listedRuns] = await Promise.all([
-        client.request<{ workflows: DiscoveredWorkflowShape[] }>("workflows.discover"),
-        client.request<{ runs: WorkflowRunShape[] }>("workflows.listRuns"),
-      ]);
-      setDiscoveredWorkflows(discovered.workflows ?? []);
-      setWorkflowRuns(listedRuns.runs ?? []);
-    } catch (err: unknown) {
-      pushStream(
-        "error",
-        err instanceof Error ? err.message : "Unable to refresh workflows"
-      );
-    }
-    try {
-      const listed = await client.request<{ worktrees: WorktreeShape[] }>("vcs.worktree.list");
-      setWorktrees(listed.worktrees ?? []);
-      setWorktreeError("");
-    } catch (err: unknown) {
-      setWorktrees([]);
-      setWorktreeError(
-        err instanceof Error
-          ? err.message
-          : "Unable to list worktrees. Enable vcs.local to inspect isolated run worktrees."
-      );
-    }
-  }
-
-  async function refreshPhase6(): Promise<void> {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      const [listed, roles, artifactPage, channelPage, receiptPage, history, delivery] =
-        await Promise.all([
-          client.request<ProviderCatalog>("providers.list"),
-          client.request<{
-            roles: ProviderCatalog["roles"];
-          }>("providers.roles"),
-          client.request<{ artifacts: ArtifactListItem[] }>("artifacts.list"),
-          client.request<{ channels: ChannelView[] }>("channels.list"),
-          client.request<{ receipts: ChannelReceiptView[] }>("channels.receipts"),
-          client.request<{ runs: SchedulerRunView[] }>("scheduler.history"),
-          client.request<{ receipts: SchedulerReceiptView[] }>("scheduler.receipts"),
-        ]);
-      setProviderCatalog({
-        ...listed,
-        roles: roles.roles,
-      });
-      setArtifacts(artifactPage.artifacts ?? []);
-      setChannels(channelPage.channels ?? []);
-      setChannelReceipts(receiptPage.receipts ?? []);
-      setSchedulerRuns(history.runs ?? []);
-      setSchedulerReceipts(delivery.receipts ?? []);
-    } catch (err: unknown) {
-      pushStream(
-        "error",
-        err instanceof Error ? err.message : "Unable to refresh providers and channels"
-      );
-    }
-  }
-
-  async function refreshPhase7(): Promise<void> {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      const [listedAgents, listedRoutes, listedMessages, listedKeys, listedImported, listedSpans, summary] =
-        await Promise.all([
-          client.request<{ agents: AgentProfileView[] }>("agents.list"),
-          client.request<{ rules: RoutingRuleView[] }>("agents.routes.list"),
-          client.request<{ messages: AgentMessageView[] }>("agents.messages.list"),
-          client.request<{
-            keys: TrustedIndexKeyView[];
-            lastVerification: IndexVerificationView | null;
-          }>("index.keys.list"),
-          client.request<{ skills: ImportedSkillView[] }>("skills.imported"),
-          client.request<{ spans: TimelineSpanView[] }>("observability.timeline.list"),
-          client.request<UsageSummaryView>("observability.usage.summary"),
-        ]);
-      setAgentProfiles(listedAgents.agents ?? []);
-      setRoutingRules(listedRoutes.rules ?? []);
-      setAgentMessages(listedMessages.messages ?? []);
-      setIndexKeys(listedKeys.keys ?? []);
-      setIndexVerification(listedKeys.lastVerification ?? null);
-      setImportedSkills(listedImported.skills ?? []);
-      setTimelineSpans(listedSpans.spans ?? []);
-      setUsageSummary(summary);
-    } catch (err: unknown) {
-      pushStream(
-        "error",
-        err instanceof Error ? err.message : "Unable to refresh Phase 7 views"
-      );
-    }
+    void load("onboarding");
   }
 
   async function checkProviderHealth(): Promise<void> {
     const client = clientRef.current;
     if (!client) return;
-    setPhase6Busy(true);
+    setProvidersBusy(true);
     try {
       const health = await client.request<{ results: ProviderHealthShape[] }>(
         "providers.health"
       );
       setProviderHealth(health.results ?? []);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Provider health check failed"
       );
     } finally {
-      setPhase6Busy(false);
+      setProvidersBusy(false);
     }
   }
 
@@ -718,21 +852,10 @@ export function App() {
       });
       if (detail) setSelectedArtifact(detail);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to load artifact provenance"
       );
-    }
-  }
-
-  async function refreshSubagents(): Promise<void> {
-    try {
-      const listed = await clientRef.current?.request<{ subagents: SubagentShape[] }>(
-        "subagent.list"
-      );
-      if (listed) setSubagents(listed.subagents);
-    } catch {
-      // ignore
     }
   }
 
@@ -750,11 +873,20 @@ export function App() {
       } else {
         await refreshSubagents();
       }
-      pushStream("info", `Kill requested for subagent ${id}.`);
+      notify("success", `Kill requested for subagent ${id}.`);
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Subagent kill failed");
+      notify("error", err instanceof Error ? err.message : "Subagent kill failed");
     }
+  }
+
+  function confirmKillAllSubagents(): void {
+    setConfirmRequest({
+      title: "Stop all subagents?",
+      body: "Every running and queued subagent stops immediately. Unfinished work is lost.",
+      confirmLabel: "Stop all",
+      onConfirm: () => void killAllSubagents(),
+    });
   }
 
   async function killAllSubagents(): Promise<void> {
@@ -763,54 +895,10 @@ export function App() {
         reason: "operator kill switch",
       });
       await refreshSubagents();
-      pushStream("info", "Kill requested for all active subagents.");
+      notify("success", "Kill requested for all active subagents.");
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Subagent kill-all failed");
-    }
-  }
-
-  async function loadPluginPanels(
-    client: GatewayClient,
-    listed: PluginUiPanelShape[]
-  ): Promise<void> {
-    const contents: PluginUiPanelContentShape[] = [];
-    for (const panel of listed) {
-      try {
-        const fetched = await client.request<{ panel: PluginUiPanelContentShape }>(
-          "plugins.ui.get",
-          { pluginId: panel.pluginId, panelId: panel.id }
-        );
-        if (fetched?.panel) contents.push(fetched.panel);
-      } catch {
-        // Skip panels that fail confinement checks.
-      }
-    }
-    setPluginPanels(contents);
-  }
-
-  async function refreshPluginPanels(): Promise<void> {
-    try {
-      const listed = await clientRef.current?.request<{ panels: PluginUiPanelShape[] }>(
-        "plugins.ui.list"
-      );
-      if (listed && clientRef.current) {
-        await loadPluginPanels(clientRef.current, listed.panels ?? []);
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  async function refreshSkills(): Promise<void> {
-    try {
-      const listed = await clientRef.current?.request<SkillDiscoveryShape>("skills.list");
-      if (listed) {
-        setSkills(listed.skills ?? []);
-        setInvalidSkills(listed.invalidSkills ?? []);
-      }
-    } catch {
-      // ignore
+      notify("error", err instanceof Error ? err.message : "Subagent kill-all failed");
     }
   }
 
@@ -827,7 +915,7 @@ export function App() {
       setSkillEditorOpen(false);
       setSkillSaveResult(null);
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Unable to load skill");
+      notify("error", err instanceof Error ? err.message : "Unable to load skill");
     }
   }
 
@@ -891,7 +979,7 @@ export function App() {
       if (!result) return;
       setSkillSaveResult(result);
       if (result.saved) {
-        pushStream("info", `Saved skill ${name}.`);
+        notify("success", `Saved skill ${name}.`);
         await refreshSkills();
         await refreshSnapshots();
         await refreshAudit();
@@ -909,29 +997,28 @@ export function App() {
         }
         setSkillSaveResult(result);
       } else {
-        pushStream(
-          "block",
+        notify(
+          "error",
           `Skill save blocked: ${result.code ?? "DENIED"} — ${result.blockedReason ?? "policy or validation refused the write"}`
         );
       }
     } catch (err: unknown) {
       const reason = err instanceof Error ? err.message : "Skill save failed";
       setSkillSaveResult({ saved: false, blockedReason: reason });
-      pushStream("error", reason);
+      notify("error", reason);
     } finally {
       setSkillSaving(false);
     }
   }
 
-  async function refreshSnapshots(): Promise<void> {
-    try {
-      const listed = await clientRef.current?.request<{ snapshots: SnapshotShape[] }>(
-        "snapshot.list"
-      );
-      if (listed) setSnapshots(listed.snapshots);
-    } catch {
-      // ignore
-    }
+  function confirmRestoreSnapshot(snapshotId: string): void {
+    const path = snapshots.find((item) => item.id === snapshotId)?.path ?? snapshotId;
+    setConfirmRequest({
+      title: "Restore this snapshot?",
+      body: `${path} goes back to its content before the recorded change. Its current content is replaced.`,
+      confirmLabel: "Restore",
+      onConfirm: () => void restoreSnapshot(snapshotId),
+    });
   }
 
   async function restoreSnapshot(snapshotId: string): Promise<void> {
@@ -942,29 +1029,17 @@ export function App() {
       );
       if (!result) return;
       if (result.restored) {
-        pushStream("info", `Restored ${result.path ?? snapshotId}.`);
+        notify("success", `Restored ${result.path ?? snapshotId}.`);
       } else {
-        pushStream(
-          "block",
+        notify(
+          "error",
           `Restore refused: ${result.code ?? "ROLLBACK_REFUSED"} — ${result.reason ?? "integrity check failed"}`
         );
       }
       await refreshSnapshots();
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Snapshot restore failed");
-    }
-  }
-
-  async function refreshAudit(): Promise<void> {
-    try {
-      const aud = await clientRef.current?.request<{ events: AuditShape[] }>(
-        "audit.tail",
-        { limit: 50 }
-      );
-      if (aud) setAudit(aud.events);
-    } catch {
-      // ignore
+      notify("error", err instanceof Error ? err.message : "Snapshot restore failed");
     }
   }
 
@@ -980,7 +1055,7 @@ export function App() {
       if (res?.settings) setSettings(res.settings);
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Capability update failed");
+      notify("error", err instanceof Error ? err.message : "Capability update failed");
     }
   }
 
@@ -993,10 +1068,10 @@ export function App() {
         { regulatory: { enabled: next } }
       );
       if (res) setSettings(res);
-      pushStream("info", `Regulatory Mode ${next ? "ACTIVE (validated sources only)" : "OFF"}.`);
+      notify("success", `Regulatory mode is ${next ? "on: validated sources only" : "off"}.`);
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Regulatory toggle failed");
+      notify("error", err instanceof Error ? err.message : "Regulatory toggle failed");
     }
   }
 
@@ -1004,40 +1079,52 @@ export function App() {
     e.preventDefault();
     const text = prompt.trim();
     if (!text) return;
+    const turnSession = sessionIdRef.current;
+    const isCurrent = (): boolean => sessionIdRef.current === turnSession;
+    const sent: TranscriptEntry = {
+      sessionId: turnSession,
+      role: "user",
+      content: text,
+      timestamp: new Date().toISOString(),
+    };
     setPrompt("");
     setTurnRunning(true);
     setStreaming(true);
     setStreamingText("");
-    setTranscript((prev) => [
-      ...prev,
-      {
-        sessionId,
-        role: "user",
-        content: text,
-        timestamp: new Date().toISOString(),
-      },
-    ]);
-    pushStream("info", `You: ${text}`);
+    setTranscript((prev) => [...prev, sent]);
     try {
-      const res = await clientRef.current?.request<PromptResult>("agent.prompt", {
-        sessionId,
+      const res = await requireClient().request<PromptResult>("agent.prompt", {
+        sessionId: turnSession,
         prompt: text,
       });
-      if (res) {
-        if (res.cancelled || res.stopReason === "cancelled") {
-          pushStream("info", res.output || "Turn cancelled.");
-        } else {
-          pushStream("reply", res.output || "(empty response)");
-        }
+      // The transcript is the only source of messages, so each turn appears once.
+      if (isCurrent()) {
+        await load("transcript");
         for (const blocked of res.blockedTools ?? []) {
-          pushStream("block", `Blocked ${blocked.toolName}: ${blocked.code} — ${blocked.reason}`);
+          pushStream("block", `${blocked.toolName}: ${blocked.code} — ${blocked.reason}`);
+        }
+        if (res.cancelled || res.stopReason === "cancelled") {
+          pushStream("info", "Turn cancelled.");
         }
       }
-      await loadSessionTranscript(sessionId);
       await refreshSessions();
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Prompt failed");
+      setPrompt((current) => (current.trim() ? current : text));
+      setTranscript((prev) => prev.filter((entry) => entry !== sent));
+      if (isConnectionClosed(err)) {
+        notify(
+          "error",
+          "The connection closed before the reply arrived. Your message is back in the box. The gateway may already have it, so check the conversation before sending again."
+        );
+      } else {
+        notify(
+          "error",
+          `Message not completed: ${err instanceof Error ? err.message : "the gateway did not say why"}. Your text is back in the box.`
+        );
+        // The gateway may have saved part of the turn before failing.
+        if (isCurrent()) await load("transcript");
+      }
     } finally {
       setStreaming(false);
       setStreamingText("");
@@ -1067,7 +1154,7 @@ export function App() {
       });
       if (run) setPersistentRun(run);
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Persistent start failed");
+      notify("error", err instanceof Error ? err.message : "Persistent start failed");
     }
   }
 
@@ -1078,7 +1165,7 @@ export function App() {
       });
       if (run) setPersistentRun(run);
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Persistent pause failed");
+      notify("error", err instanceof Error ? err.message : "Persistent pause failed");
     }
   }
 
@@ -1089,7 +1176,7 @@ export function App() {
       });
       if (run) setPersistentRun(run);
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Persistent resume failed");
+      notify("error", err instanceof Error ? err.message : "Persistent resume failed");
     }
   }
 
@@ -1100,7 +1187,7 @@ export function App() {
       });
       if (run) setPersistentRun(run);
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Persistent stop failed");
+      notify("error", err instanceof Error ? err.message : "Persistent stop failed");
     }
   }
 
@@ -1112,7 +1199,7 @@ export function App() {
       });
       if (run) setPersistentRun(run);
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Persistent rollback failed");
+      notify("error", err instanceof Error ? err.message : "Persistent rollback failed");
     }
   }
 
@@ -1123,10 +1210,10 @@ export function App() {
         sessionId: string;
       }>("agent.cancel", { sessionId });
       if (res && !res.cancelled) {
-        pushStream("info", "No active turn to cancel.");
+        notify("success", "No active turn to cancel.");
       }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Cancel failed");
+      notify("error", err instanceof Error ? err.message : "Cancel failed");
     }
   }
 
@@ -1141,8 +1228,8 @@ export function App() {
       });
       if (res) {
         setSources(res.sources);
-        pushStream(
-          "info",
+        notify(
+          "success",
           `Ingested ${res.source.id} "${res.source.title}" (${res.chunkCount} chunks, sha256 ${res.source.sha256.slice(0, 12)}…).`
         );
         setSrcTitle("");
@@ -1150,8 +1237,18 @@ export function App() {
         setSrcUri("");
       }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Source ingest failed");
+      notify("error", err instanceof Error ? err.message : "Source ingest failed");
     }
+  }
+
+  function confirmRemoveSource(id: string): void {
+    const title = sources.find((item) => item.id === id)?.title ?? id;
+    setConfirmRequest({
+      title: "Remove this source?",
+      body: `"${title}" can no longer be cited. To use it again, you must ingest it again.`,
+      confirmLabel: "Remove",
+      onConfirm: () => void removeSource(id),
+    });
   }
 
   async function removeSource(id: string): Promise<void> {
@@ -1160,9 +1257,12 @@ export function App() {
         "sources.remove",
         { id }
       );
-      if (res) setSources(res.sources);
+      if (res) {
+        setSources(res.sources);
+        notify("success", "Source removed.");
+      }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Source removal failed");
+      notify("error", err instanceof Error ? err.message : "Source removal failed");
     }
   }
 
@@ -1177,16 +1277,16 @@ export function App() {
         targetChannel: cronChannel,
       });
       if (res?.created) {
-        pushStream("info", `Cron job "${cronName}" created (${cronExpr}).`);
+        notify("success", `Schedule "${cronName}" created (${cronExpr}).`);
         setCronName("");
         setCronPrompt("");
         const list = await clientRef.current?.request<{ jobs: CronShape[] }>("cron.list");
         if (list) setJobs(list.jobs);
       } else {
-        pushStream("error", res?.blockedReason ?? "Cron job was not created");
+        notify("error", res?.blockedReason ?? "Cron job was not created");
       }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Cron creation failed");
+      notify("error", err instanceof Error ? err.message : "Cron creation failed");
     }
   }
 
@@ -1194,15 +1294,30 @@ export function App() {
     try {
       const res = await clientRef.current?.request<TriggerResult>("cron.trigger", { id });
       if (res) {
-        pushStream(
-          res.delivered ? "delivery" : "block",
-          `Cron ${id}: executed=${String(res.executed)} delivered=${String(res.delivered)}${res.blockedReason ? ` — ${res.blockedReason}` : ""}`
-        );
-        if (res.output) pushStream("reply", res.output);
+        const name = jobs.find((job) => job.id === id)?.name ?? id;
+        if (res.delivered) {
+          notify("success", `Ran and delivered "${name}".${res.output ? `\n${res.output}` : ""}`);
+        } else {
+          notify(
+            "error",
+            `"${name}" ${res.executed ? "ran but was not delivered" : "did not run"}${res.blockedReason ? `: ${res.blockedReason}` : ""}.`
+          );
+        }
+        void load("history");
       }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Cron trigger failed");
+      notify("error", err instanceof Error ? err.message : "Cron trigger failed");
     }
+  }
+
+  function confirmDeleteCron(id: string): void {
+    const name = jobs.find((item) => item.id === id)?.name ?? id;
+    setConfirmRequest({
+      title: "Delete this schedule?",
+      body: `"${name}" stops running and is removed. This cannot be undone.`,
+      confirmLabel: "Delete",
+      onConfirm: () => void deleteCron(id),
+    });
   }
 
   async function deleteCron(id: string): Promise<void> {
@@ -1214,12 +1329,13 @@ export function App() {
       }>("cron.delete", { id });
       if (res) {
         setJobs(res.jobs);
-        if (!res.deleted && res.blockedReason) {
-          pushStream("block", `Cron delete blocked: ${res.blockedReason}`);
+        if (res.deleted) notify("success", "Schedule deleted.");
+        else if (res.blockedReason) {
+          notify("error", `Schedule delete blocked: ${res.blockedReason}`);
         }
       }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Cron delete failed");
+      notify("error", err instanceof Error ? err.message : "Cron delete failed");
     }
   }
 
@@ -1233,11 +1349,11 @@ export function App() {
       if (res) {
         setJobs(res.jobs);
         if (!res.updated && res.blockedReason) {
-          pushStream("block", `Cron update blocked: ${res.blockedReason}`);
+          notify("error", `Schedule update blocked: ${res.blockedReason}`);
         }
       }
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Cron update failed");
+      notify("error", err instanceof Error ? err.message : "Cron update failed");
     }
   }
 
@@ -1249,11 +1365,11 @@ export function App() {
       }>("approval.respond", { id, approved });
       if (res) {
         setApprovals((prev) => prev.filter((item) => item.id !== id));
-        pushStream("info", `Approval ${res.approval.status}: ${res.approval.toolName}`);
+        notify("success", `Approval ${res.approval.status}: ${res.approval.toolName}`);
       }
       await refreshAudit();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Approval failed");
+      notify("error", err instanceof Error ? err.message : "Approval failed");
     }
   }
 
@@ -1268,7 +1384,7 @@ export function App() {
         setSelectedPromotion(null);
       }
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to load candidate"
       );
@@ -1293,7 +1409,7 @@ export function App() {
         }
       }
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to load promotion"
       );
@@ -1307,7 +1423,7 @@ export function App() {
       });
       if (row) setSelectedEvidence(row);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to load evidence bundle"
       );
@@ -1322,7 +1438,7 @@ export function App() {
       );
       if (result?.lesson) setSelectedLesson(result.lesson);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to load lesson"
       );
@@ -1336,11 +1452,11 @@ export function App() {
         candidateId,
         approvedBy: "operator",
       });
-      pushStream("info", `Approved candidate ${candidateId} into shadow mode.`);
+      notify("success", `Approved candidate ${candidateId} into shadow mode.`);
       await refreshImprove();
       await inspectImproveCandidate(candidateId);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Promotion approval failed"
       );
@@ -1356,17 +1472,27 @@ export function App() {
         candidateId,
         reason: "rejected by operator",
       });
-      pushStream("info", `Rejected candidate ${candidateId}.`);
+      notify("success", `Rejected candidate ${candidateId}.`);
       await refreshImprove();
       await inspectImproveCandidate(candidateId);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Candidate reject failed"
       );
     } finally {
       setImproveBusy(false);
     }
+  }
+
+  function confirmRollbackPromotion(promotionId: string): void {
+    const path = improvePromotions.find((item) => item.promotionId === promotionId)?.targetPath;
+    setConfirmRequest({
+      title: "Roll back this improvement?",
+      body: `${path ?? promotionId} goes back to its content before the improvement was approved.`,
+      confirmLabel: "Roll back",
+      onConfirm: () => void rollbackImprovePromotion(promotionId),
+    });
   }
 
   async function rollbackImprovePromotion(promotionId: string): Promise<void> {
@@ -1377,11 +1503,11 @@ export function App() {
         reason: "manual operator rollback",
         requestedBy: "operator",
       });
-      pushStream("info", `Rolled back promotion ${promotionId}.`);
+      notify("success", `Rolled back promotion ${promotionId}.`);
       await refreshImprove();
       await inspectImprovePromotion(promotionId);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Promotion rollback failed"
       );
@@ -1407,7 +1533,7 @@ export function App() {
       );
       if (validated) setWorkflowValidation(validated);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Workflow validation failed"
       );
@@ -1425,7 +1551,7 @@ export function App() {
       );
       if (validated) setWorkflowValidation(validated);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Workflow validation failed"
       );
@@ -1445,11 +1571,11 @@ export function App() {
       });
       if (run?.runId) {
         setSelectedWorkflowRunId(run.runId);
-        pushStream("info", `Workflow run ${run.runId} ${run.state}.`);
+        notify("success", `Workflow run ${run.runId} ${run.state}.`);
       }
       await refreshWorkflowsVcs();
     } catch (err: unknown) {
-      pushStream("error", err instanceof Error ? err.message : "Workflow run failed");
+      notify("error", err instanceof Error ? err.message : "Workflow run failed");
     } finally {
       setWorkflowsBusy(false);
     }
@@ -1459,10 +1585,10 @@ export function App() {
     setWorkflowsBusy(true);
     try {
       await clientRef.current?.request("workflows.cancel", { runId });
-      pushStream("info", `Cancelled workflow run ${runId}.`);
+      notify("success", `Cancelled workflow run ${runId}.`);
       await refreshWorkflowsVcs();
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Workflow cancel failed"
       );
@@ -1481,7 +1607,7 @@ export function App() {
         setWorkflowRuns((prev) => [run, ...prev.filter((item) => item.runId !== run.runId)]);
       }
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to load workflow run"
       );
@@ -1498,7 +1624,7 @@ export function App() {
       );
       if (preview) setWorktreeDiff(preview);
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Unable to inspect worktree diff"
       );
@@ -1507,18 +1633,27 @@ export function App() {
     }
   }
 
+  function confirmRemoveWorktree(runId: string): void {
+    setConfirmRequest({
+      title: "Remove this worktree?",
+      body: `The isolated worktree for ${runId} is deleted, including changes that were not committed.`,
+      confirmLabel: "Remove worktree",
+      onConfirm: () => void removeWorktree(runId),
+    });
+  }
+
   async function removeWorktree(runId: string): Promise<void> {
     setWorkflowsBusy(true);
     try {
       await clientRef.current?.request("vcs.worktree.remove", { runId });
-      pushStream("info", `Removed worktree ${runId}.`);
+      notify("success", `Removed worktree ${runId}.`);
       if (selectedWorktreeRunId === runId) {
         setSelectedWorktreeRunId("");
         setWorktreeDiff(null);
       }
       await refreshWorkflowsVcs();
     } catch (err: unknown) {
-      pushStream(
+      notify(
         "error",
         err instanceof Error ? err.message : "Worktree remove failed"
       );
@@ -1536,12 +1671,12 @@ export function App() {
       await inspectWorktreeDiff(runId);
       await clientRef.current?.request("vcs.remotePush", { runId, remote: "origin" });
       setVcsPushNotice(`Remote push completed for ${runId}.`);
-      pushStream("info", `Remote push completed for ${runId}.`);
+      notify("success", `Remote push completed for ${runId}.`);
       await refreshWorkflowsVcs();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Remote push failed";
       setVcsPushNotice(message);
-      pushStream("error", message);
+      notify("error", message);
     } finally {
       setWorkflowsBusy(false);
     }
@@ -1565,177 +1700,138 @@ export function App() {
       setAuditCheck(err instanceof Error ? err.message : "Audit verify failed");
     }
   }
-
-  function navigateSection(id: string): void {
-    setRail(id);
-    const target = document.getElementById(id);
-    target?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-
-  if (!token) {
+  if (!opened) {
     return (
-      <ConnectionGate
-        tokenInput={tokenInput}
-        onTokenInput={setTokenInput}
-        onSubmit={(value) => {
-          const storage = browserTokenStorage();
-          writeOperatorToken(storage.session, value);
-          clearLegacyLocalStorageToken(storage.local);
-          setToken(value);
-        }}
-      />
+      <>
+        <ConnectionGate
+          // A sign-out or failed attempt starts from fresh field values.
+          key={target ? "attempt" : "signed-out"}
+          gateway={gateway}
+          initialToken={target?.token ?? ""}
+          connecting={target !== null && gateError === null}
+          error={gateError}
+          onConnect={(nextGateway, token) => {
+            setGateError(null);
+            setGateway(nextGateway);
+            setTarget({ gateway: nextGateway, token });
+          }}
+        />
+        <ToastRegion toasts={toasts} onDismiss={dismiss} />
+      </>
     );
   }
 
-  const enabledCount = meta.filter(
-    (cap) => settings?.capabilities[cap.key]?.enabled
-  ).length;
+  const enabledCount = meta.filter((cap) => settings?.capabilities[cap.key]?.enabled).length;
   const regulatoryOn = !!settings?.regulatory.enabled;
-  const online = status === "online";
+  const online = connection.phase === "online";
+  const counts: NavCounts = {
+    approvals: approvals.length,
+    sources: sources.length,
+    jobs: jobs.length,
+    capabilities: enabledCount,
+  };
 
-  return (
-    <div className="relative min-h-screen overflow-x-clip bg-vp-void text-vp-text">
-      <Backdrop />
-      <div className="relative z-10 flex min-h-screen">
-        <LeftRail
-          active={rail}
-          status={status}
-          badges={{
-            approvals: approvals.length,
-            capabilities: enabledCount,
-            sessions: sessions.length,
-          }}
-          mobileOpen={mobileNavOpen}
-          onNavigate={navigateSection}
-          onCloseMobile={() => setMobileNavOpen(false)}
-        />
+  function slot(key: PanelLoadKey, node: ReactNode): ReactNode {
+    return (
+      <PanelSlot
+        title={PANEL_LOAD_TITLES[key]}
+        state={panelLoads[key]}
+        onRetry={() => void load(key)}
+      >
+        {node}
+      </PanelSlot>
+    );
+  }
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <IntegrityBanner lockdown={integrityLockdown} />
-          <div className="mx-auto w-full max-w-[1640px] px-4 pt-3 sm:px-6">
-            <ImproveBanner
-              lockdown={integrityLockdown}
-              promotions={improvePromotions}
-              onRollback={(promotionId) => void rollbackImprovePromotion(promotionId)}
-            />
-          </div>
-          <ConsoleHeader
-            status={status}
-            regulatoryOn={regulatoryOn}
-            onToggleRegulatory={() => void toggleRegulatory()}
-            onOpenWizard={() => setWizardOpen(true)}
-            onSignOut={() => {
-              clearOperatorToken(browserTokenStorage());
-              clientRef.current?.close();
-              clientRef.current = null;
-              setToken("");
-              setTokenInput("");
-            }}
-            onOpenNav={() => setMobileNavOpen(true)}
-          />
+  const approvalCard = (
+    <ApprovalBanner
+      approvals={approvals}
+      onRespond={(id, approved) => void respondApproval(id, approved)}
+    />
+  );
 
-          <main className="mx-auto w-full max-w-[1640px] flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-6">
-            <ApprovalBanner
-              approvals={approvals}
-              onRespond={(id, approved) => void respondApproval(id, approved)}
-            />
-
-            <section className="vp-panel vp-panel-electric vp-panel-top-line relative overflow-hidden rounded-3xl p-6 sm:p-8">
-              <div className="pointer-events-none absolute inset-y-0 right-0 w-1/2 bg-[radial-gradient(circle_at_72%_42%,rgba(0,210,255,0.12),transparent_62%)]" />
-              <div className="relative z-10 flex flex-col gap-8 lg:flex-row lg:items-center lg:justify-between">
-                <div className="max-w-2xl">
-                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.24em] text-vp-electric">
-                    <span>SMF Works</span>
-                    <span className="text-vp-border">/</span>
-                    <span className="text-vp-muted">Operator Console</span>
-                  </div>
-                  <h2 className="mt-4 text-3xl font-semibold tracking-[-0.035em] text-vp-text sm:text-4xl">
-                    The control plane for{" "}
-                    <span className="bg-gradient-to-r from-vp-electric via-[#78e7ff] to-vp-deep bg-clip-text text-transparent">
-                      autonomous agents
-                    </span>
-                    .
-                  </h2>
-                  <p className="mt-3 max-w-xl text-sm leading-6 text-vp-muted">
-                    Local-first and secure by default. Every tool call is
-                    policy-gated, every action is written to a verifiable audit
-                    chain, and nothing runs without an explicit capability
-                    grant.
-                  </p>
-                  <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <StatCard
-                      label="Capabilities online"
-                      value={`${enabledCount}/${meta.length}`}
-                      tone="electric"
+  function renderView(): ReactNode {
+    switch (route.view) {
+      case "conversation":
+        return (
+          <>
+            {approvalCard}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]">
+              <div className="lg:hidden">
+                <Button onClick={() => setSessionsOpen(true)}>
+                  <IconFolder /> Sessions
+                </Button>
+              </div>
+              {/* One instance: a sidebar on wide screens, a drawer on narrow ones. */}
+              <div
+                role={sessionsOpen ? "dialog" : undefined}
+                aria-label={sessionsOpen ? "Sessions drawer" : undefined}
+                className={
+                  sessionsOpen
+                    ? "fixed inset-0 z-50 flex lg:static lg:z-auto lg:block"
+                    : "hidden lg:block"
+                }
+              >
+                {sessionsOpen ? (
+                  <button
+                    type="button"
+                    aria-label="Close sessions"
+                    onClick={() => setSessionsOpen(false)}
+                    className="absolute inset-0 bg-black/60 lg:hidden"
+                  />
+                ) : null}
+                <div className="relative w-[min(20rem,88vw)] overflow-y-auto bg-vp-surface lg:w-auto lg:bg-transparent">
+                  <PanelSlot
+                    title={PANEL_LOAD_TITLES.sessions}
+                    state={panelLoads.sessions}
+                    onRetry={() => void load("sessions")}
+                  >
+                    <SessionsPanel
+                      sessions={sessions}
+                      activeSessionId={sessionId}
+                      searchQuery={sessionSearch}
+                      searchHits={sessionHits}
+                      searching={sessionSearching}
+                      disabled={!online}
+                      onNewSession={() => openSession(createSessionId())}
+                      onSelectSession={openSession}
+                      onSearchQuery={setSessionSearch}
+                      onSearch={(event) => {
+                        event.preventDefault();
+                        void (async () => {
+                          const query = sessionSearch.trim();
+                          if (!query) {
+                            setSessionHits([]);
+                            return;
+                          }
+                          setSessionSearching(true);
+                          try {
+                            const result = await clientRef.current?.request<{
+                              hits: SessionSearchHit[];
+                            }>("sessions.search", { query });
+                            setSessionHits(result?.hits ?? []);
+                          } catch (err: unknown) {
+                            notify(
+                              "error",
+                              err instanceof Error ? err.message : "Session search failed"
+                            );
+                          } finally {
+                            setSessionSearching(false);
+                          }
+                        })();
+                      }}
                     />
-                    <StatCard
-                      label="Validated sources"
-                      value={String(sources.length)}
-                      tone="verified"
-                    />
-                    <StatCard
-                      label="Scheduled jobs"
-                      value={String(jobs.length)}
-                      tone="muted"
-                    />
-                    <StatCard
-                      label="Audit events"
-                      value={String(audit.length)}
-                      tone="muted"
-                    />
-                  </div>
+                  </PanelSlot>
                 </div>
-                <HeroOrb />
               </div>
-            </section>
-
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-              <div className="xl:col-span-12">
-                <CapabilitiesPanel
-                  meta={meta}
-                  settings={settings}
-                  enabledCount={enabledCount}
-                  onToggle={(key, enabled) => void setCapability(key, { enabled })}
-                  onApproval={(key, approval) => void setCapability(key, { approval })}
-                />
-              </div>
-
-              <div className="flex flex-col gap-5 xl:col-span-7">
-                <SessionsPanel
-                  sessions={sessions}
-                  activeSessionId={sessionId}
-                  searchQuery={sessionSearch}
-                  searchHits={sessionHits}
-                  searching={sessionSearching}
-                  disabled={!online}
-                  onNewSession={() => startNewSession()}
-                  onSelectSession={(next) => void activateSession(next)}
-                  onSearchQuery={setSessionSearch}
-                  onSearch={(event) => {
-                    event.preventDefault();
-                    void (async () => {
-                      const query = sessionSearch.trim();
-                      if (!query) {
-                        setSessionHits([]);
-                        return;
-                      }
-                      setSessionSearching(true);
-                      try {
-                        const result = await clientRef.current?.request<{
-                          hits: SessionSearchHit[];
-                        }>("sessions.search", { query });
-                        setSessionHits(result?.hits ?? []);
-                      } catch (err: unknown) {
-                        pushStream(
-                          "error",
-                          err instanceof Error ? err.message : "Session search failed"
-                        );
-                      } finally {
-                        setSessionSearching(false);
-                      }
-                    })();
-                  }}
-                />
+              <div className="min-w-0 space-y-3">
+                {panelLoads.transcript?.error ? (
+                  <ErrorState
+                    title={PANEL_LOAD_TITLES.transcript}
+                    detail={panelLoads.transcript.error}
+                    onRetry={() => void load("transcript")}
+                  />
+                ) : null}
                 <StreamPanel
                   transcript={transcript}
                   stream={stream}
@@ -1750,126 +1846,36 @@ export function App() {
                   onStop={() => void stopTurn()}
                 />
               </div>
-
-              <div className="xl:col-span-12">
-                <PluginPanels
-                  panels={pluginPanels}
-                  client={clientRef.current}
-                  onRefresh={() => void refreshPluginPanels()}
-                />
-              </div>
-
-              <div className="xl:col-span-12">
-                <SkillsPanel
-                  skills={skills}
-                  invalidSkills={invalidSkills}
-                  selectedName={selectedSkillName}
-                  selectedInvalid={selectedSkillInvalid}
-                  view={skillView}
-                  editorOpen={skillEditorOpen}
-                  editorName={skillEditorName}
-                  editorContent={skillEditorContent}
-                  validation={skillValidation}
-                  validating={skillValidating}
-                  saving={skillSaving}
-                  saveResult={skillSaveResult}
-                  onRefresh={() => void refreshSkills()}
-                  onSelect={(name) => void loadSkillView(name)}
-                  onSelectInvalid={(skill) =>
-                    void loadSkillView(skill.name, skill.layer, true)
-                  }
-                  onNew={() => openNewSkill()}
-                  onEdit={() => openSkillEditor()}
-                  onEditorName={(value) => {
-                    setSkillEditorName(value);
-                    scheduleSkillValidation(value, skillEditorContent);
-                  }}
-                  onEditorContent={(value) => {
-                    setSkillEditorContent(value);
-                    const nextName = skillEditorName || extractSkillName(value);
-                    scheduleSkillValidation(nextName, value);
-                  }}
-                  onCancelEdit={() => {
-                    setSkillEditorOpen(false);
-                    setSkillValidation(null);
-                  }}
-                  onSave={(event) => void saveSkillDraft(event)}
-                  onOpenSnapshots={() => navigateSection("snapshots")}
-                />
-              </div>
-
-              <div className="xl:col-span-5">
-                <SourcesPanel
-                  sources={sources}
-                  srcTitle={srcTitle}
-                  srcUri={srcUri}
-                  srcVersion={srcVersion}
-                  srcText={srcText}
-                  onTitle={setSrcTitle}
-                  onUri={setSrcUri}
-                  onVersion={setSrcVersion}
-                  onText={setSrcText}
-                  onIngest={(event) => void ingestSource(event)}
-                  onRemove={(id) => void removeSource(id)}
-                />
-              </div>
-
-              <div className="xl:col-span-12">
-                <PersistentRunCard
-                  run={persistentRun}
-                  online={online}
-                  outcome={persistOutcome}
-                  verification={persistVerification}
-                  constraints={persistConstraints}
-                  boundaries={persistBoundaries}
-                  stopWhen={persistStopWhen}
-                  profile={persistProfile}
-                  gateCommand={persistGate}
-                  allowUnverified={persistAllowUnverified}
-                  onOutcome={setPersistOutcome}
-                  onVerification={setPersistVerification}
-                  onConstraints={setPersistConstraints}
-                  onBoundaries={setPersistBoundaries}
-                  onStopWhen={setPersistStopWhen}
-                  onProfile={setPersistProfile}
-                  onGateCommand={setPersistGate}
-                  onAllowUnverified={setPersistAllowUnverified}
-                  onStart={(event) => void startPersistentRun(event)}
-                  onPause={() => void pausePersistentRun()}
-                  onResume={() => void resumePersistentRun()}
-                  onStop={() => void stopPersistentRun()}
-                  onRollback={(round) => void rollbackPersistentRun(round)}
-                />
-              </div>
-
-              <div className="xl:col-span-12">
-                <CronPanel
-                  jobs={jobs}
-                  cronName={cronName}
-                  cronExpr={cronExpr}
-                  cronChannel={cronChannel}
-                  cronRegulatory={cronRegulatory}
-                  cronPrompt={cronPrompt}
-                  onName={setCronName}
-                  onExpr={setCronExpr}
-                  onChannel={setCronChannel}
-                  onRegulatory={setCronRegulatory}
-                  onPrompt={setCronPrompt}
-                  onCreate={(event) => void createCron(event)}
-                  onToggle={(id, enabled) => void setCronEnabled(id, enabled)}
-                  onTrigger={(id) => void triggerCron(id)}
-                  onDelete={(id) => void deleteCron(id)}
-                />
-              </div>
             </div>
-
-            <SubagentsPanel
-              subagents={subagents}
-              onRefresh={() => void refreshSubagents()}
-              onKill={(id) => void killSubagent(id)}
-              onKillAll={() => void killAllSubagents()}
+          </>
+        );
+      case "approvals":
+        if (approvals.length > 0) return approvalCard;
+        return slot(
+          "approvals",
+          <EmptyState title="Nothing is waiting for you">
+            When an agent needs permission, the request appears here and in every area.
+          </EmptyState>
+        );
+      case "audit":
+        return slot(
+          "audit",
+          <AuditPanel
+            audit={audit}
+            auditCheck={auditCheck}
+            onVerify={() => void verifyAudit()}
+            onRefresh={() => void refreshAudit()}
+          />
+        );
+      case "improve":
+        return slot(
+          "improve",
+          <>
+            <ImproveBanner
+              lockdown={integrityLockdown}
+              promotions={improvePromotions}
+              onRollback={confirmRollbackPromotion}
             />
-
             <ImprovePanel
               lockdownActive={integrityLockdown.active}
               evidence={improveEvidence}
@@ -1888,106 +1894,309 @@ export function App() {
               onSelectLesson={(lessonId) => void inspectImproveLesson(lessonId)}
               onApprove={(candidateId) => void approveImproveCandidate(candidateId)}
               onReject={(candidateId) => void rejectImproveCandidate(candidateId)}
-              onRollback={(promotionId) => void rollbackImprovePromotion(promotionId)}
+              onRollback={(promotionId) => confirmRollbackPromotion(promotionId)}
             />
-
-            <ProvidersMediaPanel
-              catalog={providerCatalog}
-              health={providerHealth}
-              artifacts={artifacts}
-              selectedArtifact={selectedArtifact}
-              busy={phase6Busy}
-              onRefresh={() => void refreshPhase6()}
-              onCheckHealth={() => void checkProviderHealth()}
-              onSelectArtifact={(artifactId) => void inspectArtifact(artifactId)}
+          </>
+        );
+      case "observability":
+        return slot(
+          "agents",
+          <ObservabilityPanel
+            spans={timelineSpans}
+            summary={usageSummary}
+            onRefresh={() => void load("agents")}
+          />
+        );
+      case "snapshots":
+        return slot(
+          "snapshots",
+          <SnapshotsPanel
+            snapshots={snapshots}
+            onRefresh={() => void refreshSnapshots()}
+            onRestore={(id) => confirmRestoreSnapshot(id)}
+          />
+        );
+      case "schedules":
+        return (
+        <>
+          {slot(
+            "schedules",
+            <CronPanel
+              jobs={jobs}
+              cronName={cronName}
+              cronExpr={cronExpr}
+              cronChannel={cronChannel}
+              cronRegulatory={cronRegulatory}
+              cronPrompt={cronPrompt}
+              onName={setCronName}
+              onExpr={setCronExpr}
+              onChannel={setCronChannel}
+              onRegulatory={setCronRegulatory}
+              onPrompt={setCronPrompt}
+              onCreate={(event) => void createCron(event)}
+              onToggle={(id, enabled) => void setCronEnabled(id, enabled)}
+              onTrigger={(id) => void triggerCron(id)}
+              onDelete={(id) => confirmDeleteCron(id)}
             />
-
-            <ExternalChannelsPanel
-              channels={channels}
-              receipts={channelReceipts}
-              approvals={approvals}
-              busy={phase6Busy}
-              onRefresh={() => void refreshPhase6()}
-              onRespondApproval={(id, approved) => void respondApproval(id, approved)}
-            />
-
+          )}
+          {slot(
+            "history",
             <SchedulerHistoryPanel
               jobs={jobs}
               runs={schedulerRuns}
               receipts={schedulerReceipts}
-              onRefresh={() => void refreshPhase6()}
+              onRefresh={() => void load("history")}
             />
-
-            <AgentsRoutingPanel
-              agents={agentProfiles}
-              routes={routingRules}
-              messages={agentMessages}
-              onRefresh={() => void refreshPhase7()}
+          )}
+        </>
+      );
+      case "workflows":
+        return slot(
+          "workflows",
+          <WorkflowsVcsPanel
+            lockdownActive={integrityLockdown.active}
+            workflows={discoveredWorkflows}
+            runs={workflowRuns}
+            worktrees={worktrees}
+            selectedWorkflow={selectedWorkflow}
+            selectedRun={selectedWorkflowRun}
+            selectedWorktree={selectedWorktree}
+            validation={workflowValidation}
+            diff={worktreeDiff}
+            inputsJson={workflowInputsJson}
+            worktreeError={worktreeError}
+            pushNotice={vcsPushNotice}
+            busy={workflowsBusy}
+            onRefresh={() => void refreshWorkflowsVcs()}
+            onSelectWorkflow={(path) => void inspectWorkflow(path)}
+            onSelectRun={(runId) => void inspectWorkflowRun(runId)}
+            onSelectWorktree={(runId) => {
+              setSelectedWorktreeRunId(runId);
+              setWorktreeDiff(null);
+              setVcsPushNotice("");
+            }}
+            onInputsJson={setWorkflowInputsJson}
+            onValidate={() => void validateSelectedWorkflow()}
+            onRun={() => void runSelectedWorkflow()}
+            onCancel={(runId) => void cancelWorkflowRun(runId)}
+            onInspectDiff={(runId) => void inspectWorktreeDiff(runId)}
+            onRemoveWorktree={(runId) => confirmRemoveWorktree(runId)}
+            onRemotePush={(runId) => void requestRemotePush(runId)}
+          />
+        );
+      case "persistent":
+        return slot(
+          "persistent",
+          <PersistentRunCard
+            run={persistentRun}
+            online={online}
+            outcome={persistOutcome}
+            verification={persistVerification}
+            constraints={persistConstraints}
+            boundaries={persistBoundaries}
+            stopWhen={persistStopWhen}
+            profile={persistProfile}
+            gateCommand={persistGate}
+            allowUnverified={persistAllowUnverified}
+            onOutcome={setPersistOutcome}
+            onVerification={setPersistVerification}
+            onConstraints={setPersistConstraints}
+            onBoundaries={setPersistBoundaries}
+            onStopWhen={setPersistStopWhen}
+            onProfile={setPersistProfile}
+            onGateCommand={setPersistGate}
+            onAllowUnverified={setPersistAllowUnverified}
+            onStart={(event) => void startPersistentRun(event)}
+            onPause={() => void pausePersistentRun()}
+            onResume={() => void resumePersistentRun()}
+            onStop={() => void stopPersistentRun()}
+            onRollback={(round) => void rollbackPersistentRun(round)}
+          />
+        );
+      case "subagents":
+        return slot(
+          "subagents",
+          <SubagentsPanel
+            subagents={subagents}
+            onRefresh={() => void refreshSubagents()}
+            onKill={(id) => void killSubagent(id)}
+            onKillAll={() => confirmKillAllSubagents()}
+          />
+        );
+      case "sources":
+        return slot(
+          "sources",
+          <SourcesPanel
+            sources={sources}
+            srcTitle={srcTitle}
+            srcUri={srcUri}
+            srcVersion={srcVersion}
+            srcText={srcText}
+            onTitle={setSrcTitle}
+            onUri={setSrcUri}
+            onVersion={setSrcVersion}
+            onText={setSrcText}
+            onIngest={(event) => void ingestSource(event)}
+            onRemove={(id) => confirmRemoveSource(id)}
+          />
+        );
+      case "skills":
+        return (
+        <>
+          {slot(
+            "skills",
+            <SkillsPanel
+              skills={skills}
+              invalidSkills={invalidSkills}
+              selectedName={selectedSkillName}
+              selectedInvalid={selectedSkillInvalid}
+              view={skillView}
+              editorOpen={skillEditorOpen}
+              editorName={skillEditorName}
+              editorContent={skillEditorContent}
+              validation={skillValidation}
+              validating={skillValidating}
+              saving={skillSaving}
+              saveResult={skillSaveResult}
+              onRefresh={() => void refreshSkills()}
+              onSelect={(name) => void loadSkillView(name)}
+              onSelectInvalid={(skill) =>
+                void loadSkillView(skill.name, skill.layer, true)
+              }
+              onNew={() => openNewSkill()}
+              onEdit={() => openSkillEditor()}
+              onEditorName={(value) => {
+                setSkillEditorName(value);
+                scheduleSkillValidation(value, skillEditorContent);
+              }}
+              onEditorContent={(value) => {
+                setSkillEditorContent(value);
+                const nextName = skillEditorName || extractSkillName(value);
+                scheduleSkillValidation(nextName, value);
+              }}
+              onCancelEdit={() => {
+                setSkillEditorOpen(false);
+                setSkillValidation(null);
+              }}
+              onSave={(event) => void saveSkillDraft(event)}
+              onOpenSnapshots={() => navigate("#/activity/snapshots")}
             />
-
+          )}
+          {slot(
+            "indexes",
             <SignedIndexPanel
               keys={indexKeys}
               lastVerification={indexVerification}
               importedSkills={importedSkills}
-              onRefresh={() => void refreshPhase7()}
+              onRefresh={() => void load("indexes")}
             />
+          )}
+        </>
+      );
+      case "plugins":
+        return slot(
+          "plugins",
+          <PluginPanels
+            panels={pluginPanels}
+            client={clientRef.current}
+            onRefresh={() => void load("plugins")}
+          />
+        );
+      case "agents":
+        return slot(
+          "agents",
+          <AgentsRoutingPanel
+            agents={agentProfiles}
+            routes={routingRules}
+            messages={agentMessages}
+            onRefresh={() => void load("agents")}
+          />
+        );
+      case "capabilities":
+        return slot(
+          "capabilities",
+          <CapabilitiesPanel
+            meta={meta}
+            settings={settings}
+            enabledCount={enabledCount}
+            onToggle={(key, enabled) => void setCapability(key, { enabled })}
+            onApproval={(key, approval) => void setCapability(key, { approval })}
+          />
+        );
+      case "providers":
+        return slot(
+          "providers",
+          <ProvidersMediaPanel
+            catalog={providerCatalog}
+            health={providerHealth}
+            artifacts={artifacts}
+            selectedArtifact={selectedArtifact}
+            busy={providersBusy}
+            onRefresh={() => void load("providers")}
+            onCheckHealth={() => void checkProviderHealth()}
+            onSelectArtifact={(artifactId) => void inspectArtifact(artifactId)}
+          />
+        );
+      case "channels":
+        return slot(
+          "channels",
+          <ExternalChannelsPanel
+            channels={channels}
+            receipts={channelReceipts}
+            approvals={approvals}
+            busy={providersBusy}
+            onRefresh={() => void load("channels")}
+            onRespondApproval={(id, approved) => void respondApproval(id, approved)}
+          />
+        );
+      case "connection":
+        return (
+          <ConnectionPanel
+            gateway={gateway}
+            phase={connection.phase}
+            version={version}
+            onChangeGateway={signOut}
+            onOpenWizard={() => setWizardOpen(true)}
+          />
+        );
+      default: {
+        const exhaustive: never = route.view;
+        return exhaustive;
+      }
+    }
+  }
 
-            <ObservabilityPanel
-              spans={timelineSpans}
-              summary={usageSummary}
-              onRefresh={() => void refreshPhase7()}
+  return (
+    <>
+      <AppShell
+        route={route}
+        sessionId={sessionId}
+        counts={counts}
+        connection={connection}
+        gateway={gateway}
+        version={version}
+        lockdown={integrityLockdown}
+        approvals={approvals}
+        regulatoryOn={regulatoryOn}
+        regulatoryReady={settings !== null && online}
+        onToggleRegulatory={() => void toggleRegulatory()}
+        onOpenWizard={() => setWizardOpen(true)}
+        onSignOut={signOut}
+        onRetryConnection={() => supervisorRef.current?.retryNow()}
+      >
+        {/* Safety data must never fail silently, so these errors show in every area. */}
+        {(["approvals", "integrity"] as const).map((key) =>
+          panelLoads[key]?.error && !(key === "approvals" && route.view === "approvals") ? (
+            <ErrorState
+              key={key}
+              title={PANEL_LOAD_TITLES[key]}
+              detail={panelLoads[key]?.error}
+              onRetry={() => void load(key)}
             />
-
-            <WorkflowsVcsPanel
-              lockdownActive={integrityLockdown.active}
-              workflows={discoveredWorkflows}
-              runs={workflowRuns}
-              worktrees={worktrees}
-              selectedWorkflow={selectedWorkflow}
-              selectedRun={selectedWorkflowRun}
-              selectedWorktree={selectedWorktree}
-              validation={workflowValidation}
-              diff={worktreeDiff}
-              inputsJson={workflowInputsJson}
-              worktreeError={worktreeError}
-              pushNotice={vcsPushNotice}
-              busy={workflowsBusy}
-              onRefresh={() => void refreshWorkflowsVcs()}
-              onSelectWorkflow={(path) => void inspectWorkflow(path)}
-              onSelectRun={(runId) => void inspectWorkflowRun(runId)}
-              onSelectWorktree={(runId) => {
-                setSelectedWorktreeRunId(runId);
-                setWorktreeDiff(null);
-                setVcsPushNotice("");
-              }}
-              onInputsJson={setWorkflowInputsJson}
-              onValidate={() => void validateSelectedWorkflow()}
-              onRun={() => void runSelectedWorkflow()}
-              onCancel={(runId) => void cancelWorkflowRun(runId)}
-              onInspectDiff={(runId) => void inspectWorktreeDiff(runId)}
-              onRemoveWorktree={(runId) => void removeWorktree(runId)}
-              onRemotePush={(runId) => void requestRemotePush(runId)}
-            />
-
-            <SnapshotsPanel
-              snapshots={snapshots}
-              onRefresh={() => void refreshSnapshots()}
-              onRestore={(id) => void restoreSnapshot(id)}
-            />
-
-            <AuditPanel
-              audit={audit}
-              auditCheck={auditCheck}
-              onVerify={() => void verifyAudit()}
-              onRefresh={() => void refreshAudit()}
-            />
-          </main>
-
-          <footer className="border-t border-vp-border/60 px-6 py-4 text-center font-mono text-[9px] uppercase tracking-[0.18em] text-vp-muted/60">
-            Vanta Prime 0.1.0 · MIT · SMF Works · local-first
-          </footer>
-        </div>
-      </div>
+          ) : null
+        )}
+        {renderView()}
+      </AppShell>
       {wizardOpen ? (
         <OnboardingWizard
           client={clientRef.current}
@@ -2001,6 +2210,8 @@ export function App() {
           onClose={closeWizard}
         />
       ) : null}
-    </div>
+      <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+      <ToastRegion toasts={toasts} onDismiss={dismiss} />
+    </>
   );
 }

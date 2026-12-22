@@ -1,54 +1,166 @@
-export type ConsoleSectionId =
-  | "stream"
+export type AreaId = "chat" | "activity" | "automate" | "library" | "settings";
+
+/** Every operator panel. Each one must be reachable from exactly one view. */
+export type PanelId =
   | "sessions"
+  | "stream"
+  | "approvals"
+  | "audit"
+  | "improve"
+  | "observe"
+  | "snapshots"
+  | "scheduler"
+  | "history"
+  | "workflows"
+  | "persistent"
+  | "subagents"
+  | "sources"
+  | "skills"
+  | "indexes"
+  | "plugins"
+  | "agents"
   | "capabilities"
+  | "providers"
+  | "channels"
+  | "connection";
+
+export type ViewId =
+  | "conversation"
+  | "approvals"
+  | "audit"
+  | "improve"
+  | "observability"
+  | "snapshots"
+  | "schedules"
+  | "workflows"
+  | "persistent"
+  | "subagents"
   | "sources"
   | "skills"
   | "plugins"
-  | "snapshots"
-  | "scheduler"
-  | "subagents"
-  | "improve"
-  | "workflows"
+  | "agents"
+  | "capabilities"
   | "providers"
   | "channels"
-  | "history"
-  | "agents"
-  | "indexes"
-  | "observe"
-  | "audit";
+  | "connection";
 
-export interface ConsoleSection {
-  id: ConsoleSectionId;
+export interface ConsoleView {
+  id: ViewId;
   label: string;
-  href: string;
+  panels: readonly PanelId[];
 }
 
-export const CONSOLE_SECTIONS: readonly ConsoleSection[] = [
-  { id: "stream", label: "Operator Stream", href: "#stream" },
-  { id: "sessions", label: "Sessions", href: "#sessions" },
-  { id: "capabilities", label: "Capabilities", href: "#capabilities" },
-  { id: "sources", label: "Sources", href: "#sources" },
-  { id: "skills", label: "Skills", href: "#skills" },
-  { id: "plugins", label: "Plugins", href: "#plugins" },
-  { id: "snapshots", label: "Snapshots", href: "#snapshots" },
-  { id: "scheduler", label: "Schedules", href: "#scheduler" },
-  { id: "subagents", label: "Subagents", href: "#subagents" },
-  { id: "improve", label: "Improve", href: "#improve" },
-  { id: "workflows", label: "Workflows & VCS", href: "#workflows" },
-  { id: "providers", label: "Providers & Media", href: "#providers" },
-  { id: "channels", label: "External Channels", href: "#channels" },
-  { id: "history", label: "Scheduler History", href: "#history" },
-  { id: "agents", label: "Multi-Agent Routing & Messaging", href: "#agents" },
-  { id: "indexes", label: "Signed Index & Skill Importers", href: "#indexes" },
-  { id: "observe", label: "Observability", href: "#observe" },
-  { id: "audit", label: "Audit", href: "#audit" },
+export interface ConsoleArea {
+  id: AreaId;
+  label: string;
+  /** The first view is the area's default. */
+  views: readonly [ConsoleView, ...ConsoleView[]];
+}
+
+export const CONSOLE_AREAS: readonly ConsoleArea[] = [
+  {
+    id: "chat",
+    label: "Chat",
+    views: [{ id: "conversation", label: "Conversation", panels: ["sessions", "stream"] }],
+  },
+  {
+    id: "activity",
+    label: "Activity",
+    views: [
+      { id: "approvals", label: "Approvals", panels: ["approvals"] },
+      { id: "audit", label: "Audit", panels: ["audit"] },
+      { id: "improve", label: "Improvements", panels: ["improve"] },
+      { id: "observability", label: "Observability", panels: ["observe"] },
+      { id: "snapshots", label: "Snapshots", panels: ["snapshots"] },
+    ],
+  },
+  {
+    id: "automate",
+    label: "Automate",
+    views: [
+      { id: "schedules", label: "Schedules", panels: ["scheduler", "history"] },
+      { id: "workflows", label: "Workflows & VCS", panels: ["workflows"] },
+      { id: "persistent", label: "Persistent run", panels: ["persistent"] },
+      { id: "subagents", label: "Subagents", panels: ["subagents"] },
+    ],
+  },
+  {
+    id: "library",
+    label: "Library",
+    views: [
+      { id: "sources", label: "Sources", panels: ["sources"] },
+      { id: "skills", label: "Skills", panels: ["skills", "indexes"] },
+      { id: "plugins", label: "Plugins", panels: ["plugins"] },
+      { id: "agents", label: "Agents", panels: ["agents"] },
+    ],
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    views: [
+      { id: "capabilities", label: "Capabilities", panels: ["capabilities"] },
+      { id: "providers", label: "Providers & media", panels: ["providers"] },
+      { id: "channels", label: "Channels", panels: ["channels"] },
+      { id: "connection", label: "Connection", panels: ["connection"] },
+    ],
+  },
 ];
 
-export function sectionById(id: string): ConsoleSection | undefined {
-  return CONSOLE_SECTIONS.find((section) => section.id === id);
+export function areaById(id: string): ConsoleArea | undefined {
+  return CONSOLE_AREAS.find((area) => area.id === id);
 }
 
-export function isConsoleSectionId(id: string): id is ConsoleSectionId {
-  return CONSOLE_SECTIONS.some((section) => section.id === id);
+export function viewById(areaId: string, viewId: string): ConsoleView | undefined {
+  return areaById(areaId)?.views.find((view) => view.id === viewId);
+}
+
+export interface NavCounts {
+  approvals: number;
+  sources: number;
+  jobs: number;
+  capabilities: number;
+}
+
+export interface NavBadge {
+  count: number;
+  /** Spoken and hover text, for example "2 pending approvals". */
+  label: string;
+  tone: "neutral" | "attention";
+}
+
+function badge(
+  count: number,
+  singular: string,
+  plural: string,
+  tone: NavBadge["tone"] = "neutral"
+): NavBadge | null {
+  if (count <= 0) return null;
+  return { count, label: `${count} ${count === 1 ? singular : plural}`, tone };
+}
+
+export function areaBadge(id: AreaId, counts: NavCounts): NavBadge | null {
+  switch (id) {
+    case "chat":
+      return null;
+    case "activity":
+      return badge(counts.approvals, "pending approval", "pending approvals", "attention");
+    case "automate":
+      return badge(counts.jobs, "scheduled job", "scheduled jobs");
+    case "library":
+      return badge(counts.sources, "validated source", "validated sources");
+    case "settings":
+      return badge(counts.capabilities, "capability on", "capabilities on");
+    default: {
+      const exhaustive: never = id;
+      return exhaustive;
+    }
+  }
+}
+
+export function viewBadge(id: ViewId, counts: NavCounts): NavBadge | null {
+  if (id === "approvals") return areaBadge("activity", counts);
+  if (id === "schedules") return areaBadge("automate", counts);
+  if (id === "sources") return areaBadge("library", counts);
+  if (id === "capabilities") return areaBadge("settings", counts);
+  return null;
 }

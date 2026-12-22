@@ -1,4 +1,5 @@
 import type { CapMeta, CapState } from "../types.js";
+import { canAlwaysAllow } from "../capabilityGroups.js";
 import { capabilityIcon } from "./icons.js";
 import { RISK_DOT, RISK_STYLES } from "./primitives.js";
 
@@ -17,13 +18,10 @@ export function CapabilityCard({
     <div
       className={`group relative overflow-hidden rounded-xl border p-3.5 transition-all duration-200 ${
         state.enabled
-          ? "border-vp-electric/45 bg-[linear-gradient(135deg,rgba(0,210,255,0.09),rgba(0,112,243,0.04))] shadow-[0_0_24px_rgba(0,210,255,0.06)]"
+          ? "border-vp-electric/45 bg-vp-electric/5"
           : "border-vp-border/80 bg-vp-void/45 hover:border-vp-electric/25"
       }`}
     >
-      {state.enabled && (
-        <span className="pointer-events-none absolute right-0 top-0 h-14 w-14 bg-vp-electric/10 blur-2xl" />
-      )}
       <div className="relative flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
           <span
@@ -36,10 +34,10 @@ export function CapabilityCard({
             {capabilityIcon(cap.key)}
           </span>
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold leading-tight text-vp-text">
+            <div className="text-sm font-semibold leading-tight text-vp-text">
               {cap.label}
             </div>
-            <div className="mt-1 truncate font-mono text-[10px] text-vp-muted/80">
+            <div className="mt-1 truncate font-mono text-xs text-vp-muted">
               {cap.key}
             </div>
           </div>
@@ -59,7 +57,7 @@ export function CapabilityCard({
           <span
             className={`inline-block h-3.5 w-3.5 rounded-full transition-all ${
               state.enabled
-                ? "translate-x-[18px] bg-vp-electric shadow-[0_0_10px_rgba(0,210,255,0.8)]"
+                ? "translate-x-[18px] bg-vp-electric"
                 : "translate-x-[2px] bg-vp-muted/90"
             }`}
           />
@@ -72,7 +70,7 @@ export function CapabilityCard({
 
       <div className="relative mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-vp-border/60 pt-2.5">
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${RISK_STYLES[cap.risk]}`}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${RISK_STYLES[cap.risk]}`}
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${RISK_DOT[cap.risk] ?? "bg-vp-muted"}`}
@@ -80,24 +78,25 @@ export function CapabilityCard({
           {cap.risk}
         </span>
         {state.enabled ? (
-          <label className="flex items-center gap-1.5 text-[10px] text-vp-muted">
-            <span className="font-mono text-[10px] uppercase tracking-wider">
-              approval
+          <label className="flex items-center gap-1.5 text-xs text-vp-muted">
+            <span className="text-xs">
+              Approval
             </span>
             <select
+              aria-label={`Approval for ${cap.label}`}
               value={state.approval}
               onChange={(e) =>
                 onApproval(e.target.value as "ask" | "allow")
               }
-              className="vp-control rounded-md px-2 py-1 text-[10px]"
+              className="vp-control rounded-md px-2 py-1 text-xs"
             >
-              <option value="ask">ask</option>
-              <option value="allow">allow</option>
+              <option value="ask">Ask</option>
+              {canAlwaysAllow(cap.key) ? <option value="allow">Allow</option> : null}
             </select>
           </label>
         ) : (
-          <span className="font-mono text-[10px] uppercase tracking-wider text-vp-muted/75">
-            standby
+          <span className="text-xs text-vp-muted">
+            Off
           </span>
         )}
       </div>

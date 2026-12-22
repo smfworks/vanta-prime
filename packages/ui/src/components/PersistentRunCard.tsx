@@ -147,11 +147,11 @@ export function PersistentRunCard({
         <SectionTitle
           icon={<IconBolt />}
           kicker="Long-running work"
-          title="Persistent Run"
+          title="Persistent run"
           meta={run ? run.runId : "idle"}
         />
         {run ? (
-          <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-vp-electric">
+          <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-1 text-xs text-vp-electric">
             {run.state}
           </span>
         ) : null}
@@ -159,7 +159,7 @@ export function PersistentRunCard({
       <div className="space-y-4 p-5">
         {run ? (
           <div className="space-y-3">
-            <div className="flex flex-wrap gap-3 font-mono text-[11px] text-vp-muted">
+            <div className="flex flex-wrap gap-3 font-mono text-xs text-vp-muted">
               <span>profile {run.profile}</span>
               {reason ? <span>reason {reason}</span> : null}
               <span>ledger {run.ledger.entries.length}</span>
@@ -230,7 +230,7 @@ export function PersistentRunCard({
                     <li key={step.id} className="rounded-lg border border-vp-border/50 p-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-vp-text">{step.title}</span>
-                        <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-vp-electric">
+                        <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-0.5 text-xs text-vp-electric">
                           {step.status}
                         </span>
                       </div>
@@ -240,7 +240,7 @@ export function PersistentRunCard({
                           {step.evidence.map((link, index) => (
                             <span
                               key={`${step.id}-${link.kind}-${link.ref}-${index}`}
-                              className="rounded-full border border-vp-border px-2 py-0.5 font-mono text-[10px] text-vp-muted"
+                              className="rounded-full border border-vp-border px-2 py-0.5 font-mono text-xs text-vp-muted"
                               title={link.note ?? link.sha256 ?? link.ref}
                             >
                               {link.kind}:{link.ref}
@@ -267,7 +267,7 @@ export function PersistentRunCard({
                       </span>
                       <button
                         type="button"
-                        className="rounded-lg border border-vp-border px-2 py-1 text-[11px]"
+                        className="rounded-lg border border-vp-border px-2 py-1 text-xs"
                         onClick={() => onRollback?.(checkpoint.round)}
                         disabled={!online}
                       >
@@ -355,7 +355,7 @@ export function PersistentRunCard({
 function Meter({ label, value, pct }: { label: string; value: string; pct: number }) {
   return (
     <div>
-      <div className="mb-1 flex justify-between font-mono text-[10px] uppercase tracking-wider text-vp-muted">
+      <div className="mb-1 flex justify-between text-xs text-vp-muted">
         <span>{label}</span>
         <span>{value}</span>
       </div>

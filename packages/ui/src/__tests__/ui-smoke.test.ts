@@ -1,12 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { createGateway, type GatewayHandle } from "@vanta-prime/gateway";
 import type { LlmProvider } from "@vanta-prime/runtime";
 import {
   digestSkillDirectory,
@@ -14,126 +10,29 @@ import {
   signIndex,
   type SignedIndexPayload,
 } from "@vanta-prime/skills";
+import {
+  SMOKE_ENABLED,
+  SmokeRun,
+  TOKEN,
+  collectErrors,
+  confirmDialog,
+  connectSmokeRpc,
+  dismissWizardIfOpen,
+  gotoRoute,
+  signIn,
+  submitToken,
+  waitForConnection,
+} from "./smokeHarness.js";
 
-const TOKEN = "ui-smoke-gateway-token-0123456789";
 const SAMPLE = "VANTA UI SMOKE: alpha-4471";
 const FINAL_OUTPUT = "UI SMOKE READ OK";
 
-function findChromium(): string | null {
-  const candidates = [
-    process.env.VANTA_CHROMIUM,
-    "/usr/sbin/chromium",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/usr/bin/google-chrome",
-    "/usr/bin/google-chrome-stable",
-  ].filter((candidate): candidate is string => Boolean(candidate));
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
-}
+const smoke = new SmokeRun();
+afterEach(() => smoke.cleanup());
 
-const CHROMIUM = findChromium();
-const ENABLED = process.env.VANTA_UI_SMOKE === "1";
-const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const distDir = path.join(uiDir, "dist");
-
-const MIME: Record<string, string> = {
-  ".css": "text/css; charset=utf-8",
-  ".html": "text/html; charset=utf-8",
-  ".jpg": "image/jpeg",
-  ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-  ".woff2": "font/woff2",
-};
-
-function startStaticServer(): Promise<{ url: string; close: () => Promise<void> }> {
-  const server = http.createServer((req, res) => {
-    const pathname = decodeURIComponent(
-      new URL(req.url ?? "/", "http://127.0.0.1").pathname
-    );
-    const requested =
-      pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-    const candidate = path.resolve(distDir, requested);
-    const inDist = candidate === distDir || candidate.startsWith(`${distDir}${path.sep}`);
-    const filePath =
-      !inDist
-        ? path.join(distDir, "index.html")
-        : fs.existsSync(candidate) && fs.statSync(candidate).isFile()
-          ? candidate
-          : path.join(distDir, "index.html");
-    const entry = path.extname(filePath);
-    res.writeHead(200, {
-      "Cache-Control": "no-store",
-      "Content-Type": MIME[entry] ?? "application/octet-stream",
-    });
-    res.end(fs.readFileSync(filePath));
-  });
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        reject(new Error("Static server did not return a TCP port."));
-        return;
-      }
-      resolve({
-        url: `http://127.0.0.1:${address.port}/`,
-        close: () =>
-          new Promise<void>((done) => {
-            server.close(() => done());
-          }),
-      });
-    });
-  });
-}
-
-let workspace: string | null = null;
-let gateway: GatewayHandle | null = null;
-let staticServer: { url: string; close: () => Promise<void> } | null = null;
-let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
-
-afterEach(async () => {
-  await browser?.close();
-  browser = null;
-  await gateway?.close();
-  gateway = null;
-  await staticServer?.close();
-  staticServer = null;
-  if (workspace) {
-    fs.rmSync(workspace, { recursive: true, force: true });
-    workspace = null;
-  }
-});
-
-async function dismissWizardIfOpen(
-  page: Awaited<ReturnType<NonNullable<typeof browser>["newPage"]>>
-): Promise<void> {
-  const wizard = page.getByRole("dialog", { name: "Setup Wizard" });
-  await expect
-    .poll(async () => {
-      const wizardVisible = await wizard.isVisible().catch(() => false);
-      const setupVisible = await page
-        .getByRole("button", { name: "Setup Wizard" })
-        .isVisible()
-        .catch(() => false);
-      return wizardVisible || setupVisible;
-    })
-    .toBe(true);
-  if (await wizard.isVisible().catch(() => false)) {
-    await page.getByRole("button", { name: "Dismiss setup wizard" }).click();
-    await wizard.waitFor({ state: "hidden", timeout: 10000 });
-  }
-}
-
-describe.skipIf(!ENABLED)("Operator Console smoke", () => {
+describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
   it("gates fs_read with an approval card, verifies the audit chain, and signs out cleanly", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-smoke-"));
+    const workspace = smoke.workspace("smoke");
     fs.writeFileSync(path.join(workspace, "notes.txt"), `${SAMPLE}\nsecond line\n`);
 
     let call = 0;
@@ -155,32 +54,14 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       },
     };
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider,
       model: "ui-smoke-model",
-      approvalTimeoutMs: 5000,
     });
-    gateway = gatewayHandle;
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
 
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
     expect(await page.locator("#gateway-token").inputValue()).toBe("");
@@ -194,28 +75,28 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
     expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
 
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({ state: "visible", timeout: 10000 });
+    await submitToken(page);
+    await waitForConnection(page, "online");
     expect(await page.evaluate(() => window.sessionStorage.getItem("vp_gateway_token"))).toBe(TOKEN);
     expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
     await dismissWizardIfOpen(page);
 
+    expect(new URL(page.url()).hash).toMatch(/^#\/chat\/sess_/);
+    await gotoRoute(page, "settings/capabilities");
     await page.getByRole("switch", { name: "Enable Read workspace files" }).click();
     await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
       state: "visible",
       timeout: 5000,
     });
-    await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await page.getByLabel("approvalaskallow").selectOption("ask");
-    await expect.poll(() => page.getByLabel("approvalaskallow").inputValue()).toBe("ask");
+    const approval = page.getByLabel("Approval for Read workspace files");
+    await approval.selectOption("ask");
+    await expect.poll(() => approval.inputValue()).toBe("ask");
+    await gotoRoute(page, "activity/audit");
     await expect
       .poll(() => page.getByText("SETTINGS_CHANGED", { exact: false }).count())
       .toBeGreaterThanOrEqual(2);
 
+    await gotoRoute(page, "chat");
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Read notes.txt");
     await page.getByRole("button", { name: /Execute/i }).click();
 
@@ -228,14 +109,25 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     expect(pendingText).toContain("filesystem.readWorkspace");
     expect(pendingText.toLowerCase()).toContain("medium risk");
     expect(await page.getByText(FINAL_OUTPUT, { exact: false }).count()).toBe(0);
-    expect(await page.getByText("APPROVAL_GRANTED", { exact: false }).count()).toBe(0);
 
-    await page.getByRole("button", { name: /Approve/i }).click();
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
     await pending.waitFor({ state: "detached", timeout: 10000 });
     await page.getByText(FINAL_OUTPUT, { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
     });
+    await page.getByText("PASS", { exact: true }).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    // Each side of the turn renders exactly once, oldest first.
+    const roles = page.locator("#stream [data-message-role]");
+    expect(await page.locator('#stream [data-message-role="user"]').count()).toBe(1);
+    expect(await page.locator("#stream").getByText(FINAL_OUTPUT).count()).toBe(1);
+    expect(await roles.first().innerText()).toMatch(/^You/);
+    expect(await roles.last().innerText()).toContain(FINAL_OUTPUT);
+
+    await gotoRoute(page, "activity/audit");
     await page.getByText("APPROVAL_GRANTED", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -250,10 +142,6 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     const chain = page.getByText(/Audit chain OK/i);
     await chain.waitFor({ state: "visible", timeout: 10000 });
     expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 8 EVENTS VERIFIED\.$/i);
-    await page.getByText("PASS", { exact: true }).first().waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
@@ -262,48 +150,20 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     expect(await page.evaluate(() => window.localStorage.getItem("vp_gateway_token"))).toBeNull();
     await page.getByText("Connect to gateway", { exact: true }).waitFor({ state: "visible" });
     await expect.poll(() => page.getByRole("button", { name: "Sign out" }).count()).toBe(0);
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 60_000);
 
   it("walks the onboarding wizard through provider setup, posture, and source skip", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-wizard-"));
-    const gatewayHandle = await createGateway({
+    const workspace = smoke.workspace("wizard");
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
-      approvalTimeoutMs: 5000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
 
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
+    await submitToken(page);
+    await waitForConnection(page, "online");
 
     const wizard = page.getByRole("dialog", { name: "Setup Wizard" });
     await wizard.waitFor({ state: "visible", timeout: 10000 });
@@ -331,16 +191,21 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: "Skip for now" }).click();
     await wizard.waitFor({ state: "hidden", timeout: 10000 });
 
+    await expect.poll(() => page.getByText("Setup complete.").count()).toBe(0);
+
+    await gotoRoute(page, "settings/capabilities");
     await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
       state: "visible",
       timeout: 10000,
     });
-    await expect.poll(() => page.getByLabel("approvalaskallow").inputValue()).toBe("ask");
+    await expect.poll(() => page.getByLabel("Approval for Read workspace files").inputValue()).toBe("ask");
+    expect(await page.getByText("1 of 17 on", { exact: false }).count()).toBeGreaterThan(0);
+    await gotoRoute(page, "activity/audit");
     await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
     });
-    expect(await page.getByText("1/17", { exact: false }).count()).toBeGreaterThan(0);
+    await gotoRoute(page, "chat");
 
     await page.getByRole("button", { name: "Setup Wizard" }).click();
     await wizard.waitFor({ state: "visible", timeout: 10000 });
@@ -350,16 +215,11 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       state: "visible",
       timeout: 5000,
     });
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 60_000);
 
   it("creates and switches sessions, reloads transcripts, searches, and renders streaming tokens", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-sessions-"));
+    const workspace = smoke.workspace("sessions");
     const provider: LlmProvider = {
       id: "ui-session-provider",
       async complete(req) {
@@ -391,43 +251,18 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       },
     };
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider,
       model: "ui-session-model",
-      approvalTimeoutMs: 5000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
 
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    await signIn(page);
 
-    await page.getByRole("button", { name: "New Session" }).waitFor({
+    await page.getByRole("button", { name: "New session" }).waitFor({
       state: "visible",
       timeout: 10000,
     });
@@ -443,7 +278,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     );
     expect(firstSessionId).toBeTruthy();
 
-    await page.getByRole("button", { name: "New Session" }).click();
+    await page.getByRole("button", { name: "New session" }).click();
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("beta session unique-bbb");
     await page.getByRole("button", { name: /Execute/i }).click();
     await page.getByText("echo:beta session unique-bbb", { exact: false }).first().waitFor({
@@ -470,10 +305,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     });
 
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
+    await waitForConnection(page, "online");
     await dismissWizardIfOpen(page);
     await page.locator("#stream").getByText("echo:beta session unique-bbb", { exact: false }).first().waitFor({
       state: "visible",
@@ -515,16 +347,11 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       timeout: 10000,
     });
 
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 90_000);
 
   it("renders labelled navigation, grouped capabilities, a pinned write preview, and a narrow layout", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-polish-"));
+    const workspace = smoke.workspace("polish");
     const originalDraft = "original draft before snapshot restore\n";
     fs.writeFileSync(path.join(workspace, "draft.txt"), originalDraft);
     const writeBody = "VANTA UI WRITE PREVIEW\nsecond preview line\n";
@@ -552,86 +379,79 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       },
     };
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider,
       model: "ui-polish-model",
       approvalTimeoutMs: 15000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    const consoleErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
 
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    await signIn(page);
 
-    const rail = page.getByRole("navigation", { name: "Console sections" });
-    await rail.waitFor({ state: "visible", timeout: 10000 });
-    for (const label of [
-      "Operator Stream",
-      "Sessions",
-      "Capabilities",
-      "Sources",
-      "Skills",
-      "Plugins",
-      "Snapshots",
-      "Schedules",
-      "Improve",
-      "Workflows & VCS",
-      "Providers & Media",
-      "External Channels",
-      "Scheduler History",
-      "Multi-Agent Routing & Messaging",
-      "Signed Index & Skill Importers",
-      "Observability",
-      "Audit",
-    ]) {
-      await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
+    const rail = page.getByRole("navigation", { name: "Console areas" });
+    const areas: Record<string, string[]> = {
+      Activity: ["Approvals", "Audit", "Improvements", "Observability", "Snapshots"],
+      Automate: ["Schedules", "Workflows & VCS", "Persistent run", "Subagents"],
+      Library: ["Sources", "Skills", "Plugins", "Agents"],
+      Settings: ["Capabilities", "Providers & media", "Channels", "Connection"],
+    };
+    const panels: Record<string, string> = {
+      Audit: "#audit",
+      Improvements: "#improve",
+      Observability: "#observe",
+      Snapshots: "#snapshots",
+      Schedules: "#scheduler, #history",
+      "Workflows & VCS": "#workflows",
+      "Persistent run": "#persistent",
+      Subagents: "#subagents",
+      Sources: "#sources",
+      Skills: "#skills, #indexes",
+      Plugins: "#plugins",
+      Agents: "#agents",
+      Capabilities: "#capabilities",
+      "Providers & media": "#providers",
+      Channels: "#channels",
+      Connection: "#connection",
+    };
+    for (const [area, views] of Object.entries(areas)) {
+      await rail.getByRole("link", { name: area }).click();
+      expect(
+        await rail.getByRole("link", { name: area }).getAttribute("aria-current")
+      ).toBe("page");
+      const tabs = page.getByRole("navigation", { name: `${area} views` });
+      for (const view of views) {
+        await tabs.getByRole("link", { name: view }).click();
+        await expect
+          .poll(() => tabs.getByRole("link", { name: view }).getAttribute("aria-current"))
+          .toBe("page");
+        const selector = panels[view];
+        for (const id of selector?.split(", ") ?? []) {
+          await page.locator(id).waitFor({ state: "visible", timeout: 5000 });
+        }
+      }
     }
 
-    await rail.getByRole("link", { name: "Plugins" }).click();
-    await page.locator("#plugins").waitFor({ state: "visible", timeout: 5000 });
+    // Back, forward and reload keep the view and the rail in step.
+    const currentArea = () => rail.locator('[aria-current="page"]').innerText();
+    await gotoRoute(page, "activity/audit");
+    await gotoRoute(page, "library/plugins");
     expect(await page.locator("#plugins iframe").count()).toBe(0);
+    await page.goBack();
+    await page.locator("#audit").waitFor({ state: "visible" });
+    expect(await currentArea()).toContain("Activity");
+    await page.goForward();
+    await page.locator("#plugins").waitFor({ state: "visible" });
+    expect(await currentArea()).toContain("Library");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator("#plugins").waitFor({ state: "visible", timeout: 10000 });
+    expect(await currentArea()).toContain("Library");
 
-    await rail.getByRole("link", { name: "Audit" }).click();
-    await page.locator("#audit").waitFor({ state: "visible", timeout: 5000 });
-    await expect
-      .poll(async () =>
-        page.locator("#audit").evaluate((node) => {
-          const rect = node.getBoundingClientRect();
-          return rect.top < window.innerHeight && rect.bottom > 0;
-        })
-      )
-      .toBe(true);
-
-    await rail.getByRole("link", { name: "Capabilities" }).click();
+    await page.setViewportSize({ width: 1440, height: 700 });
+    await rail.getByRole("link", { name: "Settings" }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("heading", { name: "Workspace & Files" }).waitFor({
       state: "visible",
       timeout: 5000,
@@ -657,6 +477,13 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     const writeCard = page.locator("[data-capability-group='workspace']");
     await writeCard.locator("select").selectOption("ask");
 
+    // Policy never allows unattended pushes, so that choice is not offered.
+    await page.getByRole("switch", { name: /^Enable .*push/i }).click();
+    const push = page.getByLabel(/^Approval for .*push/i);
+    await push.waitFor({ state: "visible", timeout: 5000 });
+    expect(await push.locator("option").allInnerTexts()).toEqual(["Ask"]);
+
+    await gotoRoute(page, "chat");
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Write draft.txt");
     await page.getByRole("button", { name: /Execute/i }).click();
 
@@ -671,17 +498,24 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       await banner.evaluate((node) => getComputedStyle(node.parentElement!).position)
     ).toBe("sticky");
 
-    await page.locator("#audit").scrollIntoViewIfNeeded();
-    await expect.poll(async () => banner.isVisible()).toBe(true);
+    // Other areas keep the request visible and link to it.
+    await gotoRoute(page, "library/sources");
+    const strip = page.locator("#approval-strip");
+    await strip.waitFor({ state: "visible", timeout: 5000 });
+    expect(await strip.innerText()).toContain("1 approval waiting");
+    await strip.getByRole("link", { name: "Review" }).click();
+    await banner.waitFor({ state: "visible", timeout: 5000 });
 
-    await banner.getByRole("button", { name: /Approve/i }).click();
+    await banner.getByRole("button", { name: "Approve", exact: true }).click();
     await banner.waitFor({ state: "detached", timeout: 10000 });
+    await gotoRoute(page, "chat");
     await page.getByText("UI WRITE OK", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
     });
     expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe(writeBody);
 
+    await gotoRoute(page, "activity/snapshots");
     const snapshots = page.locator("#snapshots");
     await snapshots.getByText("draft.txt", { exact: true }).waitFor({
       state: "visible",
@@ -689,6 +523,12 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     });
     fs.writeFileSync(path.join(workspace, "draft.txt"), "mutated after write\n");
     await snapshots.getByRole("button", { name: "Restore" }).click();
+    await confirmDialog(page, "Restore this snapshot?", "Cancel");
+    expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe(
+      "mutated after write\n"
+    );
+    await snapshots.getByRole("button", { name: "Restore" }).click();
+    await confirmDialog(page, "Restore this snapshot?", "Restore");
     await page.getByText("Restored draft.txt", { exact: false }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -696,37 +536,56 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     expect(fs.readFileSync(path.join(workspace, "draft.txt"), "utf8")).toBe(originalDraft);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "Open navigation" }).waitFor({
-      state: "visible",
-      timeout: 5000,
-    });
-    const overflow = await page.evaluate(() => {
-      const root = document.documentElement;
-      return {
-        scrollWidth: root.scrollWidth,
-        clientWidth: root.clientWidth,
-      };
-    });
-    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+    const bottomBar = page.getByRole("navigation", { name: "Console areas" });
+    expect(await bottomBar.getByRole("link").allInnerTexts()).toEqual([
+      "Chat",
+      "Activity",
+      "Automate",
+      "Library",
+      "Settings",
+    ]);
+    const routes = [
+      ...Object.entries({
+        activity: ["approvals", "audit", "improve", "observability", "snapshots"],
+        automate: ["schedules", "workflows", "persistent", "subagents"],
+        library: ["sources", "skills", "plugins", "agents"],
+        settings: ["capabilities", "providers", "channels", "connection"],
+      }).flatMap(([area, views]) => views.map((view) => `${area}/${view}`)),
+      "chat",
+    ];
+    for (const route of routes) {
+      await gotoRoute(page, route);
+      const overflow = await page.evaluate(() => {
+        const limit = document.documentElement.clientWidth + 1;
+        const bar = document.querySelector("nav.fixed")!.getBoundingClientRect();
+        return {
+          page: document.documentElement.scrollWidth <= limit,
+          main: document.querySelector("main")!.scrollWidth <= limit,
+          header: document.querySelector("header")!.scrollWidth <= limit,
+          bar: bar.right <= limit,
+        };
+      });
+      expect({ route, ...overflow }).toEqual({
+        route,
+        page: true,
+        main: true,
+        header: true,
+        bar: true,
+      });
+    }
 
-    await page.getByRole("button", { name: "Open navigation" }).click();
-    const drawer = page.getByRole("dialog", { name: "Console navigation" });
-    await drawer.waitFor({ state: "visible", timeout: 5000 });
-    await drawer.getByRole("link", { name: "Sessions" }).click();
+    await page.getByRole("button", { name: "Sessions", exact: true }).click();
+    const drawer = page.getByRole("dialog", { name: "Sessions drawer" });
+    await drawer.locator("#sessions").waitFor({ state: "visible", timeout: 5000 });
+    await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "hidden", timeout: 5000 });
-    await page.locator("#sessions").waitFor({ state: "visible", timeout: 5000 });
 
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
+    expect(errors.console).toEqual([]);
   }, 90_000);
 
   it("browses layered skills, live-validates a draft, and saves a workspace skill", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-skills-"));
+    const workspace = smoke.workspace("skills");
     const home = path.join(workspace, "home");
     fs.mkdirSync(home, { recursive: true });
     const bundled = path.join(workspace, "bundled-skills");
@@ -743,42 +602,19 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     fs.mkdirSync(path.join(workspace, "skills", "broken"), { recursive: true });
     fs.writeFileSync(path.join(workspace, "skills", "broken", "SKILL.md"), "not a skill\n");
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       bundledSkillsDir: bundled,
       homeDir: home,
       approvalTimeoutMs: 8000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
 
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    await signIn(page);
 
+    await gotoRoute(page, "settings/capabilities");
     await page.getByRole("switch", { name: "Enable Skill self-modification" }).click();
     await page.getByRole("switch", { name: "Disable Skill self-modification" }).waitFor({
       state: "visible",
@@ -789,8 +625,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     });
     await skillCard.locator("select").selectOption("allow");
 
-    const rail = page.getByRole("navigation", { name: "Console sections" });
-    await rail.getByRole("link", { name: "Skills" }).click();
+    await gotoRoute(page, "library/skills");
     const panel = page.locator("#skills");
     await panel.waitFor({ state: "visible", timeout: 5000 });
     await panel.getByText("shared-skill", { exact: true }).waitFor({
@@ -850,16 +685,11 @@ Collect merged changes and summarize them.
       fs.readFileSync(path.join(workspace, "skills", "release-notes", "SKILL.md"), "utf8")
     ).toContain("Collect merged changes");
 
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 90_000);
 
   it("renders the Persistent Run card and wires Start, Pause, and Stop", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-persistent-"));
+    const workspace = smoke.workspace("persistent");
     let release: (() => void) | undefined;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -871,43 +701,19 @@ Collect merged changes and summarize them.
         return { content: "working", toolCalls: [] };
       },
     };
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider,
       model: "ui-persistent-model",
-      approvalTimeoutMs: 5000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
+    await signIn(page);
 
+    await gotoRoute(page, "automate/persistent");
     const card = page.locator("#persistent");
-    await card.getByText("Persistent Run", { exact: true }).waitFor({
+    await card.getByText("Persistent run", { exact: true }).waitFor({
       state: "visible",
       timeout: 10000,
     });
@@ -932,16 +738,11 @@ Collect merged changes and summarize them.
       timeout: 10000,
     });
     release?.();
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 60_000);
 
   it("opens the Improve panel, inspects untrusted evidence, and approves then rolls back a candidate", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-improve-"));
+    const workspace = smoke.workspace("improve");
     const baseline = `---
 name: foo
 description: Draft a short summary from workspace notes.
@@ -979,17 +780,11 @@ Read the notes and write a concise summary with dated headings.
       },
     };
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider,
       model: "ui-improve-model",
-      approvalTimeoutMs: 5000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
     const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
     await rpc("settings.setCapability", {
@@ -1046,34 +841,14 @@ Read the notes and write a concise summary with dated headings.
     });
     rpc.close();
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
+    await signIn(page);
 
-    const rail = page.getByRole("navigation", { name: "Console sections" });
-    await rail.getByRole("link", { name: "Improve" }).click();
+    await gotoRoute(page, "activity/improve");
     const panel = page.locator("#improve");
     await panel.waitFor({ state: "visible", timeout: 5000 });
-    await panel.getByRole("heading", { name: "Improve" }).waitFor({ state: "visible" });
+    await panel.getByRole("heading", { name: "Improvements" }).waitFor({ state: "visible" });
     await panel.locator(`[data-candidate-id="${proposed.candidate.candidateId}"]`).click();
     await panel.locator("[data-improve-diff='candidate']").waitFor({
       state: "visible",
@@ -1106,21 +881,17 @@ Read the notes and write a concise summary with dated headings.
       candidateSkill
     );
     await page.locator("[data-improve-shadow]").getByRole("button", { name: "Rollback" }).click();
+    await confirmDialog(page, "Roll back this improvement?", "Roll back");
     await expect
-      .poll(() => fs.readFileSync(path.join(workspace!, "skills", "foo", "SKILL.md"), "utf8"))
+      .poll(() => fs.readFileSync(path.join(workspace, "skills", "foo", "SKILL.md"), "utf8"))
       .toBe(baseline);
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 90_000);
 
   it("opens the Workflows & VCS panel, runs a workflow, and inspects a worktree diff", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-workflows-"));
+    const workspace = smoke.workspace("workflows");
     const git = (args: string[]) =>
-      execFileSync("git", ["-C", workspace!, ...args], {
+      execFileSync("git", ["-C", workspace, ...args], {
         encoding: "utf8",
         env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
       }).trim();
@@ -1171,15 +942,9 @@ outputs:
     git(["add", "README.md", "echo.vanta.yaml"]);
     git(["commit", "-m", "init"]);
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
-      approvalTimeoutMs: 5000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
     const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
     await rpc("settings.setCapability", {
@@ -1194,31 +959,11 @@ outputs:
     fs.writeFileSync(path.join(created.path, "notes.txt"), "isolated change\n");
     rpc.close();
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
+    await signIn(page);
 
-    const rail = page.getByRole("navigation", { name: "Console sections" });
-    await rail.getByRole("link", { name: "Workflows & VCS" }).click();
+    await gotoRoute(page, "automate/workflows");
     const panel = page.locator("#workflows");
     await panel.waitFor({ state: "visible", timeout: 5000 });
     await panel.getByRole("heading", { name: "Workflows & VCS" }).waitFor({ state: "visible" });
@@ -1266,18 +1011,14 @@ outputs:
       "notes.txt"
     );
     await panel.getByRole("button", { name: "Remove worktree" }).click();
+    await confirmDialog(page, "Remove this worktree?", "Remove worktree");
     await expect
       .poll(async () => panel.locator("[data-worktree-run='run_ui']").count())
       .toBe(0);
-    expect(pageErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
   }, 90_000);
 
   it("renders Phase 6 panels from gateway data and switches their tabs", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
     const bodies: string[] = [];
     const hook = http.createServer((req, res) => {
       if (req.method === "GET" && (req.url ?? "").includes("/models")) {
@@ -1317,7 +1058,7 @@ outputs:
     }
     const hookUrl = `http://127.0.0.1:${hookAddress.port}`;
 
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-phase6-"));
+    const workspace = smoke.workspace("phase6");
     fs.writeFileSync(
       path.join(workspace, "settings.json"),
       JSON.stringify({
@@ -1369,20 +1110,15 @@ outputs:
       })
     );
 
-    const gatewayHandle = await createGateway({
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider: {
         id: "ui-phase6-provider",
         complete: async () => ({ content: "scheduled digest ready", toolCalls: [] }),
       },
       model: "ui-phase6-model",
       approvalTimeoutMs: 30000,
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
     const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
     await rpc("settings.setCapability", {
@@ -1436,37 +1172,13 @@ outputs:
       })
       .toBeGreaterThan(0);
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    const consoleErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
+    await signIn(page);
 
-    const rail = page.getByRole("navigation", { name: "Console sections" });
-    await rail.getByRole("link", { name: "Providers & Media" }).click();
+    await gotoRoute(page, "settings/providers");
     const providers = page.locator("#providers");
-    await providers.getByRole("heading", { name: "Providers & Media" }).waitFor({
+    await providers.getByRole("heading", { name: "Providers & media" }).waitFor({
       state: "visible",
       timeout: 5000,
     });
@@ -1503,9 +1215,9 @@ outputs:
     await providers.getByRole("tab", { name: "Providers" }).click();
     await providers.locator("[data-provider-role='vision']").waitFor({ state: "visible" });
 
-    await rail.getByRole("link", { name: "External Channels" }).click();
+    await gotoRoute(page, "settings/channels");
     const channels = page.locator("#channels");
-    await channels.getByRole("heading", { name: "External Channels" }).waitFor({
+    await channels.getByRole("heading", { name: "Channels" }).waitFor({
       state: "visible",
     });
     expect(await channels.locator("[data-channel-isolation='notice']").innerText()).toMatch(
@@ -1535,9 +1247,9 @@ outputs:
     await channels.getByRole("tab", { name: "Channels" }).click();
     await channels.locator("[data-channel-id='ops-hook']").waitFor({ state: "visible" });
 
-    await rail.getByRole("link", { name: "Scheduler History" }).click();
+    await gotoRoute(page, "automate/schedules");
     const history = page.locator("#history");
-    await history.getByRole("heading", { name: "Scheduler History" }).waitFor({
+    await history.getByRole("heading", { name: "Schedule history" }).waitFor({
       state: "visible",
     });
     await history.locator(`[data-scheduler-job="${created.job.id}"]`).waitFor({
@@ -1559,23 +1271,15 @@ outputs:
     await history.getByText("nightly-digest").waitFor({ state: "visible" });
 
     expect(bodies.some((body) => body.includes("scheduled digest ready"))).toBe(true);
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
+    expect(errors.console).toEqual([]);
     await new Promise<void>((resolve) => hook.close(() => resolve()));
   }, 90_000);
 
   it("renders Phase 7 agent, signed-index, and observability panels from gateway data", async () => {
-    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
-    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
-      true
-    );
-
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-phase7-"));
-    const gatewayHandle = await createGateway({
+    const workspace = smoke.workspace("phase7");
+    const gatewayHandle = await smoke.gateway({
       workspaceRoot: workspace,
-      token: TOKEN,
-      host: "127.0.0.1",
-      port: 0,
       provider: {
         id: "ui-phase7-provider",
         complete: async () => ({
@@ -1585,9 +1289,7 @@ outputs:
         }),
       },
       model: "ui-phase7-model",
-      integrityCheckIntervalMs: 0,
     });
-    gateway = gatewayHandle;
 
     const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
     await rpc("agents.create", {
@@ -1710,38 +1412,14 @@ Summarize the release notes.
     });
     rpc.close();
 
-    staticServer = await startStaticServer();
-    browser = await chromium.launch({
-      executablePath: CHROMIUM!,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pageErrors: string[] = [];
-    const consoleErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-    await page.addInitScript((port: number) => {
-      (
-        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
-      ).__VANTA_GATEWAY_PORT__ = port;
-    }, gatewayHandle.port);
-    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
-    await page.locator("#gateway-token").fill(TOKEN);
-    await page.getByRole("button", { name: /Open console/i }).click();
-    await page.getByText("gateway online", { exact: true }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await dismissWizardIfOpen(page);
+    const page = await smoke.page(gatewayHandle.port);
+    const errors = collectErrors(page);
+    await signIn(page);
 
-    const rail = page.getByRole("navigation", { name: "Console sections" });
-    await rail.getByRole("link", { name: "Multi-Agent Routing & Messaging" }).click();
+    await gotoRoute(page, "library/agents");
     const agents = page.locator("#agents");
     await agents
-      .getByRole("heading", { name: "Multi-Agent Routing & Messaging" })
+      .getByRole("heading", { name: "Agents" })
       .waitFor({ state: "visible", timeout: 5000 });
     await agents.locator("[data-agent-id='alpha']").waitFor({ state: "visible" });
     expect(await agents.locator("[data-agent-skills='alpha']").innerText()).toContain(
@@ -1764,10 +1442,10 @@ Summarize the release notes.
     await agents.getByRole("tab", { name: "Profiles" }).click();
     await agents.locator("[data-agent-id='beta']").waitFor({ state: "visible" });
 
-    await rail.getByRole("link", { name: "Signed Index & Skill Importers" }).click();
+    await gotoRoute(page, "library/skills");
     const indexes = page.locator("#indexes");
     await indexes
-      .getByRole("heading", { name: "Signed Index & Skill Importers" })
+      .getByRole("heading", { name: "Signed indexes" })
       .waitFor({ state: "visible" });
     await indexes.locator("[data-index-key='ops-1']").waitFor({ state: "visible" });
     expect(await indexes.locator("[data-index-verification='status']").innerText()).toMatch(
@@ -1783,7 +1461,7 @@ Summarize the release notes.
     await indexes.getByRole("tab", { name: "Trusted keys" }).click();
     await indexes.locator("[data-index-key='ops-1']").waitFor({ state: "visible" });
 
-    await rail.getByRole("link", { name: "Observability" }).click();
+    await gotoRoute(page, "activity/observability");
     const observe = page.locator("#observe");
     await observe.getByRole("heading", { name: "Observability" }).waitFor({
       state: "visible",
@@ -1801,51 +1479,12 @@ Summarize the release notes.
     await observe.getByRole("tab", { name: "Run timeline" }).click();
     await observe.getByText("agents.send").first().waitFor({ state: "visible" });
 
-    await rail.getByRole("link", { name: "Multi-Agent Routing & Messaging" }).click();
-    await agents.getByRole("heading", { name: "Multi-Agent Routing & Messaging" }).waitFor({
+    await gotoRoute(page, "library/agents");
+    await agents.getByRole("heading", { name: "Agents" }).waitFor({
       state: "visible",
     });
 
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
+    expect(errors.page).toEqual([]);
+    expect(errors.console).toEqual([]);
   }, 90_000);
 });
-
-async function connectSmokeRpc(
-  port: number,
-  token: string
-): Promise<
-  ((method: string, params?: Record<string, unknown>) => Promise<unknown>) & {
-    close: () => void;
-  }
-> {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve());
-    ws.addEventListener("error", () => reject(new Error("UI smoke RPC connection failed.")));
-  });
-  let nextId = 1;
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
-  ws.addEventListener("message", (event) => {
-    const msg = JSON.parse(String(event.data)) as {
-      id?: number;
-      result?: unknown;
-      error?: { message?: string };
-    };
-    if (typeof msg.id !== "number" || !pending.has(msg.id)) return;
-    const call = pending.get(msg.id)!;
-    pending.delete(msg.id);
-    if (msg.error) call.reject(new Error(msg.error.message ?? "RPC failed"));
-    else call.resolve(msg.result);
-  });
-  const rpc = (method: string, params: Record<string, unknown> = {}) =>
-    new Promise<unknown>((resolve, reject) => {
-      const id = nextId++;
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    });
-  return Object.assign(rpc, {
-    close: () => ws.close(),
-  });
-}
-

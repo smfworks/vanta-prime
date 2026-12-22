@@ -8,7 +8,7 @@ import {
 
 function main(): void {
   const host = process.env.VANTA_HOST ?? "127.0.0.1";
-  const port = process.env.VANTA_PORT ?? "4110";
+  const port = process.env.VANTA_PORT ?? "18789";
   const workspace = path.resolve(process.env.VANTA_WORKSPACE ?? "./workspace");
 
   let token = process.env.VANTA_GATEWAY_TOKEN;

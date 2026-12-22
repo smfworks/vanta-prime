@@ -12,7 +12,7 @@ function optionalPath(value: string | undefined): string | undefined {
 async function main(): Promise<void> {
   const home = optionalPath(process.env.VANTA_HOME);
   const host = process.env.VANTA_HOST ?? "127.0.0.1";
-  const port = Number(process.env.VANTA_PORT ?? (home ? 18789 : 4110));
+  const port = Number(process.env.VANTA_PORT ?? 18789);
   const workspaceRoot = path.resolve(
     process.env.VANTA_WORKSPACE ??
       (home ? path.join(home, "workspace") : "./workspace")

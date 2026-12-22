@@ -1,0 +1,30 @@
+import type { ButtonHTMLAttributes } from "react";
+
+export type ButtonVariant = "primary" | "secondary" | "danger";
+
+const VARIANTS: Record<ButtonVariant, string> = {
+  primary: "vp-button-primary font-semibold",
+  secondary: "vp-button-ghost font-medium",
+  danger:
+    "border border-vp-block/50 bg-vp-block/10 font-semibold text-vp-block hover:bg-vp-block/20",
+};
+
+export function Button({
+  variant = "secondary",
+  size = "md",
+  className = "",
+  type = "button",
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+  size?: "sm" | "md";
+}) {
+  const sizing = size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm";
+  return (
+    <button
+      type={type}
+      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md disabled:cursor-not-allowed ${sizing} ${VARIANTS[variant]} ${className}`}
+      {...rest}
+    />
+  );
+}

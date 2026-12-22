@@ -23,7 +23,7 @@ export function SnapshotsPanel({
         <button
           type="button"
           onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[10px] font-medium"
+          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
         >
           <IconRefresh className="h-3.5 w-3.5" /> Refresh
         </button>
@@ -32,7 +32,7 @@ export function SnapshotsPanel({
         {snapshots.length === 0 ? (
           <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center">
             <div className="text-xs font-medium text-vp-text">No snapshots recorded</div>
-            <div className="mt-1 text-[11px] text-vp-muted">
+            <div className="mt-1 text-xs text-vp-muted">
               Workspace writes record content-addressed before/after snapshots for operator restore.
             </div>
           </div>
@@ -47,7 +47,7 @@ export function SnapshotsPanel({
                   <div className="truncate text-xs font-medium text-vp-text">
                     {snapshot.path}
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[9px] text-vp-muted/80">
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs text-vp-muted">
                     <span>{snapshot.toolName}</span>
                     <span className="text-vp-border">/</span>
                     <span>{snapshot.createdAt.replace("T", " ").slice(0, 19)}</span>
@@ -62,7 +62,7 @@ export function SnapshotsPanel({
                 <button
                   type="button"
                   onClick={() => onRestore(snapshot.id)}
-                  className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-[10px] font-medium"
+                  className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium"
                 >
                   Restore
                 </button>

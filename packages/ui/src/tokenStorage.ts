@@ -18,9 +18,13 @@ export function readOperatorToken(options: {
   session: TokenStorage;
   local: TokenStorage;
   search?: string;
+  /** Called whenever the URL carries a token, so the caller can remove it. */
+  onUrlToken?: () => void;
 }): string {
   clearLegacyLocalStorageToken(options.local);
-  const fromUrl = new URLSearchParams(options.search ?? "").get("token")?.trim();
+  const urlToken = new URLSearchParams(options.search ?? "").get("token");
+  if (urlToken !== null) options.onUrlToken?.();
+  const fromUrl = urlToken?.trim();
   if (fromUrl) {
     writeOperatorToken(options.session, fromUrl);
     return fromUrl;
@@ -30,6 +34,22 @@ export function readOperatorToken(options: {
   } catch {
     return "";
   }
+}
+
+/** Removes ?token= from the address bar and the current history entry. */
+export function stripTokenFromUrl(target: {
+  location: Pick<Location, "pathname" | "search" | "hash">;
+  history: Pick<History, "state" | "replaceState">;
+}): void {
+  const { pathname, search, hash } = target.location;
+  const params = new URLSearchParams(search);
+  params.delete("token");
+  const rest = params.toString();
+  target.history.replaceState(
+    target.history.state,
+    "",
+    `${pathname}${rest ? `?${rest}` : ""}${hash}`
+  );
 }
 
 export function writeOperatorToken(session: TokenStorage, token: string): void {

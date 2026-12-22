@@ -17,7 +17,7 @@
     "vanta": "node packages/cli/dist/bin.js",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "test:ui-smoke": "pnpm --filter @vanta-prime/ui build && VANTA_UI_SMOKE=1 vitest run packages/ui/src/__tests__/ui-smoke.test.ts",
+    "test:ui-smoke": "pnpm --filter @vanta-prime/ui build && VANTA_UI_SMOKE=1 vitest run packages/ui/src/__tests__/ui-smoke",
     "test:watch": "vitest",
     "demos": "bash demos/run-all.sh"
   },

@@ -21,7 +21,7 @@ export function ImproveBanner({
           data-improve-lockdown="active"
           className="rounded-xl border border-vp-block/50 bg-vp-block/10 px-4 py-3"
         >
-          <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-vp-block">
+          <p className="text-xs font-semibold text-vp-block">
             Integrity lockdown blocks probes and promotions
           </p>
           <p className="mt-1 text-xs text-vp-muted">
@@ -37,7 +37,7 @@ export function ImproveBanner({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-vp-warn/40 bg-vp-warn/10 px-4 py-3"
         >
           <div>
-            <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-vp-warn">
+            <p className="text-xs font-semibold text-vp-warn">
               Shadow / canary active
             </p>
             <p className="mt-1 text-xs text-vp-muted">
@@ -48,7 +48,7 @@ export function ImproveBanner({
           <button
             type="button"
             onClick={() => onRollback(item.promotionId)}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-[10px] font-medium text-vp-block"
+            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-block"
           >
             Rollback
           </button>

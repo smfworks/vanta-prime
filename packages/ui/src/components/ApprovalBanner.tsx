@@ -41,7 +41,7 @@ export function ApprovalBanner({
   const capability = capabilityForTool(current.toolName);
 
   return (
-    <div className="sticky top-[4.25rem] z-20">
+    <div className="sticky top-14 z-20">
       <section
         id="approval-banner"
         aria-label="Pending approvals"
@@ -55,8 +55,8 @@ export function ApprovalBanner({
             meta={`${approvals.length} waiting`}
             tone="warn"
           />
-          <span className="vp-pulse rounded-full border border-vp-warn/40 bg-vp-warn/10 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-vp-warn">
-            action needed
+          <span className="vp-pulse rounded-full border border-vp-warn/40 bg-vp-warn/10 px-2 py-1 text-xs text-vp-warn">
+            Action needed
           </span>
         </div>
         <div className="space-y-3 p-4">
@@ -67,37 +67,37 @@ export function ApprovalBanner({
                   <span className="font-mono text-xs font-semibold text-vp-text">
                     {current.toolName}
                   </span>
-                  <span className="rounded-full border border-vp-warn/40 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-vp-warn">
+                  <span className="rounded-full border border-vp-warn/40 px-2 py-0.5 text-xs text-vp-warn">
                     {current.riskLevel} risk
                   </span>
-                  <span className="rounded-full border border-vp-border/80 px-2 py-0.5 font-mono text-[9px] text-vp-muted">
+                  <span className="rounded-full border border-vp-border/80 px-2 py-0.5 font-mono text-xs text-vp-muted">
                     {capability}
                   </span>
                 </div>
                 <div className="mt-1 text-xs leading-5 text-vp-muted">
                   {current.summary}
                 </div>
-                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-vp-muted">
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-vp-muted">
                   {current.sessionId ? <span>session {current.sessionId}</span> : null}
                   {preview.targetPath ? <span>path {preview.targetPath}</span> : null}
                 </div>
               </div>
-              <span className="font-mono text-[9px] text-vp-muted/60">
+              <span className="font-mono text-xs text-vp-muted">
                 {current.id}
               </span>
             </div>
             <div className="mt-3">
-              <div className="mb-1 font-mono text-[9px] uppercase tracking-[0.16em] text-vp-muted">
+              <div className="mb-1 text-xs text-vp-muted">
                 {previewLabel(preview.kind)}
               </div>
-              <pre className="vp-scroll max-h-48 overflow-auto rounded-lg border border-vp-border/80 bg-vp-void/70 p-3 font-mono text-[10px] leading-5 text-vp-muted">
+              <pre className="vp-scroll max-h-48 overflow-auto rounded-lg border border-vp-border/80 bg-vp-void/70 p-3 font-mono text-xs leading-5 text-vp-muted">
                 {shown}
               </pre>
               {preview.truncated ? (
                 <button
                   type="button"
                   onClick={() => setExpanded((value) => !value)}
-                  className="vp-button-ghost mt-2 cursor-pointer rounded-lg px-2.5 py-1 text-[10px] font-medium"
+                  className="vp-button-ghost mt-2 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium"
                 >
                   {expanded
                     ? "Collapse preview"
@@ -123,7 +123,7 @@ export function ApprovalBanner({
             </div>
           </div>
           {approvals.length > 1 ? (
-            <p className="px-1 font-mono text-[10px] uppercase tracking-[0.14em] text-vp-muted">
+            <p className="px-1 text-xs text-vp-muted">
               {approvals.length - 1} more approval{approvals.length - 1 === 1 ? "" : "s"} queued
             </p>
           ) : null}
