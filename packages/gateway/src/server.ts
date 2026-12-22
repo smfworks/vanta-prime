@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -41,6 +42,16 @@ import {
   isAgentError,
   type AgentMessageStatus,
 } from "@vanta-prime/agents";
+import {
+  ObservabilityStore,
+  agentIdFromRpcParams,
+  componentForRpc,
+  isObservabilityError,
+  runIdFromRpcParams,
+  shouldInstrumentRpc,
+  statusForRpcError,
+  type SpanStatus,
+} from "@vanta-prime/observability";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
   IndexTrustStore,
@@ -54,7 +65,9 @@ import {
   validateSkillMarkdown,
   verifySignedIndex,
   type IndexArtifactInput,
+  type SkillSummary,
 } from "@vanta-prime/skills";
+import { listImportedSkills } from "./importedSkills.js";
 import {
   PluginManager,
   handleUiBridgeMessage,
@@ -571,6 +584,18 @@ export async function createGateway(
     messages: agentMessages,
     audit,
   });
+  const observability = new ObservabilityStore({ workspaceRoot });
+  const rpcTrace = new AsyncLocalStorage<{
+    spanId: string;
+    status: SpanStatus;
+  }>();
+  let lastIndexVerification: {
+    ok: boolean;
+    code: string;
+    keyId?: string;
+    reason?: string;
+    verifiedAt: string;
+  } | null = null;
 
   function sendAgentError(
     ws: WebSocket,
@@ -1121,6 +1146,16 @@ export async function createGateway(
 
   function sendResult(ws: WebSocket, id: string | number | null | undefined, result: unknown): void {
     if (id === undefined) return;
+    const trace = rpcTrace.getStore();
+    if (
+      trace &&
+      result &&
+      typeof result === "object" &&
+      "ok" in result &&
+      (result as { ok?: unknown }).ok === false
+    ) {
+      trace.status = "denied";
+    }
     send(ws, { id, result });
   }
 
@@ -1130,7 +1165,24 @@ export async function createGateway(
     code: number,
     message: string
   ): void {
+    const trace = rpcTrace.getStore();
+    if (trace) {
+      trace.status = statusForRpcError(code, message);
+    }
     send(ws, { id: id ?? null, error: { code, message } });
+  }
+
+  function sendObservabilityError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown,
+    fallback: string
+  ): void {
+    if (isObservabilityError(err)) {
+      sendError(ws, id, -32602, `${err.code}: ${err.message}`);
+      return;
+    }
+    sendError(ws, id, -32603, err instanceof Error ? err.message : fallback);
   }
 
   function sendPluginError(
@@ -3940,6 +3992,20 @@ export async function createGateway(
           });
         }
       }
+      if (result.usage) {
+        try {
+          observability.recordUsage({
+            runId: sessionId,
+            agentId,
+            provider: activeResolved.id ?? "gateway",
+            model: activeModel ?? "unknown",
+            inputTokens: result.usage.promptTokens,
+            outputTokens: result.usage.completionTokens,
+          });
+        } catch {
+          // Observability writes must never fail a completed turn.
+        }
+      }
       sendResult(ws, id, result);
     },
 
@@ -4336,6 +4402,13 @@ export async function createGateway(
       sendResult(ws, id, skills.getDiscoverySnapshot());
     },
 
+    "skills.imported"(ws, id) {
+      const snapshot = skills.getDiscoverySnapshot();
+      sendResult(ws, id, {
+        skills: listImportedSkills(snapshot.skills as SkillSummary[]),
+      });
+    },
+
     async "skills.get"(ws, id, params) {
       const name = typeof params.name === "string" ? params.name.trim() : "";
       if (!name) {
@@ -4430,7 +4503,11 @@ export async function createGateway(
     },
 
     "index.keys.list"(ws, id) {
-      sendResult(ws, id, { ok: true, keys: indexTrust.listKeys() });
+      sendResult(ws, id, {
+        ok: true,
+        keys: indexTrust.listKeys(),
+        lastVerification: lastIndexVerification,
+      });
     },
 
     "index.keys.add"(ws, id, params) {
@@ -4485,7 +4562,96 @@ export async function createGateway(
         sessionId: "gateway",
         agentId: originFor(ws),
       });
+      lastIndexVerification = result.ok
+        ? {
+            ok: true,
+            code: result.code,
+            keyId: result.keyId,
+            verifiedAt: new Date().toISOString(),
+          }
+        : {
+            ok: false,
+            code: result.code,
+            reason: result.reason,
+            verifiedAt: new Date().toISOString(),
+          };
       sendResult(ws, id, result);
+    },
+
+    "observability.timeline.list"(ws, id, params) {
+      try {
+        sendResult(ws, id, {
+          spans: observability.listSpans({
+            runId: typeof params.runId === "string" ? params.runId : undefined,
+            agentId: typeof params.agentId === "string" ? params.agentId : undefined,
+            since: typeof params.since === "string" ? params.since : undefined,
+            until: typeof params.until === "string" ? params.until : undefined,
+            limit: typeof params.limit === "number" ? params.limit : undefined,
+          }),
+        });
+      } catch (err: unknown) {
+        sendObservabilityError(ws, id, err, "observability.timeline.list failed.");
+      }
+    },
+
+    "observability.timeline.getRun"(ws, id, params) {
+      const runId = typeof params.runId === "string" ? params.runId.trim() : "";
+      if (!runId) {
+        sendError(ws, id, -32602, "runId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, observability.getRun(runId));
+      } catch (err: unknown) {
+        sendObservabilityError(ws, id, err, "observability.timeline.getRun failed.");
+      }
+    },
+
+    "observability.usage.record"(ws, id, params) {
+      try {
+        sendResult(
+          ws,
+          id,
+          observability.recordUsage({
+            runId: typeof params.runId === "string" ? params.runId : "",
+            agentId: typeof params.agentId === "string" ? params.agentId : undefined,
+            provider: typeof params.provider === "string" ? params.provider : "",
+            model: typeof params.model === "string" ? params.model : "",
+            inputTokens:
+              typeof params.inputTokens === "number" ? params.inputTokens : undefined,
+            outputTokens:
+              typeof params.outputTokens === "number" ? params.outputTokens : undefined,
+            cachedTokens:
+              typeof params.cachedTokens === "number" ? params.cachedTokens : undefined,
+            estimatedCostUsd:
+              typeof params.estimatedCostUsd === "number"
+                ? params.estimatedCostUsd
+                : undefined,
+            recordedAt:
+              typeof params.recordedAt === "string" ? params.recordedAt : undefined,
+          })
+        );
+      } catch (err: unknown) {
+        sendObservabilityError(ws, id, err, "observability.usage.record failed.");
+      }
+    },
+
+    "observability.usage.summary"(ws, id, params) {
+      try {
+        sendResult(
+          ws,
+          id,
+          observability.usageSummary({
+            agentId: typeof params.agentId === "string" ? params.agentId : undefined,
+            model: typeof params.model === "string" ? params.model : undefined,
+            provider: typeof params.provider === "string" ? params.provider : undefined,
+            since: typeof params.since === "string" ? params.since : undefined,
+            until: typeof params.until === "string" ? params.until : undefined,
+          })
+        );
+      } catch (err: unknown) {
+        sendObservabilityError(ws, id, err, "observability.usage.summary failed.");
+      }
     },
 
     async skill_write(ws, id, params) {
@@ -5215,14 +5381,51 @@ export async function createGateway(
         }
       }
 
-      Promise.resolve()
-        .then(() => handler(ws, request.id, params))
-        .catch((err: unknown) => {
-          const message =
-            err instanceof Error ? err.message : "Internal gateway error";
-          const code = message.includes("INTEGRITY_LOCKDOWN") ? -32001 : -32603;
-          sendError(ws, request.id, code, message);
-        });
+      const instrument = shouldInstrumentRpc(request.method);
+      const fallbackRunId = `run_${crypto.randomBytes(6).toString("hex")}`;
+      let started: { spanId: string; runId: string; startedAt: string } | null = null;
+      if (instrument) {
+        try {
+          started = observability.startSpan({
+            runId: runIdFromRpcParams(request.method, params, fallbackRunId),
+            agentId: agentIdFromRpcParams(params, originFor(ws)),
+            component: componentForRpc(request.method),
+            operation: request.method,
+            attributes: {
+              method: request.method,
+            },
+          });
+        } catch {
+          started = null;
+        }
+      }
+      const trace = started
+        ? { spanId: started.spanId, status: "ok" as SpanStatus }
+        : null;
+
+      const runHandler = () =>
+        Promise.resolve()
+          .then(() => handler(ws, request.id, params))
+          .catch((err: unknown) => {
+            const message =
+              err instanceof Error ? err.message : "Internal gateway error";
+            const code = message.includes("INTEGRITY_LOCKDOWN") ? -32001 : -32603;
+            sendError(ws, request.id, code, message);
+          })
+          .finally(() => {
+            if (!started || !trace) return;
+            try {
+              observability.endSpan(started.spanId, { status: trace.status });
+            } catch {
+              // Observability writes must never break RPC handling.
+            }
+          });
+
+      if (trace) {
+        void rpcTrace.run(trace, runHandler);
+      } else {
+        void runHandler();
+      }
     });
 
     ws.on("error", (err) => {
@@ -5248,6 +5451,7 @@ export async function createGateway(
     for (const client of clients) {
       try {
         client.close(1001, "Gateway shutting down");
+        client.terminate();
       } catch {
         // ignore
       }
@@ -5274,6 +5478,7 @@ export async function createGateway(
     scheduler.close();
     agentMessages.close();
     agentStore.close();
+    observability.close();
     skills.close();
     await plugins.shutdownAll();
     await subagents.teardownAll();

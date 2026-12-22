@@ -16,6 +16,7 @@ import {
   IconBranch,
   IconServer,
   IconSend,
+  IconKey,
 } from "./icons.js";
 
 function sectionIcon(id: ConsoleSectionId): ReactNode {
@@ -48,6 +49,12 @@ function sectionIcon(id: ConsoleSectionId): ReactNode {
       return <IconSend />;
     case "history":
       return <IconCalendar />;
+    case "agents":
+      return <IconNodes />;
+    case "indexes":
+      return <IconKey />;
+    case "observe":
+      return <IconBolt />;
     case "audit":
       return <IconLock />;
     default: {

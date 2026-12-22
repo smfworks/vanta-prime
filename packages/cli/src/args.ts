@@ -43,6 +43,9 @@ export interface CliFlags {
   out?: string;
   requireSigned: boolean;
   artifact: string[];
+  run?: string;
+  agent?: string;
+  since?: string;
 }
 
 export interface ParsedArgs {
@@ -407,6 +410,33 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.artifact.push(arg.slice("--artifact=".length));
       continue;
     }
+    if (arg === "--run") {
+      flags.run = takeValue(argv, i, "--run");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--run=")) {
+      flags.run = arg.slice("--run=".length);
+      continue;
+    }
+    if (arg === "--agent") {
+      flags.agent = takeValue(argv, i, "--agent");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--agent=")) {
+      flags.agent = arg.slice("--agent=".length);
+      continue;
+    }
+    if (arg === "--since") {
+      flags.since = takeValue(argv, i, "--since");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--since=")) {
+      flags.since = arg.slice("--since=".length);
+      continue;
+    }
     if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -430,6 +460,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "agents" && positional[1] === "messages" && positional[2]) {
     command.push(positional[2]);
   }
+  if (positional[0] === "observe" && positional[1]) command.push(positional[1]);
   if (positional[0] === "scheduler" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
@@ -574,6 +605,8 @@ Commands:
                        Show one agent-to-agent message
   agents messages ack <id>
                        Acknowledge delivery of one agent-to-agent message
+  observe timeline     List run timeline spans (--run, --agent)
+  observe costs        Show token and cost totals (--agent, --since)
   scheduler history    List durable scheduled runs (--job, --status, --limit)
   scheduler receipts   List or show delivery receipts (--job, --receipt)
   scheduler missed     Inspect missed slots (--job, --reconcile)

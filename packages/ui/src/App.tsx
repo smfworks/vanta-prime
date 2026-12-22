@@ -60,6 +60,9 @@ import { WorkflowsVcsPanel } from "./components/WorkflowsVcsPanel.js";
 import { ProvidersMediaPanel } from "./components/ProvidersMediaPanel.js";
 import { ExternalChannelsPanel } from "./components/ExternalChannelsPanel.js";
 import { SchedulerHistoryPanel } from "./components/SchedulerHistoryPanel.js";
+import { AgentsRoutingPanel } from "./components/AgentsRoutingPanel.js";
+import { SignedIndexPanel } from "./components/SignedIndexPanel.js";
+import { ObservabilityPanel } from "./components/ObservabilityPanel.js";
 import { IntegrityBanner } from "./components/IntegrityBanner.js";
 import { LeftRail } from "./components/LeftRail.js";
 import { Backdrop, HeroOrb, StatCard } from "./components/primitives.js";
@@ -109,6 +112,16 @@ import type {
   SchedulerReceiptView,
   SchedulerRunView,
 } from "./phase6Ui.js";
+import type {
+  AgentMessageView,
+  AgentProfileView,
+  ImportedSkillView,
+  IndexVerificationView,
+  RoutingRuleView,
+  TimelineSpanView,
+  TrustedIndexKeyView,
+  UsageSummaryView,
+} from "./phase7Ui.js";
 
 let streamSeq = 1;
 
@@ -210,6 +223,16 @@ export function App() {
   const [schedulerRuns, setSchedulerRuns] = useState<SchedulerRunView[]>([]);
   const [schedulerReceipts, setSchedulerReceipts] = useState<SchedulerReceiptView[]>([]);
   const [phase6Busy, setPhase6Busy] = useState(false);
+  const [agentProfiles, setAgentProfiles] = useState<AgentProfileView[]>([]);
+  const [routingRules, setRoutingRules] = useState<RoutingRuleView[]>([]);
+  const [agentMessages, setAgentMessages] = useState<AgentMessageView[]>([]);
+  const [indexKeys, setIndexKeys] = useState<TrustedIndexKeyView[]>([]);
+  const [indexVerification, setIndexVerification] = useState<IndexVerificationView | null>(
+    null
+  );
+  const [importedSkills, setImportedSkills] = useState<ImportedSkillView[]>([]);
+  const [timelineSpans, setTimelineSpans] = useState<TimelineSpanView[]>([]);
+  const [usageSummary, setUsageSummary] = useState<UsageSummaryView | null>(null);
 
   const [cronName, setCronName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 2 * * *");
@@ -495,6 +518,7 @@ export function App() {
         await refreshImprove();
         await refreshWorkflowsVcs();
         await refreshPhase6();
+        await refreshPhase7();
         try {
           const page = await client.request<{ entries: TranscriptEntry[] }>(
             "sessions.get",
@@ -631,6 +655,39 @@ export function App() {
       pushStream(
         "error",
         err instanceof Error ? err.message : "Unable to refresh providers and channels"
+      );
+    }
+  }
+
+  async function refreshPhase7(): Promise<void> {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      const [listedAgents, listedRoutes, listedMessages, listedKeys, listedImported, listedSpans, summary] =
+        await Promise.all([
+          client.request<{ agents: AgentProfileView[] }>("agents.list"),
+          client.request<{ rules: RoutingRuleView[] }>("agents.routes.list"),
+          client.request<{ messages: AgentMessageView[] }>("agents.messages.list"),
+          client.request<{
+            keys: TrustedIndexKeyView[];
+            lastVerification: IndexVerificationView | null;
+          }>("index.keys.list"),
+          client.request<{ skills: ImportedSkillView[] }>("skills.imported"),
+          client.request<{ spans: TimelineSpanView[] }>("observability.timeline.list"),
+          client.request<UsageSummaryView>("observability.usage.summary"),
+        ]);
+      setAgentProfiles(listedAgents.agents ?? []);
+      setRoutingRules(listedRoutes.rules ?? []);
+      setAgentMessages(listedMessages.messages ?? []);
+      setIndexKeys(listedKeys.keys ?? []);
+      setIndexVerification(listedKeys.lastVerification ?? null);
+      setImportedSkills(listedImported.skills ?? []);
+      setTimelineSpans(listedSpans.spans ?? []);
+      setUsageSummary(summary);
+    } catch (err: unknown) {
+      pushStream(
+        "error",
+        err instanceof Error ? err.message : "Unable to refresh Phase 7 views"
       );
     }
   }
@@ -1859,6 +1916,26 @@ export function App() {
               runs={schedulerRuns}
               receipts={schedulerReceipts}
               onRefresh={() => void refreshPhase6()}
+            />
+
+            <AgentsRoutingPanel
+              agents={agentProfiles}
+              routes={routingRules}
+              messages={agentMessages}
+              onRefresh={() => void refreshPhase7()}
+            />
+
+            <SignedIndexPanel
+              keys={indexKeys}
+              lastVerification={indexVerification}
+              importedSkills={importedSkills}
+              onRefresh={() => void refreshPhase7()}
+            />
+
+            <ObservabilityPanel
+              spans={timelineSpans}
+              summary={usageSummary}
+              onRefresh={() => void refreshPhase7()}
             />
 
             <WorkflowsVcsPanel

@@ -18,6 +18,9 @@ describe("console navigation", () => {
       "providers",
       "channels",
       "history",
+      "agents",
+      "indexes",
+      "observe",
       "audit",
     ]);
     expect(CONSOLE_SECTIONS.map((section) => section.label)).toEqual([
@@ -35,6 +38,9 @@ describe("console navigation", () => {
       "Providers & Media",
       "External Channels",
       "Scheduler History",
+      "Multi-Agent Routing & Messaging",
+      "Signed Index & Skill Importers",
+      "Observability",
       "Audit",
     ]);
   });
