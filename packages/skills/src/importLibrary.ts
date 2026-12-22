@@ -18,6 +18,10 @@ import {
   isVerifiedIndexEntry,
   type VerifiedIndexEntry,
 } from "./signedIndex.js";
+import {
+  defaultProvenanceLedgerPath,
+  recordImportedSkillDigest,
+} from "./provenanceLedger.js";
 
 export const SKILL_IMPORTER_VERSION = "0.1.0";
 export const SKILL_PROVENANCE_FILENAME = ".vanta-provenance.json";
@@ -88,6 +92,8 @@ export interface ImportSkillLibraryOptions {
   audit?: Pick<AuditLog, "append">;
   sessionId?: string;
   agentId?: string;
+  workspaceRoot?: string;
+  ledgerPath?: string;
 }
 
 interface CollectedFile {
@@ -615,6 +621,19 @@ export async function importSkillLibrary(
         path.join(targetSkillDir, SKILL_PROVENANCE_FILENAME),
         `${JSON.stringify(provenance, null, 2)}\n`
       );
+      const workspaceRoot =
+        options.workspaceRoot ??
+        (path.basename(resolvedTarget) === "skills"
+          ? path.dirname(resolvedTarget)
+          : resolvedTarget);
+      recordImportedSkillDigest({
+        ledgerPath: options.ledgerPath ?? defaultProvenanceLedgerPath(workspaceRoot),
+        name,
+        skillDir: targetSkillDir,
+        workspaceRoot,
+        sha256,
+        importedAt: provenance.importedAt,
+      });
     }
 
     report.imported.push({

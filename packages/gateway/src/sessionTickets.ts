@@ -8,8 +8,9 @@ export interface IssuedTicket {
   expiresAt: string;
 }
 
-interface TicketRecord {
+export interface TicketRecord {
   expiresAtMs: number;
+  agentId?: string;
 }
 
 export class SessionTicketStore {
@@ -32,11 +33,15 @@ export class SessionTicketStore {
     return this.ttlMs;
   }
 
-  issue(now = Date.now()): IssuedTicket {
+  issue(now = Date.now(), agentId?: string): IssuedTicket {
     this.pruneExpired(now);
     const ticket = crypto.randomBytes(32).toString("hex");
     const expiresAtMs = now + this.ttlMs;
-    this.tickets.set(ticket, { expiresAtMs });
+    const boundAgentId = agentId?.trim();
+    this.tickets.set(ticket, {
+      expiresAtMs,
+      ...(boundAgentId ? { agentId: boundAgentId } : {}),
+    });
     return {
       ticket,
       expiresAt: new Date(expiresAtMs).toISOString(),
@@ -48,12 +53,17 @@ export class SessionTicketStore {
    * The ticket is deleted even when it is already expired.
    */
   consume(ticket: string | undefined, now = Date.now()): boolean {
-    if (!ticket) return false;
+    return this.consumeRecord(ticket, now) !== undefined;
+  }
+
+  consumeRecord(ticket: string | undefined, now = Date.now()): TicketRecord | undefined {
+    if (!ticket) return undefined;
     this.pruneExpired(now);
     const record = this.tickets.get(ticket);
-    if (!record) return false;
+    if (!record) return undefined;
     this.tickets.delete(ticket);
-    return record.expiresAtMs > now;
+    if (record.expiresAtMs <= now) return undefined;
+    return record;
   }
 
   pruneExpired(now = Date.now()): void {

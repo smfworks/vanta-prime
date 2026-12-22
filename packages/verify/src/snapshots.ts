@@ -397,9 +397,34 @@ const SKIP_DIR_NAMES = new Set([
 const SKIP_FILE_NAMES = new Set([
   "settings.json",
   ".gateway-token",
+]);
+const GATEWAY_CONTROL_FILES = new Set([
   "vanta.db",
+  "vanta.db-wal",
+  "vanta.db-shm",
+  "vanta.db.anchor.json",
+  "vanta.db.checkpoint.json",
   "sources.db",
+  "sources.db-wal",
+  "sources.db-shm",
+  "agents.db",
+  "agents.db-wal",
+  "agents.db-shm",
+  "observability.db",
+  "observability.db-wal",
+  "observability.db-shm",
   "audit.db",
+  "audit.db-wal",
+  "audit.db-shm",
+  "audit.db.anchor.json",
+  "audit.db.checkpoint.json",
+  "workflows/runs.sqlite",
+  "workflows/runs.sqlite-wal",
+  "workflows/runs.sqlite-shm",
+  "verify/skills-provenance.json",
+  "improve/lessons.db",
+  "improve/lessons.db-wal",
+  "improve/lessons.db-shm",
 ]);
 
 function checkpointsDir(workspaceRoot: string): string {
@@ -471,27 +496,13 @@ function writeCheckpointManifest(dir: string, record: WorkspaceCheckpointRecord)
   fs.chmodSync(filePath, 0o600);
 }
 
-function isLiveDatabaseFile(base: string): boolean {
-  return (
-    base.endsWith(".db") ||
-    base.endsWith(".db-wal") ||
-    base.endsWith(".db-shm") ||
-    base.endsWith(".sqlite") ||
-    base.endsWith(".sqlite-wal") ||
-    base.endsWith(".sqlite-shm")
-  );
-}
-
-function isAuditSidecarFile(base: string): boolean {
-  return base.endsWith(".anchor.json") || base.endsWith(".checkpoint.json");
-}
-
 function shouldSkipCheckpointPath(relPath: string): boolean {
-  const parts = relPath.split("/").filter(Boolean);
+  const normalized = relPath.replaceAll("\\", "/");
+  const parts = normalized.split("/").filter(Boolean);
   if (parts.some((part) => SKIP_DIR_NAMES.has(part))) return true;
   const base = parts[parts.length - 1] ?? "";
   if (SKIP_FILE_NAMES.has(base)) return true;
-  if (isLiveDatabaseFile(base) || isAuditSidecarFile(base)) return true;
+  if (GATEWAY_CONTROL_FILES.has(normalized)) return true;
   if (isProtectedControlPath(relPath)) return true;
   return false;
 }

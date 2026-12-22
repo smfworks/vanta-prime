@@ -37,6 +37,14 @@ class TestClient {
     });
   }
 
+  static connectTicket(port: number, ticket: string): Promise<TestClient> {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?ticket=${ticket}`);
+    return new Promise((resolve, reject) => {
+      ws.once("open", () => resolve(new TestClient(ws)));
+      ws.once("error", reject);
+    });
+  }
+
   rpc(method: string, params?: Record<string, unknown>): Promise<RpcResponse> {
     const id = this.nextId++;
     return new Promise((resolve) => {
@@ -165,6 +173,40 @@ describe("gateway agents RPCs", () => {
     audit.close();
   });
 
+  it("does not fall back to primary when a routed agent is disabled or missing", async () => {
+    const c = await startGateway();
+    await c.rpc("agents.create", {
+      id: "ops",
+      name: "Ops",
+      description: "Handles operations traffic.",
+      systemPrompt: "You handle operations.",
+    });
+    await c.rpc("agents.routes.set", {
+      rules: [
+        {
+          id: "ops-default",
+          priority: 1,
+          match: { default: true },
+          targetAgentId: "ops",
+          enabled: true,
+        },
+      ],
+    });
+    await c.rpc("agents.update", { id: "ops", enabled: false });
+    const disabled = await c.rpc("agent.prompt", {
+      sessionId: "route-disabled",
+      prompt: "hello",
+    });
+    expect(disabled.error?.message).toMatch(/AGENT_DISABLED/);
+
+    await c.rpc("agents.delete", { id: "ops" });
+    const missing = await c.rpc("agent.prompt", {
+      sessionId: "route-missing",
+      prompt: "hello",
+    });
+    expect(missing.error?.message).toMatch(/AGENT_NOT_FOUND/);
+  });
+
   it("fails closed when resolving a disabled or missing agent", async () => {
     const c = await startGateway();
     await c.rpc("agents.create", {
@@ -216,6 +258,25 @@ describe("gateway agents RPCs", () => {
         allowReceiveFrom: ["alpha"],
       },
     });
+
+    const ticketRes = await fetch(`http://127.0.0.1:${handle!.port}/auth/ticket`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ agentId: "alpha" }),
+    });
+    expect(ticketRes.status).toBe(200);
+    const ticketBody = (await ticketRes.json()) as { ticket: string };
+    const scoped = await TestClient.connectTicket(handle!.port, ticketBody.ticket);
+    const spoof = await scoped.rpc("agents.send", {
+      agentId: "beta",
+      toAgentId: "alpha",
+      payload: { text: "spoof" },
+    });
+    expect(spoof.error?.message).toMatch(/cannot override the bound agentId/);
+    scoped.close();
 
     const sent = await c.rpc("agents.send", {
       agentId: "alpha",

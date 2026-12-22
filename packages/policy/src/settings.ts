@@ -269,6 +269,13 @@ export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   "evidence/**",
   ".vanta/artifacts",
   ".vanta/artifacts/**",
+  "vanta.db",
+  "vanta.db*",
+  "vanta.db.anchor.json",
+  "vanta.db.checkpoint.json",
+  "*.anchor.json",
+  "*.checkpoint.json",
+  "verify/skills-provenance.json",
 ];
 
 export const VantaSecuritySettingsSchema = z.object({
@@ -347,6 +354,9 @@ export function parseSettings(
       state.approval = "ask";
     }
   }
+  parsed.blockedPathPatterns = [
+    ...new Set([...DEFAULT_BLOCKED_PATH_PATTERNS, ...parsed.blockedPathPatterns]),
+  ];
   return parsed;
 }
 

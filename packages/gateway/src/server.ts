@@ -690,6 +690,7 @@ export async function createGateway(
         assertIntegrityReady("runtime");
       },
     },
+    confinedShellBackend: false,
     onVerificationEvent: (event: VerificationEvent) => {
       broadcast("agent.verdict", { ...event });
       if (event.status === "fail" || event.status === "exhausted") {
@@ -972,6 +973,7 @@ export async function createGateway(
   });
 
   const authorizedUpgrades = new WeakSet<http.IncomingMessage>();
+  const ticketAgentIds = new WeakMap<http.IncomingMessage, string>();
 
   function originDecisionFor(req: http.IncomingMessage) {
     return evaluateOrigin(readOriginHeader(req.headers), allowedOrigins);
@@ -1107,8 +1109,28 @@ export async function createGateway(
         writeJson(res, 401, { error: "Unauthorized" }, cors);
         return;
       }
-      const issued = tickets.issue();
-      writeJson(res, 200, issued, cors);
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        let agentId: string | undefined;
+        if (chunks.length > 0) {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+              agentId?: unknown;
+            };
+            if (typeof parsed.agentId === "string" && parsed.agentId.trim()) {
+              agentId = parsed.agentId.trim();
+            }
+          } catch {
+            writeJson(res, 400, { error: "Ticket request body must be JSON." }, cors);
+            return;
+          }
+        }
+        const issued = tickets.issue(Date.now(), agentId);
+        writeJson(res, 200, issued, cors);
+      });
       return;
     }
 
@@ -1137,9 +1159,13 @@ export async function createGateway(
         url: req.url,
       });
       if (ticket !== undefined) {
-        if (!tickets.consume(ticket)) {
+        const consumed = tickets.consumeRecord(ticket);
+        if (!consumed) {
           done(false, 401, "Unauthorized");
           return;
+        }
+        if (consumed.agentId) {
+          ticketAgentIds.set(req, consumed.agentId);
         }
         authorizedUpgrades.add(req);
         done(true);
@@ -1175,9 +1201,26 @@ export async function createGateway(
     },
   });
   const connectionOrigins = new WeakMap<WebSocket, CallerOrigin>();
+  const connectionAgentIds = new WeakMap<WebSocket, string>();
 
   function originFor(ws: WebSocket): CallerOrigin {
     return connectionOrigins.get(ws) ?? "operator";
+  }
+
+  function authenticatedAgentIdFor(
+    ws: WebSocket,
+    params: Record<string, unknown>
+  ): string | undefined {
+    const bound = connectionAgentIds.get(ws);
+    const requested =
+      typeof params.agentId === "string" ? params.agentId.trim() : "";
+    if (bound) {
+      if (requested && requested !== bound) {
+        return undefined;
+      }
+      return bound;
+    }
+    return requested || undefined;
   }
 
   channelRuntime.manager = new ChannelManager({
@@ -3120,10 +3163,16 @@ export async function createGateway(
 
     "agents.send"(ws, id, params) {
       try {
-        const authenticatedAgentId =
-          typeof params.agentId === "string" ? params.agentId.trim() : "";
+        const authenticatedAgentId = authenticatedAgentIdFor(ws, params);
         if (!authenticatedAgentId) {
-          sendError(ws, id, -32602, "Authenticated agentId is required.");
+          sendError(
+            ws,
+            id,
+            -32602,
+            connectionAgentIds.has(ws)
+              ? "Agent-scoped connections cannot override the bound agentId."
+              : "Authenticated agentId is required."
+          );
           return;
         }
         const sent = agentBus.sendAs(authenticatedAgentId, params);
@@ -3176,10 +3225,16 @@ export async function createGateway(
         return;
       }
       try {
-        const ackAgentId =
-          typeof params.agentId === "string" ? params.agentId.trim() : "";
+        const ackAgentId = authenticatedAgentIdFor(ws, params);
         if (!ackAgentId) {
-          sendError(ws, id, -32602, "Authenticated agentId is required.");
+          sendError(
+            ws,
+            id,
+            -32602,
+            connectionAgentIds.has(ws)
+              ? "Agent-scoped connections cannot override the bound agentId."
+              : "Authenticated agentId is required."
+          );
           return;
         }
         sendResult(ws, id, agentBus.ack(messageId, { agentId: ackAgentId }));
@@ -4148,16 +4203,22 @@ export async function createGateway(
         return;
       }
       const sessionId = parsedSession.sessionId;
-      const promptProfile = resolvePromptAgent({
-        store: agentStore,
-        router: agentRouter,
-        workspaceRoot,
-        origin: originFor(ws),
-        agentId: typeof params.agentId === "string" ? params.agentId.trim() : undefined,
-        topic: typeof params.topic === "string" ? params.topic : undefined,
-        intent: typeof params.intent === "string" ? params.intent : undefined,
-        text: prompt,
-      });
+      let promptProfile;
+      try {
+        promptProfile = resolvePromptAgent({
+          store: agentStore,
+          router: agentRouter,
+          workspaceRoot,
+          origin: originFor(ws),
+          agentId: typeof params.agentId === "string" ? params.agentId.trim() : undefined,
+          topic: typeof params.topic === "string" ? params.topic : undefined,
+          intent: typeof params.intent === "string" ? params.intent : undefined,
+          text: prompt,
+        });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agent.prompt routing failed.");
+        return;
+      }
       const agentId = originFor(ws);
       const promptContext = contextForProfile({
         store: agentStore,
@@ -4800,6 +4861,7 @@ export async function createGateway(
           audit,
           sessionId: "gateway",
           agentId: originFor(ws),
+          workspaceRoot,
         });
         if (!report.dryRun && report.imported.length > 0) {
           await skills.reloadIndex();
@@ -5650,6 +5712,10 @@ export async function createGateway(
         callerHeader: req.headers[ACP_CALLER_HEADER],
       })
     );
+    const boundAgentId = ticketAgentIds.get(req);
+    if (boundAgentId) {
+      connectionAgentIds.set(ws, boundAgentId);
+    }
     clients.add(ws);
 
     ws.on("close", () => {

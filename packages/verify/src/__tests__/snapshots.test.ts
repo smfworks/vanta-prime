@@ -204,6 +204,8 @@ describe("SnapshotStore", () => {
     fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite"), "sqlite-before");
     fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-wal"), "wal-before");
     fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-shm"), "shm-before");
+    fs.writeFileSync(path.join(workspace, "notes.db"), "user-db-before");
+    fs.writeFileSync(path.join(workspace, "user.checkpoint.json"), '{"rev":1}\n');
 
     const checkpoint = store.takeWorkspaceCheckpoint({
       sessionId: "s1",
@@ -217,8 +219,12 @@ describe("SnapshotStore", () => {
     expect(captured).not.toContain("workflows/runs.sqlite");
     expect(captured).not.toContain("workflows/runs.sqlite-wal");
     expect(captured).not.toContain("workflows/runs.sqlite-shm");
+    expect(captured).toContain("notes.db");
+    expect(captured).toContain("user.checkpoint.json");
 
     fs.writeFileSync(path.join(workspace, "note.txt"), "after-round-2\n");
+    fs.writeFileSync(path.join(workspace, "notes.db"), "user-db-after");
+    fs.writeFileSync(path.join(workspace, "user.checkpoint.json"), '{"rev":2}\n');
     fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite"), "sqlite-live");
     fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-wal"), "wal-live");
     fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-shm"), "shm-live");
@@ -253,5 +259,7 @@ describe("SnapshotStore", () => {
     expect(fs.readFileSync(path.join(workspace, "workflows", "runs.sqlite-shm"), "utf8")).toBe(
       "shm-live"
     );
+    expect(fs.readFileSync(path.join(workspace, "notes.db"), "utf8")).toBe("user-db-before");
+    expect(fs.readFileSync(path.join(workspace, "user.checkpoint.json"), "utf8")).toBe('{"rev":1}\n');
   });
 });

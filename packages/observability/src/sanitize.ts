@@ -6,8 +6,27 @@ import {
   MAX_ATTRIBUTE_STRING,
 } from "./schema.js";
 
-const SECRET_KEY =
-  /(?:secret|token|password|passwd|authorization|api[_-]?key|private[_-]?key|credential|cookie|key|auth|session|signature|dsn)/i;
+const SECRET_KEYS = new Set([
+  "secret",
+  "token",
+  "password",
+  "passwd",
+  "authorization",
+  "auth",
+  "session",
+  "sessiontoken",
+  "signature",
+  "dsn",
+  "key",
+  "apikey",
+  "privatekey",
+  "credential",
+  "cookie",
+]);
+
+function isSecretKey(key: string): boolean {
+  return SECRET_KEYS.has(key.replace(/[_-]/g, "").toLowerCase());
+}
 const BINARY_KEY = /(bytes|binary|buffer|image|base64|data[_-]?uri|blob)/i;
 const DATA_URI = /^data:[a-z0-9.+/-]+;base64,/i;
 
@@ -51,7 +70,7 @@ function sanitizeValue(value: unknown, depth: number): unknown {
       if (key === "__proto__" || key === "constructor" || key === "prototype") {
         continue;
       }
-      if (SECRET_KEY.test(key) || BINARY_KEY.test(key)) {
+      if (isSecretKey(key) || BINARY_KEY.test(key)) {
         out[key] = "[redacted]";
         continue;
       }

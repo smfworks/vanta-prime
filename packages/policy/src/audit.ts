@@ -47,6 +47,7 @@ interface AuditAnchor {
   headHash: string;
   rowCount: number;
   lastCheckpointId: number;
+  legacyWatermarkId: number;
 }
 
 interface AuditCheckpoint {
@@ -139,7 +140,14 @@ function computeLegacyEntryHash(
 
 function writeOwnerOnly(filePath: string, contents: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, contents, { mode: 0o600 });
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tempPath, contents, { mode: 0o600 });
+  try {
+    fs.chmodSync(tempPath, 0o600);
+  } catch {
+    // best-effort on filesystems without POSIX permissions
+  }
+  fs.renameSync(tempPath, filePath);
   try {
     fs.chmodSync(filePath, 0o600);
   } catch {
@@ -171,6 +179,7 @@ export class AuditLog {
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.initSchema();
+    this.bootstrapAnchorIfNeeded();
   }
 
   private initSchema(): void {
@@ -251,8 +260,104 @@ export class AuditLog {
     writeOwnerOnly(this.checkpointPath, `${JSON.stringify(checkpoint)}\n`);
   }
 
+  private rowFields(row: AuditSqlRow): {
+    timestamp: string;
+    sessionId: string;
+    agentId: string;
+    toolName: string;
+    hookId: string;
+    outcome: string;
+    code: string | null;
+    reason: string | null;
+    evidenceSha256?: string | null;
+  } {
+    return {
+      timestamp: row.timestamp,
+      sessionId: row.session_id,
+      agentId: row.agent_id,
+      toolName: row.tool_name,
+      hookId: row.hook_id,
+      outcome: row.outcome,
+      code: row.code,
+      reason: row.reason,
+      evidenceSha256: row.evidence_sha256,
+    };
+  }
+
+  private hashMatches(
+    row: AuditSqlRow,
+    allowLegacy: boolean
+  ): boolean {
+    const fields = this.rowFields(row);
+    const expected = computeEntryHash(row.prev_hash, { id: row.id, ...fields });
+    if (expected === row.entry_hash) return true;
+    if (!allowLegacy) return false;
+    return computeLegacyEntryHash(row.prev_hash, fields) === row.entry_hash;
+  }
+
+  private walkChain(
+    rows: AuditSqlRow[],
+    legacyWatermarkId: number
+  ): { ok: boolean; brokenAt?: number } {
+    let prev = GENESIS_HASH;
+    for (const row of rows) {
+      if (row.prev_hash !== prev) {
+        return { ok: false, brokenAt: row.id };
+      }
+      if (!this.hashMatches(row, row.id <= legacyWatermarkId)) {
+        return { ok: false, brokenAt: row.id };
+      }
+      prev = row.entry_hash;
+    }
+    return { ok: true };
+  }
+
+  private inferLegacyWatermark(rows: AuditSqlRow[]): number {
+    let watermark = 0;
+    for (const row of rows) {
+      const fields = this.rowFields(row);
+      const expected = computeEntryHash(row.prev_hash, { id: row.id, ...fields });
+      if (expected === row.entry_hash) continue;
+      if (computeLegacyEntryHash(row.prev_hash, fields) === row.entry_hash) {
+        watermark = Math.max(watermark, row.id);
+      }
+    }
+    return watermark;
+  }
+
+  private bootstrapAnchorIfNeeded(): void {
+    if (!this.persistFiles) return;
+    const existing = this.readAnchor();
+    const rows = this.db
+      .prepare("SELECT * FROM audit_events ORDER BY id ASC")
+      .all() as AuditSqlRow[];
+    if (existing) {
+      if (typeof existing.legacyWatermarkId !== "number") {
+        const inferred = this.inferLegacyWatermark(rows);
+        this.persistAnchor({
+          headHash: existing.headHash,
+          rowCount: existing.rowCount,
+          lastCheckpointId: existing.lastCheckpointId,
+          legacyWatermarkId: inferred,
+        });
+      }
+      return;
+    }
+    if (rows.length === 0) return;
+    const watermark = rows[rows.length - 1]!.id;
+    const walked = this.walkChain(rows, watermark);
+    if (!walked.ok) return;
+    const last = rows[rows.length - 1]!;
+    this.persistAnchor({
+      headHash: last.entry_hash,
+      rowCount: rows.length,
+      lastCheckpointId: 0,
+      legacyWatermarkId: watermark,
+    });
+  }
+
   append(event: AuditEventInput): AuditEventRow {
-    const appendTxn = this.db.transaction((): AuditEventRow => {
+    const appendTxn = this.db.transaction(() => {
       const timestamp = new Date().toISOString();
       const prevHash = this.lastHash();
       const id = this.nextId();
@@ -296,20 +401,9 @@ export class AuditLog {
       const countRow = this.db
         .prepare("SELECT COUNT(*) AS count FROM audit_events")
         .get() as { count: number };
+      const previousAnchor = this.readAnchor();
       const lastCheckpointId =
-        id % CHECKPOINT_INTERVAL === 0 ? id : (this.readAnchor()?.lastCheckpointId ?? 0);
-      if (id % CHECKPOINT_INTERVAL === 0) {
-        this.persistCheckpoint({
-          id,
-          headHash: entryHash,
-          rowCount: countRow.count,
-        });
-      }
-      this.persistAnchor({
-        headHash: entryHash,
-        rowCount: countRow.count,
-        lastCheckpointId,
-      });
+        id % CHECKPOINT_INTERVAL === 0 ? id : (previousAnchor?.lastCheckpointId ?? 0);
 
       return {
         id,
@@ -318,10 +412,41 @@ export class AuditLog {
         evidenceSha256: evidenceSha256 ?? undefined,
         prevHash,
         entryHash,
+        rowCount: countRow.count,
+        lastCheckpointId,
+        writeCheckpoint: id % CHECKPOINT_INTERVAL === 0,
+        legacyWatermarkId: previousAnchor?.legacyWatermarkId ?? 0,
       };
     });
 
-    return appendTxn();
+    const committed = appendTxn();
+    if (committed.writeCheckpoint) {
+      this.persistCheckpoint({
+        id: committed.id,
+        headHash: committed.entryHash,
+        rowCount: committed.rowCount,
+      });
+    }
+    this.persistAnchor({
+      headHash: committed.entryHash,
+      rowCount: committed.rowCount,
+      lastCheckpointId: committed.lastCheckpointId,
+      legacyWatermarkId: committed.legacyWatermarkId,
+    });
+    return {
+      id: committed.id,
+      timestamp: committed.timestamp,
+      sessionId: committed.sessionId,
+      agentId: committed.agentId,
+      toolName: committed.toolName,
+      hookId: committed.hookId,
+      outcome: committed.outcome,
+      code: committed.code,
+      reason: committed.reason,
+      evidenceSha256: committed.evidenceSha256,
+      prevHash: committed.prevHash,
+      entryHash: committed.entryHash,
+    };
   }
 
   tail(limit = 50): AuditEventRow[] {
@@ -380,28 +505,9 @@ export class AuditLog {
       }
     }
 
-    let prev = GENESIS_HASH;
-    for (const row of rows) {
-      if (row.prev_hash !== prev) {
-        return { ok: false, count: rows.length, brokenAt: row.id };
-      }
-      const fields = {
-        timestamp: row.timestamp,
-        sessionId: row.session_id,
-        agentId: row.agent_id,
-        toolName: row.tool_name,
-        hookId: row.hook_id,
-        outcome: row.outcome,
-        code: row.code,
-        reason: row.reason,
-        evidenceSha256: row.evidence_sha256,
-      };
-      const expected = computeEntryHash(row.prev_hash, { id: row.id, ...fields });
-      const legacy = computeLegacyEntryHash(row.prev_hash, fields);
-      if (expected !== row.entry_hash && legacy !== row.entry_hash) {
-        return { ok: false, count: rows.length, brokenAt: row.id };
-      }
-      prev = row.entry_hash;
+    const walked = this.walkChain(rows, anchor.legacyWatermarkId ?? 0);
+    if (!walked.ok) {
+      return { ok: false, count: rows.length, brokenAt: walked.brokenAt };
     }
     return { ok: true, count: rows.length };
   }

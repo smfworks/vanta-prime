@@ -147,6 +147,59 @@ describe("signed index and provenance ratchets", () => {
     );
   });
 
+  it("fails closed when an imported provenance sidecar is deleted", async () => {
+    const source = path.join(dir, "library");
+    writeSkill(source, "release-notes");
+    const target = path.join(dir, "skills");
+    const report = await importSkillLibrary(source, target, {
+      audit,
+      requireSignedIndex: false,
+    });
+    expect(report.ok).toBe(true);
+    fs.rmSync(path.join(target, "release-notes", ".vanta-provenance.json"));
+    fs.appendFileSync(path.join(target, "release-notes", "SKILL.md"), "\ntampered after sidecar deletion\n");
+    const registry = new SkillRegistry(dir, new PolicyEngine(loadDefaultSettings(dir), { audit }));
+    await registry.reloadIndex();
+    expect(
+      registry.listInvalidSkills().some((skill) =>
+        skill.errors.some((error) => error.includes(SKILL_PROVENANCE_TAMPERED))
+      )
+    ).toBe(true);
+    await expect(registry.loadSkill("release-notes")).rejects.toThrow(
+      /SKILL_PROVENANCE_TAMPERED|Skill not found/
+    );
+  });
+
+  it("fails closed when sidecar and skill files are rewritten together", async () => {
+    const source = path.join(dir, "library");
+    const skillDir = writeSkill(source, "release-notes");
+    const target = path.join(dir, "skills");
+    const report = await importSkillLibrary(source, target, {
+      audit,
+      requireSignedIndex: false,
+    });
+    expect(report.ok).toBe(true);
+    const imported = path.join(target, "release-notes");
+    fs.writeFileSync(path.join(imported, "SKILL.md"), `${fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8")}\nforged\n`);
+    fs.writeFileSync(
+      path.join(imported, ".vanta-provenance.json"),
+      `${JSON.stringify({
+        importedAt: "2026-12-22T00:00:00.000Z",
+        sourcePath: skillDir,
+        sha256: digestSkillDirectory(imported),
+        declaredCapabilities: [],
+        importerVersion: "0.1.0",
+      })}\n`
+    );
+    const registry = new SkillRegistry(dir, new PolicyEngine(loadDefaultSettings(dir), { audit }));
+    await registry.reloadIndex();
+    expect(
+      registry.listInvalidSkills().some((skill) =>
+        skill.errors.some((error) => error.includes(SKILL_PROVENANCE_TAMPERED))
+      )
+    ).toBe(true);
+  });
+
   it("rejects a symlink that points at an ancestor directory", async () => {
     const source = path.join(dir, "library");
     const skillDir = writeSkill(source, "release-notes");

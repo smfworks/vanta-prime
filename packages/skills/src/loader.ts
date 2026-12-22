@@ -33,6 +33,10 @@ import {
   SKILL_PROVENANCE_FILENAME,
   digestSkillDirectory,
 } from "./importLibrary.js";
+import {
+  defaultProvenanceLedgerPath,
+  readProvenanceLedger,
+} from "./provenanceLedger.js";
 
 export const SKILL_PROVENANCE_TAMPERED = "SKILL_PROVENANCE_TAMPERED";
 
@@ -46,20 +50,35 @@ export class SkillLoadError extends Error {
   }
 }
 
-async function verifySkillProvenance(skillDir: string): Promise<void> {
+async function verifySkillProvenance(
+  skillDir: string,
+  workspaceRoot: string,
+  skillName: string
+): Promise<void> {
   const sidecarPath = path.join(skillDir, SKILL_PROVENANCE_FILENAME);
+  let sidecarPresent = false;
   try {
     await fs.access(sidecarPath);
+    sidecarPresent = true;
   } catch {
+    sidecarPresent = false;
+  }
+  const ledger = readProvenanceLedger(defaultProvenanceLedgerPath(workspaceRoot));
+  const entry = ledger.skills[skillName];
+  if (!entry && !sidecarPresent) {
     return;
   }
-  const raw = JSON.parse(await fs.readFile(sidecarPath, "utf8")) as unknown;
-  const sidecar = parseSkillProvenanceSidecar(raw);
-  const actual = digestSkillDirectory(skillDir);
-  if (actual.toLowerCase() !== sidecar.sha256.toLowerCase()) {
+  if (!entry) {
     throw new SkillLoadError(
       SKILL_PROVENANCE_TAMPERED,
-      `SKILL_PROVENANCE_TAMPERED: skill files in '${skillDir}' no longer match the imported provenance digest.`
+      `SKILL_PROVENANCE_TAMPERED: imported skill '${skillName}' is missing a gateway provenance ledger entry.`
+    );
+  }
+  const actual = digestSkillDirectory(skillDir);
+  if (actual.toLowerCase() !== entry.sha256.toLowerCase()) {
+    throw new SkillLoadError(
+      SKILL_PROVENANCE_TAMPERED,
+      `SKILL_PROVENANCE_TAMPERED: skill files in '${skillDir}' no longer match the gateway provenance ledger.`
     );
   }
 }
@@ -268,7 +287,7 @@ export class SkillRegistry {
           continue;
         }
         try {
-          await verifySkillProvenance(skillDir);
+          await verifySkillProvenance(skillDir, this.workspaceRoot, validated.frontmatter.name);
         } catch (err: unknown) {
           invalid.push({
             name: folderName,
@@ -392,7 +411,7 @@ export class SkillRegistry {
       throw new Error(`Skill not found: '${name}'`);
     }
     try {
-      await verifySkillProvenance(summary.dirPath);
+      await verifySkillProvenance(summary.dirPath, this.workspaceRoot, name);
     } catch (err: unknown) {
       this.policy.getAuditLog()?.append({
         sessionId: "skills",

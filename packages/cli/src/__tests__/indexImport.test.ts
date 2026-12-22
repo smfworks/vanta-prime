@@ -191,4 +191,22 @@ Write a short summary.
       fs.existsSync(path.join(home, "workspace", "skills", "release-notes", "SKILL.md"))
     ).toBe(true);
   });
+
+  it("rejects an unsigned index envelope by default", () => {
+    const home = makeHome();
+    expect(runCli(["init"], home).status).toBe(0);
+    const envelopePath = path.join(home, "unsigned.json");
+    fs.writeFileSync(
+      envelopePath,
+      JSON.stringify({
+        version: 1,
+        indexId: "unsigned-index",
+        publishedAt: "2026-12-22T00:00:00.000Z",
+        entries: [],
+      })
+    );
+    const verified = runCli(["index", "verify", envelopePath, "--json"], home);
+    expect(verified.status).not.toBe(0);
+    expect(`${verified.stdout}\n${verified.stderr}`).toMatch(/INDEX_SIGNATURE_INVALID/);
+  });
 });

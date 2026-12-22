@@ -24,9 +24,12 @@ Out of scope for this internal pass: network attackers beyond the existing loopb
 ### Live multi-agent isolation and relay non-escalation
 
 - Every live `AgentRuntime.runTurn` call requires a typed `AgentContext` with `agentId`, profile workspace, allowed skills, capability grants, and optional relay context. There is no `"primary"` fallback default.
-- `agent.prompt`, cron execution, routed channel turns, and queued agent-to-agent relay consumption resolve an `AgentProfile` through `AgentProfileStore` / `AgentRouter` before constructing that context.
-- The live tool hook calls `evaluateAgentCapability`, or `evaluateAgentRelayedCapability` for relayed turns, then `assertAgentWorkspacePath` for filesystem and shell path arguments rooted at `profile.workspaceRoot`, and `assertAgentSkill` before loading a skill.
+- `agent.prompt`, cron execution, routed channel turns, and queued agent-to-agent relay consumption resolve an `AgentProfile` through `AgentProfileStore` / `AgentRouter` before constructing that context. Router fallback to `"primary"` happens only for `NO_MATCHING_ROUTE`. `AGENT_DISABLED`, `AGENT_NOT_FOUND`, and other router errors fail closed.
+- Inbound channel messages and relayed agent messages automatically start a routed agent turn. Those turns still require a resolved `AgentContext` and the same isolation and relay-capability intersection as an operator prompt.
+- The live tool hook calls `evaluateAgentCapability`, or `evaluateAgentRelayedCapability` for relayed turns, then `assertAgentWorkspacePath` for filesystem path arguments rooted at `profile.workspaceRoot`, and `assertAgentSkill` before loading a skill.
+- Isolated agents cannot run `shell_exec` on an unsandboxed host shell. The runtime forces `cwd` to `profile.workspaceRoot` and denies the call with `AGENT_SHELL_SANDBOX_REQUIRED` unless a workspace-confined sandbox backend is active.
 - Relayed turns never inherit the sender's grants, never escalate beyond the target grant ∩ global policy ∩ `allowedRelayCapabilities`, and never convert `ask` into `allow`.
+- `agents.send` and `agents.messages.ack` bind identity to the connection. An operator-token connection is the authenticated operator acting on behalf of the requested `agentId`. An agent-scoped session ticket binds that connection to one agent and cannot override it.
 
 Evidence: `packages/runtime/src/runtime.ts`, `packages/runtime/src/agentContext.ts`, `packages/gateway/src/agentTurn.ts`, `packages/agents/src/isolation.ts`, `packages/gateway/src/__tests__/phase7-exit.test.ts`.
 
@@ -60,6 +63,8 @@ Evidence: `packages/policy/src/settings.ts`, `packages/gateway/src/server.ts`, `
 - `skills.requireSignedIndex` defaults to `true`.
 - `verifySignedIndex` is the only constructor of branded `VerifiedIndexEntry` values. Import requires a verified entry whose `sha256` matches `digestFiles(collected)`.
 - Missing or stripped signatures fail closed with `INDEX_SIGNATURE_INVALID`. Callers cannot bypass verification by omitting signature fields while signed-index mode is enabled.
+- CLI `vanta index verify` requires a signed envelope by default; `--allow-unsigned` is the explicit opt-out.
+- Imported skill digests are stored in the gateway-owned `verify/skills-provenance.json` ledger (mode `0600`). Load fails closed when that ledger entry is missing or the on-disk digest differs, even if `.vanta-provenance.json` is deleted or rewritten.
 - Canonical signed bytes are prefixed with `vanta-prime/signed-index/v1\n`. Prototype keys `__proto__`, `constructor`, and `prototype` are rejected, not stripped, with `INDEX_PAYLOAD_INVALID` ("reject, don't strip").
 - The skill loader re-verifies `.vanta-provenance.json` digests on load and rejects post-import tampering with `SKILL_PROVENANCE_TAMPERED`.
 - Strict risk scanning defaults to `true` unless the caller passes `strict: false`.
@@ -90,9 +95,11 @@ Evidence: `packages/observability/src/allowlist.ts`, `packages/observability/src
 ### Audit chain, external anchor, and checkpoints
 
 - Each audit entry hash includes the row `id`.
-- After append, the gateway audit log writes an external anchor file (head hash, row count, last checkpoint id) with mode `0600`, plus periodic checkpoints.
+- After append, the SQLite transaction commits first. The gateway then writes the external anchor with an atomic temp-file rename and mode `0600`, plus periodic checkpoints.
+- On first boot, an existing database with rows and no anchor verifies the current chain and bootstraps the anchor, recording `legacyWatermarkId` so legacy hashes are accepted only for rows at or below that watermark.
 - `verifyChain()` walks forward from the last valid checkpoint and checks the external anchor, so deleting trailing rows or rewriting the SQLite database fails closed.
-- Workspace checkpoints skip live database files and audit anchor/checkpoint sidecars so `persistent.rollback` cannot rewind the hash-chain anchor or restore SQLite WAL files under an open connection.
+- Default blocked path patterns include `vanta.db*` and audit anchor/checkpoint sidecars so a workspace write cannot tamper with the audit database.
+- Workspace checkpoints skip exact gateway-owned control-plane paths (`vanta.db*`, audit sidecars, `workflows/runs.sqlite*`, and the provenance ledger) so `persistent.rollback` cannot rewind those files. User `*.db` and `*.checkpoint.json` files remain in the checkpoint set.
 
 Evidence: `packages/policy/src/audit.ts`, `packages/gateway/src/integrity.ts`, `packages/gateway/src/__tests__/security-review-1.0.test.ts`.
 

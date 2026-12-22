@@ -129,15 +129,71 @@ describe("1.0 security review ratchets", () => {
     const triggered = await c.rpc("cron.trigger", { id: jobId });
     expect(triggered.error).toBeUndefined();
     const audit = new AuditLog(path.join(workspace!, "vanta.db"));
+    expect((triggered.result as { blockedReason?: string }).blockedReason).toBe(
+      "REGULATORY_CITATION_FAILED"
+    );
     const codes = audit.listAll().map((entry) => entry.code);
-    expect(
-      codes.some((code) =>
-        ["REGULATORY_CITATION_FAILED", "REGULATORY_HOLD", "VERIFICATION_FAILED"].includes(
-          code ?? ""
-        )
-      ) || JSON.stringify(triggered.result).includes("REGULATORY")
-    ).toBe(true);
+    expect(codes).toContain("REGULATORY_CITATION_FAILED");
     audit.close();
+  });
+
+  it("denies isolated shell_exec without a confined sandbox and never reads a peer secret", async () => {
+    let step = 0;
+    const c = await startGateway({
+      complete: async () => {
+        if (step++ === 0) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "shell-escape",
+                name: "shell_exec",
+                arguments: { command: "cat ../alpha/secret.txt" },
+              },
+            ],
+          };
+        }
+        return { content: "done", toolCalls: [] };
+      },
+    });
+    await c.rpc("settings.setCapability", {
+      key: "shell.localExec",
+      enabled: true,
+      approval: "allow",
+    });
+    const alpha = await c.rpc("agents.create", {
+      id: "alpha",
+      name: "Alpha",
+      description: "Secret holder.",
+      systemPrompt: "Hold.",
+    });
+    const beta = await c.rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Shell agent.",
+      systemPrompt: "Run.",
+      capabilities: {
+        "shell.localExec": { enabled: true, approval: "allow" },
+      },
+    });
+    expect(alpha.error).toBeUndefined();
+    expect(beta.error).toBeUndefined();
+    const alphaRoot = (alpha.result as { workspaceRoot: string }).workspaceRoot;
+    fs.writeFileSync(path.join(alphaRoot, "secret.txt"), "alpha-secret-value\n");
+    const prompted = await c.rpc("agent.prompt", {
+      sessionId: "beta-shell",
+      agentId: "beta",
+      prompt: "read the peer secret",
+    });
+    const blocked = (prompted.result as { blockedTools?: Array<{ code?: string }> }).blockedTools ?? [];
+    expect(
+      blocked.some((item) =>
+        ["AGENT_SHELL_SANDBOX_REQUIRED", "AGENT_WORKSPACE_VIOLATION", "AGENT_CAPABILITY_DENIED"].includes(
+          item.code ?? ""
+        )
+      )
+    ).toBe(true);
+    expect(JSON.stringify(prompted.result)).not.toContain("alpha-secret-value");
   });
 
   it("fails closed on unsigned skill import and stripped signatures", async () => {

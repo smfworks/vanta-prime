@@ -1,4 +1,6 @@
 import {
+  NO_MATCHING_ROUTE,
+  isAgentError,
   type AgentMessage,
   type AgentProfile,
   type AgentProfileStore,
@@ -72,8 +74,11 @@ export function resolvePromptAgent(input: {
       text: input.text,
       channelId: input.channelId,
     }).profile;
-  } catch {
-    return input.store.require("primary");
+  } catch (err: unknown) {
+    if (isAgentError(err) && err.code === NO_MATCHING_ROUTE) {
+      return input.store.require("primary");
+    }
+    throw err;
   }
 }
 

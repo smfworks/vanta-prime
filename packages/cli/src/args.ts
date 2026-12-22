@@ -84,7 +84,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     dryRun: false,
     strict: true,
     overwrite: false,
-    requireSigned: false,
+    requireSigned: true,
     artifact: [],
   };
   const positional: string[] = [];
@@ -415,6 +415,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.requireSigned = true;
       continue;
     }
+    if (arg === "--allow-unsigned" || arg === "--no-require-signed") {
+      flags.requireSigned = false;
+      continue;
+    }
     if (arg === "--artifact") {
       flags.artifact.push(takeValue(argv, i, "--artifact"));
       i += 1;
@@ -561,7 +565,7 @@ Commands:
   index keygen         Generate an Ed25519 index signing key and trust it
   index keys           List, add, or revoke trusted index public keys
   index sign <file>    Sign a skill/plugin index payload
-  index verify <file>  Verify a signed skill/plugin index
+  index verify <file>  Verify a signed skill/plugin index (unsigned envelopes fail unless --allow-unsigned)
   plugins init <dir>   Scaffold a new plugin directory
   plugins list         List installed plugins
   plugins inspect <id> Inspect an installed plugin

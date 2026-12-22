@@ -95,6 +95,7 @@ export async function cmdSkillsImport(
       audit,
       sessionId: "cli",
       agentId: "operator",
+      workspaceRoot: layout.workspace,
     });
     if (flags.json) {
       printJson(report);

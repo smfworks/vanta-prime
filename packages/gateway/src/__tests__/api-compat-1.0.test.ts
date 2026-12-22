@@ -133,31 +133,52 @@ describe("1.0 API compatibility", () => {
     }
   });
 
-  it("matches the golden contract snapshot for required params and denial codes", () => {
+  it("matches the golden contract snapshot for required params and denial codes", async () => {
+    const c = await startGateway();
+    const observed = {
+      "agent.prompt": await c.rpc("agent.prompt", {}),
+      "agents.send": await c.rpc("agents.send", {}),
+      "agents.messages.ack": await c.rpc("agents.messages.ack", {}),
+      "skills.import": await c.rpc("skills.import", {}),
+      "index.verify": await c.rpc("index.verify", {}),
+      "cron.create": await c.rpc("cron.create", {}),
+    };
     const snapshot = {
-      "agent.prompt": { required: ["prompt"], denialCodes: ["INTEGRITY_LOCKDOWN"] },
+      "agent.prompt": {
+        required: ["prompt"],
+        invalid: observed["agent.prompt"].error,
+      },
       "agents.send": {
         required: ["agentId", "toAgentId", "payload"],
-        denialCodes: ["AGENT_ORIGIN_SPOOF_DENIED", "AGENT_MESSAGING_DENIED"],
+        invalid: observed["agents.send"].error,
       },
       "agents.messages.ack": {
         required: ["id", "agentId"],
-        denialCodes: ["AGENT_MESSAGING_DENIED"],
+        invalid: observed["agents.messages.ack"].error,
       },
       "skills.import": {
         required: ["sourceDir"],
-        denialCodes: ["INDEX_SIGNATURE_INVALID", "SKILL_IMPORT_PATH_ESCAPE"],
+        invalid: observed["skills.import"].error,
       },
       "index.verify": {
         required: ["envelope"],
-        denialCodes: ["INDEX_SIGNATURE_INVALID", "INDEX_PAYLOAD_INVALID"],
+        invalid: observed["index.verify"].error ?? observed["index.verify"].result,
       },
       "cron.create": {
         required: ["name", "cronExpr", "prompt"],
-        denialCodes: ["CAPABILITY_DISABLED"],
+        invalid: observed["cron.create"].error,
       },
     };
-    expect(snapshot["agents.send"]?.required).toContain("agentId");
+    expect(snapshot["agent.prompt"]?.invalid?.message).toMatch(/prompt is required/);
+    expect(snapshot["agents.send"]?.invalid?.message).toMatch(/Authenticated agentId is required/);
+    expect(snapshot["agents.messages.ack"]?.invalid?.message).toMatch(/id is required/);
+    expect(snapshot["skills.import"]?.invalid?.message).toMatch(/sourceDir is required/);
+    expect(JSON.stringify(snapshot["index.verify"]?.invalid)).toMatch(
+      /INDEX_SIGNATURE_INVALID|INDEX_PAYLOAD_INVALID|envelope/
+    );
+    expect(snapshot["cron.create"]?.invalid?.message).toMatch(
+      /CAPABILITY_DISABLED|name|cronExpr|prompt|scheduler/
+    );
     expect(Object.keys(snapshot).every((method) => FROZEN_RPC_METHODS_V1.includes(method as never))).toBe(
       true
     );

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  AGENT_SHELL_SANDBOX_REQUIRED,
   assertAgentSkill,
   assertAgentWorkspacePath,
   evaluateAgentCapability,
@@ -136,6 +137,12 @@ export interface RuntimeConfig {
    * before write-class tools execute. Throw or reject to fail closed.
    */
   integrityGuard?: IntegrityGuard;
+  /**
+   * True only when shell execution is confined to the active workspace by a
+   * sandbox or container backend. Isolated agents cannot use an unsandboxed
+   * host shell.
+   */
+  confinedShellBackend?: boolean;
 }
 
 export const WRITE_CLASS_TOOLS = new Set([
@@ -999,6 +1006,13 @@ export class AgentRuntime {
   ): { code: string; reason: string } | null {
     const context = params.agentContext;
     if (!context.isolate) return null;
+    if (toolName === "shell_exec" && this.cfg.confinedShellBackend !== true) {
+      return {
+        code: AGENT_SHELL_SANDBOX_REQUIRED,
+        reason:
+          "AGENT_SHELL_SANDBOX_REQUIRED: isolated agents cannot run shell_exec without a workspace-confined sandbox backend.",
+      };
+    }
     try {
       if (toolName === "skill_load" || toolName === "skill_resource_read") {
         const skillId =
@@ -1053,6 +1067,19 @@ export class AgentRuntime {
       out[key] = path.relative(context.backendWorkspaceRoot, resolved) || ".";
     }
     return out;
+  }
+
+  private confineIsolatedShellArgs(
+    params: RunTurnParams,
+    toolName: string,
+    args: Record<string, unknown>
+  ): Record<string, unknown> {
+    const context = params.agentContext;
+    if (!context.isolate || toolName !== "shell_exec") return args;
+    return {
+      ...args,
+      cwd: path.relative(context.backendWorkspaceRoot, context.workspaceRoot) || ".",
+    };
   }
 
   private async handleToolCall(
@@ -1435,7 +1462,11 @@ export class AgentRuntime {
         argsSha256: executeArgs.proposal?.argsSha256,
         verificationTicket: executeArgs.ticket,
       };
-      const rewrittenArgs = this.rewriteAgentToolPaths(params, executeArgs.args);
+      const rewrittenArgs = this.confineIsolatedShellArgs(
+        params,
+        tool.name,
+        this.rewriteAgentToolPaths(params, executeArgs.args)
+      );
       const rawResult = await tool.execute(rewrittenArgs, executeCtx);
       const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       if (executeArgs.proposal && this.cfg.verifier) {

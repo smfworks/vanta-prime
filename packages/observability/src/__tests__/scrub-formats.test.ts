@@ -38,4 +38,31 @@ describe("secret scrubbing formats", () => {
     expect(sanitized.signature).toBe("[redacted]");
     expect(sanitized.dsn).toBe("[redacted]");
   });
+
+  it("keeps benign identifiers readable while redacting secret keys", () => {
+    const sanitized = sanitizeAttributes({
+      sessionId: "sess-1",
+      keyId: "ops-1",
+      session: "secret-session",
+      sessionToken: "secret-token",
+      apiKey: "secret-api",
+      privateKey: "secret-private",
+      key: "secret-key",
+      auth: "secret-auth",
+      authorization: "secret-authorization",
+      signature: "secret-signature",
+      dsn: "secret-dsn",
+    });
+    expect(sanitized.sessionId).toBe("sess-1");
+    expect(sanitized.keyId).toBe("ops-1");
+    expect(sanitized.session).toBe("[redacted]");
+    expect(sanitized.sessionToken).toBe("[redacted]");
+    expect(sanitized.apiKey).toBe("[redacted]");
+    expect(sanitized.privateKey).toBe("[redacted]");
+    expect(sanitized.key).toBe("[redacted]");
+    expect(sanitized.auth).toBe("[redacted]");
+    expect(sanitized.authorization).toBe("[redacted]");
+    expect(sanitized.signature).toBe("[redacted]");
+    expect(sanitized.dsn).toBe("[redacted]");
+  });
 });
