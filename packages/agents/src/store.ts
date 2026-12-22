@@ -1,0 +1,385 @@
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+import type { AuditLog } from "@vanta-prime/policy";
+import {
+  AGENT_NOT_FOUND,
+  AGENT_PROFILE_CREATED,
+  AGENT_PROFILE_DELETED,
+  AGENT_PROFILE_DISABLED,
+  AGENT_PROFILE_ENABLED,
+  AGENT_PROFILE_EXISTS,
+  AGENT_PROFILE_INVALID,
+  AGENT_PROFILE_UPDATED,
+  AGENT_ROUTE_INVALID,
+  AGENT_ROUTE_SET,
+  AgentError,
+} from "./errors.js";
+import { prepareAgentWorkspace } from "./paths.js";
+import {
+  normalizeAgentCapabilities,
+  parseAgentProfileInput,
+  parseAgentProfilePatch,
+  parseRoutingRule,
+  type AgentProfile,
+  type AgentProfileInput,
+  type AgentProfilePatch,
+  type RoutingRule,
+} from "./schema.js";
+
+export interface AgentProfileStoreOptions {
+  workspaceRoot: string;
+  dbPath?: string;
+  audit?: AuditLog;
+}
+
+interface ProfileRow {
+  id: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  model_json: string | null;
+  skills_json: string;
+  capabilities_json: string;
+  workspace_root: string;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RuleRow {
+  id: string;
+  priority: number;
+  match_json: string;
+  target_agent_id: string;
+  enabled: number;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export class AgentProfileStore {
+  readonly workspaceRoot: string;
+  readonly dbPath: string;
+  private readonly db: Database.Database;
+  private readonly audit?: AuditLog;
+
+  constructor(options: AgentProfileStoreOptions) {
+    this.workspaceRoot = path.resolve(options.workspaceRoot);
+    this.dbPath = options.dbPath
+      ? path.resolve(options.dbPath)
+      : path.join(this.workspaceRoot, "agents.db");
+    this.audit = options.audit;
+    fs.mkdirSync(this.workspaceRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    this.db = new Database(this.dbPath);
+    this.db.pragma("journal_mode = WAL");
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        model_json TEXT,
+        skills_json TEXT NOT NULL,
+        capabilities_json TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS routing_rules (
+        id TEXT PRIMARY KEY,
+        priority INTEGER NOT NULL,
+        match_json TEXT NOT NULL,
+        target_agent_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL
+      );
+    `);
+  }
+
+  private mapProfile(row: ProfileRow): AgentProfile {
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      systemPrompt: row.system_prompt,
+      model: row.model_json ? (JSON.parse(row.model_json) as AgentProfile["model"]) : undefined,
+      skills: JSON.parse(row.skills_json) as string[],
+      capabilities: normalizeAgentCapabilities(JSON.parse(row.capabilities_json)),
+      workspaceRoot: row.workspace_root,
+      enabled: row.enabled === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private mapRule(row: RuleRow): RoutingRule {
+    return parseRoutingRule({
+      id: row.id,
+      priority: row.priority,
+      match: JSON.parse(row.match_json),
+      targetAgentId: row.target_agent_id,
+      enabled: row.enabled === 1,
+    });
+  }
+
+  private auditMutation(
+    toolName: string,
+    code: string,
+    agentId: string,
+    reason: string
+  ): void {
+    this.audit?.append({
+      sessionId: "agents",
+      agentId,
+      toolName,
+      hookId: "agents.store",
+      outcome: "allow",
+      code,
+      reason,
+    });
+  }
+
+  private peerRoots(exceptId?: string): string[] {
+    return this.list()
+      .filter((profile) => profile.id !== exceptId)
+      .map((profile) => profile.workspaceRoot);
+  }
+
+  create(input: AgentProfileInput | unknown): AgentProfile {
+    const parsed = parseAgentProfileInput(input);
+    if (this.get(parsed.id)) {
+      throw new AgentError(
+        AGENT_PROFILE_EXISTS,
+        `Agent '${parsed.id}' already exists.`
+      );
+    }
+    const workspaceRoot = prepareAgentWorkspace({
+      gatewayWorkspace: this.workspaceRoot,
+      agentId: parsed.id,
+      requestedRoot: parsed.workspaceRoot,
+      peerRoots: this.peerRoots(),
+    });
+    const timestamp = nowIso();
+    const profile: AgentProfile = {
+      id: parsed.id,
+      name: parsed.name,
+      description: parsed.description,
+      systemPrompt: parsed.systemPrompt,
+      model: parsed.model,
+      skills: parsed.skills ?? [],
+      capabilities: normalizeAgentCapabilities(parsed.capabilities),
+      workspaceRoot,
+      enabled: parsed.enabled ?? true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO agent_profiles
+          (id, name, description, system_prompt, model_json, skills_json, capabilities_json, workspace_root, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        profile.id,
+        profile.name,
+        profile.description,
+        profile.systemPrompt,
+        profile.model ? JSON.stringify(profile.model) : null,
+        JSON.stringify(profile.skills),
+        JSON.stringify(profile.capabilities),
+        profile.workspaceRoot,
+        profile.enabled ? 1 : 0,
+        profile.createdAt,
+        profile.updatedAt
+      );
+    this.auditMutation(
+      "agents.create",
+      AGENT_PROFILE_CREATED,
+      profile.id,
+      `Created agent profile '${profile.id}'.`
+    );
+    return profile;
+  }
+
+  get(id: string): AgentProfile | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM agent_profiles WHERE id = ?")
+      .get(id) as ProfileRow | undefined;
+    return row ? this.mapProfile(row) : undefined;
+  }
+
+  require(id: string): AgentProfile {
+    const profile = this.get(id);
+    if (!profile) {
+      throw new AgentError(AGENT_NOT_FOUND, `Agent '${id}' was not found.`);
+    }
+    return profile;
+  }
+
+  list(): AgentProfile[] {
+    const rows = this.db
+      .prepare("SELECT * FROM agent_profiles ORDER BY id ASC")
+      .all() as ProfileRow[];
+    return rows.map((row) => this.mapProfile(row));
+  }
+
+  update(id: string, patchInput: AgentProfilePatch | unknown): AgentProfile {
+    const current = this.require(id);
+    const patch = parseAgentProfilePatch(patchInput);
+    const workspaceRoot = patch.workspaceRoot
+      ? prepareAgentWorkspace({
+          gatewayWorkspace: this.workspaceRoot,
+          agentId: id,
+          requestedRoot: patch.workspaceRoot,
+          peerRoots: this.peerRoots(id),
+        })
+      : current.workspaceRoot;
+    const next: AgentProfile = {
+      ...current,
+      name: patch.name ?? current.name,
+      description: patch.description ?? current.description,
+      systemPrompt: patch.systemPrompt ?? current.systemPrompt,
+      model:
+        patch.model === undefined
+          ? current.model
+          : patch.model === null
+            ? undefined
+            : patch.model,
+      skills: patch.skills ?? current.skills,
+      capabilities: patch.capabilities
+        ? normalizeAgentCapabilities(patch.capabilities)
+        : current.capabilities,
+      workspaceRoot,
+      enabled: patch.enabled ?? current.enabled,
+      updatedAt: nowIso(),
+    };
+    this.db
+      .prepare(
+        `UPDATE agent_profiles SET
+          name = ?, description = ?, system_prompt = ?, model_json = ?, skills_json = ?,
+          capabilities_json = ?, workspace_root = ?, enabled = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        next.name,
+        next.description,
+        next.systemPrompt,
+        next.model ? JSON.stringify(next.model) : null,
+        JSON.stringify(next.skills),
+        JSON.stringify(next.capabilities),
+        next.workspaceRoot,
+        next.enabled ? 1 : 0,
+        next.updatedAt,
+        id
+      );
+    this.auditMutation(
+      "agents.update",
+      AGENT_PROFILE_UPDATED,
+      id,
+      `Updated agent profile '${id}'.`
+    );
+    return next;
+  }
+
+  delete(id: string): void {
+    this.require(id);
+    this.db.prepare("DELETE FROM agent_profiles WHERE id = ?").run(id);
+    this.auditMutation(
+      "agents.delete",
+      AGENT_PROFILE_DELETED,
+      id,
+      `Deleted agent profile '${id}'.`
+    );
+  }
+
+  enable(id: string): AgentProfile {
+    const current = this.require(id);
+    if (current.enabled) return current;
+    const next = this.update(id, { enabled: true });
+    this.auditMutation(
+      "agents.enable",
+      AGENT_PROFILE_ENABLED,
+      id,
+      `Enabled agent profile '${id}'.`
+    );
+    return next;
+  }
+
+  disable(id: string): AgentProfile {
+    const current = this.require(id);
+    if (!current.enabled) return current;
+    const next = this.update(id, { enabled: false });
+    this.auditMutation(
+      "agents.disable",
+      AGENT_PROFILE_DISABLED,
+      id,
+      `Disabled agent profile '${id}'.`
+    );
+    return next;
+  }
+
+  listRules(): RoutingRule[] {
+    const rows = this.db
+      .prepare("SELECT * FROM routing_rules ORDER BY priority ASC, id ASC")
+      .all() as RuleRow[];
+    return rows.map((row) => this.mapRule(row));
+  }
+
+  setRules(input: unknown): RoutingRule[] {
+    if (!Array.isArray(input)) {
+      throw new AgentError(AGENT_ROUTE_INVALID, "Routing rules must be an array.");
+    }
+    const rules = input.map((item) => parseRoutingRule(item));
+    const ids = new Set<string>();
+    for (const rule of rules) {
+      if (ids.has(rule.id)) {
+        throw new AgentError(
+          AGENT_ROUTE_INVALID,
+          `Duplicate routing rule id '${rule.id}'.`
+        );
+      }
+      ids.add(rule.id);
+    }
+    const replace = this.db.transaction(() => {
+      this.db.prepare("DELETE FROM routing_rules").run();
+      const insert = this.db.prepare(
+        `INSERT INTO routing_rules (id, priority, match_json, target_agent_id, enabled)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const rule of rules) {
+        insert.run(
+          rule.id,
+          rule.priority,
+          JSON.stringify(rule.match),
+          rule.targetAgentId,
+          rule.enabled ? 1 : 0
+        );
+      }
+    });
+    replace();
+    this.auditMutation(
+      "agents.routes.set",
+      AGENT_ROUTE_SET,
+      "operator",
+      `Replaced routing rules (${rules.length}).`
+    );
+    return this.listRules();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+export function assertSafeAgentId(id: string): void {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) {
+    throw new AgentError(AGENT_PROFILE_INVALID, `Agent id '${id}' is invalid.`);
+  }
+}

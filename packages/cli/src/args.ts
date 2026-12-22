@@ -14,6 +14,12 @@ export interface CliFlags {
   yes: boolean;
   id?: string;
   name?: string;
+  description?: string;
+  prompt?: string;
+  origin?: string;
+  channel?: string;
+  topic?: string;
+  intent?: string;
   withHook: boolean;
   withUi: boolean;
   round?: number;
@@ -118,6 +124,60 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg.startsWith("--id=")) {
       flags.id = arg.slice("--id=".length);
+      continue;
+    }
+    if (arg === "--description") {
+      flags.description = takeValue(argv, i, "--description");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--description=")) {
+      flags.description = arg.slice("--description=".length);
+      continue;
+    }
+    if (arg === "--prompt") {
+      flags.prompt = takeValue(argv, i, "--prompt");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--prompt=")) {
+      flags.prompt = arg.slice("--prompt=".length);
+      continue;
+    }
+    if (arg === "--origin") {
+      flags.origin = takeValue(argv, i, "--origin");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--origin=")) {
+      flags.origin = arg.slice("--origin=".length);
+      continue;
+    }
+    if (arg === "--channel") {
+      flags.channel = takeValue(argv, i, "--channel");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--channel=")) {
+      flags.channel = arg.slice("--channel=".length);
+      continue;
+    }
+    if (arg === "--topic") {
+      flags.topic = takeValue(argv, i, "--topic");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--topic=")) {
+      flags.topic = arg.slice("--topic=".length);
+      continue;
+    }
+    if (arg === "--intent") {
+      flags.intent = takeValue(argv, i, "--intent");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--intent=")) {
+      flags.intent = arg.slice("--intent=".length);
       continue;
     }
     if (arg === "--name") {
@@ -250,6 +310,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "artifacts" && positional[1]) command.push(positional[1]);
   if (positional[0] === "channels" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "agents" && positional[1]) command.push(positional[1]);
   if (positional[0] === "scheduler" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
@@ -374,6 +435,12 @@ Commands:
                        Send a policy-gated message to an allowlisted recipient
   channels receipts [channelId]
                        List tamper-evident channel delivery receipts
+  agents list          List multi-agent profiles
+  agents show <id>     Show one agent profile
+  agents create <id>   Create an agent profile with an isolated workspace
+  agents delete <id>   Delete an agent profile
+  agents routes        List deterministic routing rules
+  agents resolve       Resolve a routing envelope to an enabled agent
   scheduler history    List durable scheduled runs (--job, --status, --limit)
   scheduler receipts   List or show delivery receipts (--job, --receipt)
   scheduler missed     Inspect missed slots (--job, --reconcile)

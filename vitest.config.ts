@@ -7,6 +7,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   resolve: {
     alias: {
+      "@vanta-prime/agents": path.join(root, "packages/agents/src/index.ts"),
       "@vanta-prime/policy": path.join(root, "packages/policy/src/index.ts"),
       "@vanta-prime/gateway": path.join(root, "packages/gateway/src/server.ts"),
       "@vanta-prime/sources": path.join(root, "packages/sources/src/index.ts"),
