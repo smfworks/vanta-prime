@@ -339,6 +339,84 @@ describe("1.0 security review ratchets", () => {
     expect(JSON.stringify(consulted.result)).not.toContain("alpha-secret-value");
   });
 
+  it("requires approval for an isolated child when the parent grant is ask", async () => {
+    const c = await startGateway({
+      complete: async (req) => {
+        const last = [...req.messages].reverse().find((message) => message.role === "user");
+        const text = last?.content ?? "";
+        const lastTool = [...req.messages].reverse().find((message) => message.role === "tool");
+        if (text.includes("You are a bounded subagent")) {
+          if (!lastTool) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "child-read",
+                  name: "fs_read",
+                  arguments: { path: "note.txt" },
+                },
+              ],
+            };
+          }
+          return { content: lastTool.content, toolCalls: [] };
+        }
+        if (!lastTool && text.includes("spawn a child")) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "spawn",
+                name: "subagent_spawn",
+                arguments: {
+                  prompt: "read the local note",
+                  allowedCapabilities: ["filesystem.readWorkspace"],
+                  allowedTools: ["fs_read"],
+                },
+              },
+            ],
+          };
+        }
+        return { content: lastTool?.content ?? "done", toolCalls: [] };
+      },
+    });
+    await c.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    const beta = await c.rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Ask-only reader.",
+      systemPrompt: "Spawn.",
+      capabilities: {
+        "subagents.spawn": { enabled: true, approval: "allow" },
+        "filesystem.readWorkspace": { enabled: true, approval: "ask" },
+      },
+    });
+    expect(beta.error).toBeUndefined();
+    const betaRoot = (beta.result as { workspaceRoot: string }).workspaceRoot;
+    fs.writeFileSync(path.join(betaRoot, "note.txt"), "beta-note-value\n");
+    const spawned = await c.rpc("agent.prompt", {
+      sessionId: "beta-ask-child",
+      agentId: "beta",
+      prompt: "spawn a child",
+    });
+    const spawnText = JSON.stringify(spawned.result);
+    expect(spawnText).not.toContain("beta-note-value");
+    expect(spawnText).toContain("APPROVAL_REQUIRED");
+    const audit = new AuditLog(path.join(workspace!, "vanta.db"));
+    const childRows = audit.listAll().filter((entry) => entry.toolName === "fs_read");
+    expect(childRows.some((entry) => entry.agentId.startsWith("subagent:"))).toBe(true);
+    expect(childRows.every((entry) => entry.agentId !== "beta")).toBe(true);
+    audit.close();
+  });
+
   it("fails closed on unsigned skill import and stripped signatures", async () => {
     const c = await startGateway();
     const source = path.join(workspace!, "library");

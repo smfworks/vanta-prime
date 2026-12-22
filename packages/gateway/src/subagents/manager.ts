@@ -573,7 +573,8 @@ export class GeneralSubagentManager {
     const childPolicy = createSubagentPolicy(
       this.options.policy,
       record.allowedCapabilities,
-      record.allowedTools
+      record.allowedTools,
+      live.parentContext?.isolate ? live.parentContext.profile.capabilities : undefined
     );
     const runtime = new AgentRuntime({
       workspaceRoot: this.options.workspaceRoot,
@@ -614,19 +615,30 @@ export class GeneralSubagentManager {
           ? agentContextFromProfile({
               profile: {
                 ...live.parentContext.profile,
-                id: live.parentContext.profile.id,
+                id: `subagent:${record.id}`,
                 workspaceRoot: live.parentContext.workspaceRoot,
                 skills: [...live.parentContext.allowedSkills],
                 capabilities: Object.fromEntries(
                   Object.entries(live.parentContext.profile.capabilities).map(
-                    ([key, grant]) => [
-                      key,
-                      {
-                        ...grant,
-                        enabled:
-                          grant.enabled && record.allowedCapabilities.includes(key),
-                      },
-                    ]
+                    ([key, grant]) => {
+                      const globalApproval =
+                        this.options.policy.getSettings().capabilities[
+                          key as keyof typeof live.parentContext.profile.capabilities
+                        ]?.approval;
+                      const approval =
+                        grant.approval === "ask" || globalApproval === "ask"
+                          ? "ask"
+                          : grant.approval;
+                      return [
+                        key,
+                        {
+                          ...grant,
+                          enabled:
+                            grant.enabled && record.allowedCapabilities.includes(key),
+                          approval,
+                        },
+                      ];
+                    }
                   )
                 ) as typeof live.parentContext.profile.capabilities,
               },

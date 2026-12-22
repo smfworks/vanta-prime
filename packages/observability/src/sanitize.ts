@@ -22,6 +22,11 @@ const SECRET_WORDS = new Set([
   "cookie",
   "bearer",
   "private",
+  "jwt",
+  "passphrase",
+  "apikey",
+  "privatekey",
+  "secretkey",
 ]);
 const HIGH_SENSITIVITY_WORDS = new Set([
   "secret",
@@ -34,7 +39,32 @@ const HIGH_SENSITIVITY_WORDS = new Set([
   "private",
   "dsn",
   "signature",
+  "jwt",
+  "passphrase",
+  "apikey",
+  "privatekey",
+  "secretkey",
 ]);
+const SECRET_SUBSTRINGS = [
+  "secretkey",
+  "privatekey",
+  "apikey",
+  "passphrase",
+  "password",
+  "passwd",
+  "credential",
+  "signature",
+  "session",
+  "secret",
+  "token",
+  "cookie",
+  "bearer",
+  "auth",
+  "jwt",
+  "pwd",
+  "dsn",
+  "key",
+];
 const BENIGN_SUFFIXES = new Set(["id", "ids", "count", "length", "type"]);
 const PLURAL_TOKENS: Record<string, string> = {
   credentials: "credential",
@@ -54,13 +84,36 @@ function splitKeyTokens(key: string): string[] {
     .map((token) => PLURAL_TOKENS[token.toLowerCase()] ?? token.toLowerCase());
 }
 
+function compactKey(key: string): string {
+  return key.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+}
+
+function containsSecretSubstring(value: string): boolean {
+  return SECRET_SUBSTRINGS.some((word) => value.includes(word));
+}
+
+function hasHighSensitivity(tokens: readonly string[], compact: string): boolean {
+  if (tokens.some((token) => HIGH_SENSITIVITY_WORDS.has(token))) return true;
+  return [...HIGH_SENSITIVITY_WORDS].some((word) => compact.includes(word));
+}
+
+function hasBenignSuffix(tokens: readonly string[], compact: string): boolean {
+  const last = tokens[tokens.length - 1];
+  if (last && BENIGN_SUFFIXES.has(last)) return true;
+  return ["ids", "count", "length", "type", "id"].some((suffix) => compact.endsWith(suffix));
+}
+
 function isSecretKey(key: string): boolean {
   const tokens = splitKeyTokens(key);
   if (tokens.length === 0) return false;
-  const last = tokens[tokens.length - 1]!;
-  const hasHighSensitivity = tokens.some((token) => HIGH_SENSITIVITY_WORDS.has(token));
-  if (BENIGN_SUFFIXES.has(last) && !hasHighSensitivity) return false;
-  return tokens.some((token) => SECRET_WORDS.has(token));
+  const compact = compactKey(key);
+  if (hasBenignSuffix(tokens, compact) && !hasHighSensitivity(tokens, compact)) {
+    return false;
+  }
+  if (tokens.some((token) => SECRET_WORDS.has(token) || containsSecretSubstring(token))) {
+    return true;
+  }
+  return containsSecretSubstring(compact);
 }
 const BINARY_KEY = /(bytes|binary|buffer|image|base64|data[_-]?uri|blob)/i;
 const DATA_URI = /^data:[a-z0-9.+/-]+;base64,/i;

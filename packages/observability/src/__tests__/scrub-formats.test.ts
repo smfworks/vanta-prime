@@ -42,6 +42,17 @@ describe("secret scrubbing formats", () => {
       credentials: "visible-name",
       cookies: "visible-name",
       password_hash: "visible-name",
+      apikey: "visible-name",
+      APIKEY: "visible-name",
+      accesstoken: "visible-name",
+      privatekey: "visible-name",
+      sessiontoken: "visible-name",
+      clientsecret: "visible-name",
+      authtoken: "visible-name",
+      secretkey: "visible-name",
+      jwt: "visible-name",
+      jwtToken: "visible-name",
+      passphrase: "visible-name",
     });
     expect(sanitized.key).toBe("[redacted]");
     expect(sanitized.auth).toBe("[redacted]");
@@ -59,6 +70,17 @@ describe("secret scrubbing formats", () => {
     expect(sanitized.credentials).toBe("[redacted]");
     expect(sanitized.cookies).toBe("[redacted]");
     expect(sanitized.password_hash).toBe("[redacted]");
+    expect(sanitized.apikey).toBe("[redacted]");
+    expect(sanitized.APIKEY).toBe("[redacted]");
+    expect(sanitized.accesstoken).toBe("[redacted]");
+    expect(sanitized.privatekey).toBe("[redacted]");
+    expect(sanitized.sessiontoken).toBe("[redacted]");
+    expect(sanitized.clientsecret).toBe("[redacted]");
+    expect(sanitized.authtoken).toBe("[redacted]");
+    expect(sanitized.secretkey).toBe("[redacted]");
+    expect(sanitized.jwt).toBe("[redacted]");
+    expect(sanitized.jwtToken).toBe("[redacted]");
+    expect(sanitized.passphrase).toBe("[redacted]");
   });
 
   it("keeps benign identifiers readable while redacting secret keys", () => {
