@@ -995,6 +995,11 @@ export async function runCli(argv: string[]): Promise<number> {
             : rest;
         return await cmdAgents(layout, flags, action, messageRest);
       }
+      case "observe timeline":
+      case "observe costs": {
+        const { cmdObserve } = await import("./observe.js");
+        return await cmdObserve(layout, flags, command[1] ?? "");
+      }
       case "scheduler history":
       case "scheduler receipts":
       case "scheduler missed":
@@ -1092,6 +1097,11 @@ export async function runCli(argv: string[]): Promise<number> {
       case "agents":
         return fail(
           "Usage: vanta agents list | show <id> | create <id> | delete <id> | routes | resolve | send <from> <to> <text> | messages list|get|ack",
+          flags.json
+        );
+      case "observe":
+        return fail(
+          "Usage: vanta observe timeline [--run id] [--agent id] | costs [--agent id] [--since iso]",
           flags.json
         );
       case "scheduler":

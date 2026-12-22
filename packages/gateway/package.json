@@ -19,6 +19,7 @@
     "@vanta-prime/channels": "workspace:*",
     "@vanta-prime/media": "workspace:*",
     "@vanta-prime/memory": "workspace:*",
+    "@vanta-prime/observability": "workspace:*",
     "@vanta-prime/policy": "workspace:*",
     "@vanta-prime/runtime": "workspace:*",
     "@vanta-prime/scheduler": "workspace:*",

@@ -13,6 +13,9 @@ export type ConsoleSectionId =
   | "providers"
   | "channels"
   | "history"
+  | "agents"
+  | "indexes"
+  | "observe"
   | "audit";
 
 export interface ConsoleSection {
@@ -36,6 +39,9 @@ export const CONSOLE_SECTIONS: readonly ConsoleSection[] = [
   { id: "providers", label: "Providers & Media", href: "#providers" },
   { id: "channels", label: "External Channels", href: "#channels" },
   { id: "history", label: "Scheduler History", href: "#history" },
+  { id: "agents", label: "Multi-Agent Routing & Messaging", href: "#agents" },
+  { id: "indexes", label: "Signed Index & Skill Importers", href: "#indexes" },
+  { id: "observe", label: "Observability", href: "#observe" },
   { id: "audit", label: "Audit", href: "#audit" },
 ];
 

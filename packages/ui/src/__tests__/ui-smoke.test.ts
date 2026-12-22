@@ -8,6 +8,11 @@ import { chromium } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGateway, type GatewayHandle } from "@vanta-prime/gateway";
 import type { LlmProvider } from "@vanta-prime/runtime";
+import {
+  generateIndexKeyPair,
+  signIndex,
+  type SignedIndexPayload,
+} from "@vanta-prime/skills";
 
 const TOKEN = "ui-smoke-gateway-token-0123456789";
 const SAMPLE = "VANTA UI SMOKE: alpha-4471";
@@ -602,6 +607,9 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
       "Providers & Media",
       "External Channels",
       "Scheduler History",
+      "Multi-Agent Routing & Messaging",
+      "Signed Index & Skill Importers",
+      "Observability",
       "Audit",
     ]) {
       await rail.getByRole("link", { name: label }).waitFor({ state: "visible" });
@@ -1553,6 +1561,231 @@ outputs:
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
     await new Promise<void>((resolve) => hook.close(() => resolve()));
+  }, 90_000);
+
+  it("renders Phase 7 agent, signed-index, and observability panels from gateway data", async () => {
+    expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
+    expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(
+      true
+    );
+
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-ui-phase7-"));
+    const gatewayHandle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      provider: {
+        id: "ui-phase7-provider",
+        complete: async () => ({
+          content: "phase 7 smoke",
+          toolCalls: [],
+          usage: { promptTokens: 16, completionTokens: 4, totalTokens: 20 },
+        }),
+      },
+      model: "ui-phase7-model",
+      integrityCheckIntervalMs: 0,
+    });
+    gateway = gatewayHandle;
+
+    const rpc = await connectSmokeRpc(gatewayHandle.port, TOKEN);
+    await rpc("agents.create", {
+      id: "alpha",
+      name: "Alpha",
+      description: "Routes operator traffic.",
+      systemPrompt: "Handle operator work.",
+      skills: ["release-notes"],
+      capabilities: {
+        "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+      },
+      messaging: { allowSendTo: ["beta"], allowReceiveFrom: ["beta"] },
+    });
+    await rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Receives stamped messages.",
+      systemPrompt: "Receive work.",
+      messaging: { allowSendTo: ["alpha"], allowReceiveFrom: ["alpha"] },
+    });
+    await rpc("agents.routes.set", {
+      rules: [
+        {
+          id: "alpha-default",
+          priority: 10,
+          match: { default: true },
+          targetAgentId: "alpha",
+          enabled: true,
+        },
+      ],
+    });
+    const sent = (await rpc("agents.send", {
+      fromAgentId: "alpha",
+      toAgentId: "beta",
+      payload: { text: "handoff" },
+    })) as { id: string; origin: string; hopDepth: number };
+    expect(sent.origin).toBe("agent:alpha");
+
+    const pair = generateIndexKeyPair("ops-1");
+    await rpc("index.keys.add", {
+      keyId: pair.keyId,
+      publicKeyPem: pair.publicKeyPem,
+    });
+    const payload: SignedIndexPayload = {
+      version: 1,
+      indexId: "ui-phase7-index",
+      publishedAt: "2026-12-22T00:00:00.000Z",
+      entries: [
+        {
+          id: "release-notes",
+          kind: "skill",
+          version: "1.0.0",
+          sha256: "a".repeat(64),
+          declaredCapabilities: [],
+          relativePath: "release-notes/SKILL.md",
+          metadata: {},
+        },
+      ],
+    };
+    const envelope = signIndex(payload, pair.keyId, pair.privateKeyPem);
+    const verified = (await rpc("index.verify", {
+      envelope,
+      requireSigned: true,
+    })) as { ok: boolean };
+    expect(verified.ok).toBe(true);
+
+    const library = path.join(workspace, "library");
+    const skillDir = path.join(library, "release-notes");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      `---
+name: release-notes
+description: Imported release notes skill.
+version: 1.0.0
+---
+
+Summarize the release notes.
+`
+    );
+    const imported = (await rpc("skills.import", {
+      sourceDir: library,
+      targetDir: path.join(workspace, "skills"),
+    })) as { ok: boolean };
+    expect(imported.ok).toBe(true);
+
+    await rpc("observability.usage.record", {
+      runId: "ui-phase7-run",
+      agentId: "alpha",
+      provider: "ui-phase7-provider",
+      model: "ui-phase7-model",
+      inputTokens: 40,
+      outputTokens: 10,
+      cachedTokens: 2,
+    });
+    await rpc("agent.prompt", {
+      prompt: "phase 7 smoke turn",
+      sessionId: "ui-phase7-session",
+    });
+    rpc.close();
+
+    staticServer = await startStaticServer();
+    browser = await chromium.launch({
+      executablePath: CHROMIUM!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    await page.addInitScript((port: number) => {
+      (
+        window as typeof window & { __VANTA_GATEWAY_PORT__?: number }
+      ).__VANTA_GATEWAY_PORT__ = port;
+    }, gatewayHandle.port);
+    await page.goto(staticServer.url, { waitUntil: "domcontentloaded" });
+    await page.locator("#gateway-token").fill(TOKEN);
+    await page.getByRole("button", { name: /Open console/i }).click();
+    await page.getByText("gateway online", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    await dismissWizardIfOpen(page);
+
+    const rail = page.getByRole("navigation", { name: "Console sections" });
+    await rail.getByRole("link", { name: "Multi-Agent Routing & Messaging" }).click();
+    const agents = page.locator("#agents");
+    await agents
+      .getByRole("heading", { name: "Multi-Agent Routing & Messaging" })
+      .waitFor({ state: "visible", timeout: 5000 });
+    await agents.locator("[data-agent-id='alpha']").waitFor({ state: "visible" });
+    expect(await agents.locator("[data-agent-skills='alpha']").innerText()).toContain(
+      "release-notes"
+    );
+    expect(await agents.locator("[data-agent-grants='alpha']").innerText()).toContain(
+      "filesystem.readWorkspace"
+    );
+    await agents.getByRole("tab", { name: "Routing rules" }).click();
+    await agents.locator("[data-route-id='alpha-default']").waitFor({ state: "visible" });
+    await agents.getByRole("tab", { name: "Messages" }).click();
+    const message = agents.locator(`[data-agent-message="${sent.id}"]`);
+    await message.waitFor({ state: "visible" });
+    expect(await message.locator(`[data-message-origin="${sent.id}"]`).innerText()).toBe(
+      "agent:alpha"
+    );
+    expect(await message.locator(`[data-message-hops="${sent.id}"]`).innerText()).toContain(
+      "hop 1"
+    );
+    await agents.getByRole("tab", { name: "Profiles" }).click();
+    await agents.locator("[data-agent-id='beta']").waitFor({ state: "visible" });
+
+    await rail.getByRole("link", { name: "Signed Index & Skill Importers" }).click();
+    const indexes = page.locator("#indexes");
+    await indexes
+      .getByRole("heading", { name: "Signed Index & Skill Importers" })
+      .waitFor({ state: "visible" });
+    await indexes.locator("[data-index-key='ops-1']").waitFor({ state: "visible" });
+    expect(await indexes.locator("[data-index-verification='status']").innerText()).toMatch(
+      /verified/i
+    );
+    await indexes.getByRole("tab", { name: "Imported skills" }).click();
+    await indexes.locator("[data-imported-skill='release-notes']").waitFor({
+      state: "visible",
+    });
+    expect(
+      (await indexes.locator("[data-skill-digest='release-notes']").innerText()).length
+    ).toBeGreaterThan(8);
+    await indexes.getByRole("tab", { name: "Trusted keys" }).click();
+    await indexes.locator("[data-index-key='ops-1']").waitFor({ state: "visible" });
+
+    await rail.getByRole("link", { name: "Observability" }).click();
+    const observe = page.locator("#observe");
+    await observe.getByRole("heading", { name: "Observability" }).waitFor({
+      state: "visible",
+    });
+    await expect
+      .poll(async () => observe.locator("[data-observe-span]").count())
+      .toBeGreaterThan(0);
+    expect(await observe.locator("[data-observe-stat='input']").innerText()).toMatch(/\d+/);
+    await observe.getByRole("tab", { name: "Token & cost" }).click();
+    await observe.locator("[data-observe-costs='table']").waitFor({ state: "visible" });
+    await observe.locator("[data-cost-agent='alpha']").waitFor({ state: "visible" });
+    await observe.locator("[data-cost-model='ui-phase7-model']").waitFor({
+      state: "visible",
+    });
+    await observe.getByRole("tab", { name: "Run timeline" }).click();
+    await observe.getByText("agents.send").first().waitFor({ state: "visible" });
+
+    await rail.getByRole("link", { name: "Multi-Agent Routing & Messaging" }).click();
+    await agents.getByRole("heading", { name: "Multi-Agent Routing & Messaging" }).waitFor({
+      state: "visible",
+    });
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
   }, 90_000);
 });
 
