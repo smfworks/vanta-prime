@@ -26,6 +26,13 @@ export interface AgentModelOverride {
   modelId?: string;
 }
 
+export interface AgentMessagingPolicy {
+  allowSendTo?: string[];
+  allowReceiveFrom?: string[];
+  maxHopDepth?: number;
+  allowedRelayCapabilities?: CapabilityKey[];
+}
+
 export interface AgentProfile {
   id: string;
   name: string;
@@ -34,6 +41,7 @@ export interface AgentProfile {
   model?: AgentModelOverride;
   skills: string[];
   capabilities: AgentCapabilityPolicy;
+  messaging?: AgentMessagingPolicy;
   workspaceRoot: string;
   enabled: boolean;
   createdAt: string;
@@ -48,6 +56,7 @@ export interface AgentProfileInput {
   model?: AgentModelOverride;
   skills?: string[];
   capabilities?: Partial<Record<CapabilityKey, Partial<AgentCapabilityGrant>>>;
+  messaging?: AgentMessagingPolicy;
   workspaceRoot?: string;
   enabled?: boolean;
 }
@@ -59,6 +68,7 @@ export interface AgentProfilePatch {
   model?: AgentModelOverride | null;
   skills?: string[];
   capabilities?: Partial<Record<CapabilityKey, Partial<AgentCapabilityGrant>>>;
+  messaging?: AgentMessagingPolicy | null;
   workspaceRoot?: string;
   enabled?: boolean;
 }
@@ -186,6 +196,93 @@ function normalizeSkills(input: unknown): string[] {
   return skills;
 }
 
+export const DEFAULT_MAX_HOP_DEPTH = 3;
+
+function normalizeAgentIdList(input: unknown, field: string): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) {
+    throw new AgentError(AGENT_PROFILE_INVALID, `${field} must be an array.`);
+  }
+  const ids: string[] = [];
+  for (const item of input) {
+    const parsed = AgentIdSchema.safeParse(item);
+    if (!parsed.success) {
+      throw new AgentError(
+        AGENT_PROFILE_INVALID,
+        `Invalid agent id '${String(item)}' in ${field}.`
+      );
+    }
+    if (!ids.includes(parsed.data)) ids.push(parsed.data);
+  }
+  return ids;
+}
+
+export function normalizeAgentMessaging(
+  input: unknown
+): AgentMessagingPolicy | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input !== "object" || Array.isArray(input)) {
+    throw new AgentError(AGENT_PROFILE_INVALID, "messaging must be an object.");
+  }
+  const row = input as Record<string, unknown>;
+  for (const key of Object.keys(row)) {
+    if (
+      key !== "allowSendTo" &&
+      key !== "allowReceiveFrom" &&
+      key !== "maxHopDepth" &&
+      key !== "allowedRelayCapabilities"
+    ) {
+      throw new AgentError(
+        AGENT_PROFILE_INVALID,
+        `Unknown messaging field '${key}'.`
+      );
+    }
+  }
+  const messaging: AgentMessagingPolicy = {
+    allowSendTo: normalizeAgentIdList(row.allowSendTo, "allowSendTo"),
+    allowReceiveFrom: normalizeAgentIdList(row.allowReceiveFrom, "allowReceiveFrom"),
+  };
+  if (row.maxHopDepth !== undefined) {
+    if (
+      typeof row.maxHopDepth !== "number" ||
+      !Number.isInteger(row.maxHopDepth) ||
+      row.maxHopDepth < 1
+    ) {
+      throw new AgentError(
+        AGENT_PROFILE_INVALID,
+        "maxHopDepth must be an integer >= 1."
+      );
+    }
+    messaging.maxHopDepth = row.maxHopDepth;
+  }
+  if (row.allowedRelayCapabilities !== undefined) {
+    if (!Array.isArray(row.allowedRelayCapabilities)) {
+      throw new AgentError(
+        AGENT_PROFILE_INVALID,
+        "allowedRelayCapabilities must be an array."
+      );
+    }
+    const caps: CapabilityKey[] = [];
+    for (const item of row.allowedRelayCapabilities) {
+      if (
+        typeof item !== "string" ||
+        !(CAPABILITY_KEYS as readonly string[]).includes(item)
+      ) {
+        throw new AgentError(
+          AGENT_PROFILE_INVALID,
+          `Unknown relay capability '${String(item)}'.`
+        );
+      }
+      const key = item as CapabilityKey;
+      if (!caps.includes(key)) caps.push(key);
+    }
+    messaging.allowedRelayCapabilities = caps;
+  } else {
+    messaging.allowedRelayCapabilities = [];
+  }
+  return messaging;
+}
+
 function normalizeModel(input: unknown): AgentModelOverride | undefined {
   if (input === undefined || input === null) return undefined;
   const parsed = ModelOverrideSchema.safeParse(input);
@@ -235,6 +332,7 @@ export function parseAgentProfileInput(input: unknown): AgentProfileInput {
     model: normalizeModel(row.model),
     skills: normalizeSkills(row.skills),
     capabilities: normalizeAgentCapabilities(row.capabilities),
+    messaging: normalizeAgentMessaging(row.messaging),
     workspaceRoot,
     enabled: row.enabled === undefined ? true : Boolean(row.enabled),
   };
@@ -278,6 +376,10 @@ export function parseAgentProfilePatch(input: unknown): AgentProfilePatch {
   if (row.skills !== undefined) patch.skills = normalizeSkills(row.skills);
   if (row.capabilities !== undefined) {
     patch.capabilities = normalizeAgentCapabilities(row.capabilities);
+  }
+  if (row.messaging !== undefined) {
+    patch.messaging =
+      row.messaging === null ? null : normalizeAgentMessaging(row.messaging) ?? null;
   }
   if (row.workspaceRoot !== undefined) {
     if (typeof row.workspaceRoot !== "string" || !row.workspaceRoot.trim()) {

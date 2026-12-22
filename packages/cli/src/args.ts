@@ -17,6 +17,9 @@ export interface CliFlags {
   description?: string;
   prompt?: string;
   origin?: string;
+  from?: string;
+  to?: string;
+  payload?: string;
   channel?: string;
   topic?: string;
   intent?: string;
@@ -151,6 +154,33 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg.startsWith("--origin=")) {
       flags.origin = arg.slice("--origin=".length);
+      continue;
+    }
+    if (arg === "--from") {
+      flags.from = takeValue(argv, i, "--from");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--from=")) {
+      flags.from = arg.slice("--from=".length);
+      continue;
+    }
+    if (arg === "--to") {
+      flags.to = takeValue(argv, i, "--to");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--to=")) {
+      flags.to = arg.slice("--to=".length);
+      continue;
+    }
+    if (arg === "--payload") {
+      flags.payload = takeValue(argv, i, "--payload");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--payload=")) {
+      flags.payload = arg.slice("--payload=".length);
       continue;
     }
     if (arg === "--channel") {
@@ -311,6 +341,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "artifacts" && positional[1]) command.push(positional[1]);
   if (positional[0] === "channels" && positional[1]) command.push(positional[1]);
   if (positional[0] === "agents" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "agents" && positional[1] === "messages" && positional[2]) {
+    command.push(positional[2]);
+  }
   if (positional[0] === "scheduler" && positional[1]) command.push(positional[1]);
   if (positional[0] === "improve" && positional[1]) command.push(positional[1]);
   if (positional[0] === "workflow" && positional[1]) command.push(positional[1]);
@@ -441,6 +474,14 @@ Commands:
   agents delete <id>   Delete an agent profile
   agents routes        List deterministic routing rules
   agents resolve       Resolve a routing envelope to an enabled agent
+  agents send <from> <to> <text>
+                       Send a gateway-stamped agent-to-agent message
+  agents messages list [agentId]
+                       List durable agent-to-agent messages
+  agents messages get <id>
+                       Show one agent-to-agent message
+  agents messages ack <id>
+                       Acknowledge delivery of one agent-to-agent message
   scheduler history    List durable scheduled runs (--job, --status, --limit)
   scheduler receipts   List or show delivery receipts (--job, --receipt)
   scheduler missed     Inspect missed slots (--job, --reconcile)
