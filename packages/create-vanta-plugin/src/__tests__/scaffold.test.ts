@@ -33,7 +33,7 @@ describe("scaffoldPlugin", () => {
     expect(validated.ok, validated.ok ? "" : validated.errors.join("; ")).toBe(true);
     if (validated.ok) {
       expect(validated.integrity.ok).toBe(true);
-      expect(validated.manifest.vantaApi).toBe("^0.2");
+      expect(validated.manifest.vantaApi).toBe("^1.0.0");
       expect(validated.manifest.runtime).toBe("process");
     }
     const readme = fs.readFileSync(path.join(pluginDir, "README.md"), "utf8");

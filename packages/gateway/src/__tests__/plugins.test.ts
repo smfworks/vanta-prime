@@ -63,7 +63,7 @@ function writePlugin(root: string): string {
       {
         id: "example.web-search",
         version: "1.0.0",
-        vantaApi: "^0.2",
+        vantaApi: "^1.0.0",
         entry: "index.js",
         runtime: "process",
         permissions: {

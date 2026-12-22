@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  VANTA_API_VERSION,
   VANTA_PLUGIN_API_VERSION,
   computeIntegritySha256,
   createPluginManifest,
@@ -15,7 +16,8 @@ import { verifierFixtures } from "../testing.js";
 
 describe("plugin SDK", () => {
   it("exports the plugin API version used by the host", () => {
-    expect(VANTA_PLUGIN_API_VERSION).toBe("0.2.0");
+    expect(VANTA_PLUGIN_API_VERSION).toBe("1.0.0");
+    expect(VANTA_API_VERSION).toBe("1.0.0");
   });
 
   it("builds typed contributions and a host-compatible plugin module", async () => {
@@ -82,7 +84,7 @@ describe("plugin SDK", () => {
       contributes: { tools: ["plugin_echo"] },
     });
     expect(manifest.integrity.sha256).toBe(computeIntegritySha256(entry));
-    expect(manifest.vantaApi).toBe("^0.2");
+    expect(manifest.vantaApi).toBe("^1.0.0");
     expect(manifest.runtime).toBe("process");
   });
 

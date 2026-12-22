@@ -5,11 +5,12 @@ import {
   HIGH_RISK_CAPABILITY_KEYS,
   type AuditLog,
 } from "@vanta-prime/policy";
-import { parse as parseYaml } from "yaml";
 import {
   extractVantaMetadata,
   normalizeAllowedTools,
+  parseSkillYaml,
   SKILL_NAME_REGEX,
+  SKILL_SCHEMA_VERSION,
   type SkillMetadataValue,
 } from "./schema.js";
 import { validateSkillMarkdown } from "./validate.js";
@@ -40,6 +41,7 @@ export interface SkillProvenanceSidecar {
   sha256: string;
   declaredCapabilities: string[];
   importerVersion: string;
+  schemaVersion?: typeof SKILL_SCHEMA_VERSION;
 }
 
 export interface ImportSkillRecord {
@@ -481,7 +483,7 @@ export async function importSkillLibrary(
     let rawFrontmatter: Record<string, unknown> = {};
     if (match) {
       try {
-        const parsedYaml: unknown = parseYaml(match[1] ?? "");
+        const parsedYaml: unknown = parseSkillYaml(match[1] ?? "");
         if (parsedYaml && typeof parsedYaml === "object" && !Array.isArray(parsedYaml)) {
           rawFrontmatter = parsedYaml as Record<string, unknown>;
         }
@@ -542,6 +544,7 @@ export async function importSkillLibrary(
       sha256,
       declaredCapabilities,
       importerVersion: SKILL_IMPORTER_VERSION,
+      schemaVersion: SKILL_SCHEMA_VERSION,
     };
 
     if (fs.existsSync(targetSkillDir)) {

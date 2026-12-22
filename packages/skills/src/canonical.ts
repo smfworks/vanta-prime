@@ -17,8 +17,11 @@ function canonicalize(value: unknown): unknown {
     return value.map((item) => canonicalize(item));
   }
   const input = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
+  const out = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(input).sort()) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
     const nested = input[key];
     if (nested === undefined) continue;
     out[key] = canonicalize(nested);

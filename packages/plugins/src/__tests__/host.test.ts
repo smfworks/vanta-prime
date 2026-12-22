@@ -267,7 +267,7 @@ describe("plugin hosts", () => {
       forbidden.start({
         pluginId: "example.third-party",
         pluginDir: installed.installPath,
-        apiVersion: "0.2.0",
+        apiVersion: "1.0.0",
         grantedPermissions: installed.grantedPermissions,
       })
     ).rejects.toMatchObject({ code: "PLUGIN_RUNTIME_FORBIDDEN" });

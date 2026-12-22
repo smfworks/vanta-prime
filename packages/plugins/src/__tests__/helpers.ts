@@ -42,7 +42,7 @@ export function writePluginFixture(
   const manifest = {
     id,
     version: options.version ?? "1.0.0",
-    vantaApi: options.vantaApi ?? "^0.2",
+    vantaApi: options.vantaApi ?? "^1.0.0",
     entry,
     runtime: options.runtime ?? "process",
     permissions: {
