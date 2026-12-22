@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { GatewayClient } from "./rpcClient.js";
 import {
@@ -14,6 +14,7 @@ import {
 import {
   SessionsPanel,
   createSessionId,
+  sessionTitle,
   type SessionSearchHit,
   type SessionSummary,
 } from "./SessionsPanel.js";
@@ -57,12 +58,19 @@ import type {
   SettingsShape,
   SnapshotShape,
   SourceShape,
-  StreamItem,
   SubagentShape,
   TranscriptEntry,
   TriggerResult,
-  VerdictChip,
 } from "./types.js";
+import {
+  EMPTY_CHAT,
+  chatReducer,
+  runningTurn,
+  sessionChat,
+  type PromptInput,
+} from "./chatStore.js";
+import { hasVisionProvider, postureLabel } from "./chatFormat.js";
+import { ChatView } from "./components/chat/ChatView.js";
 import { AppShell } from "./components/AppShell.js";
 import { ApprovalBanner } from "./components/ApprovalBanner.js";
 import { AuditPanel } from "./components/AuditPanel.js";
@@ -79,10 +87,8 @@ import { SchedulerHistoryPanel } from "./components/SchedulerHistoryPanel.js";
 import { AgentsRoutingPanel } from "./components/AgentsRoutingPanel.js";
 import { SignedIndexPanel } from "./components/SignedIndexPanel.js";
 import { ObservabilityPanel } from "./components/ObservabilityPanel.js";
-import { IconFolder } from "./components/icons.js";
 import { PanelSlot } from "./components/PanelSlot.js";
 import {
-  Button,
   ConfirmDialog,
   EmptyState,
   ErrorState,
@@ -104,7 +110,6 @@ import {
   type SkillViewShape,
 } from "./skillsUi.js";
 import type { PluginUiPanelContentShape, PluginUiPanelShape } from "./pluginUi.js";
-import { StreamPanel } from "./components/StreamPanel.js";
 import { SubagentsPanel } from "./components/SubagentsPanel.js";
 import {
   PersistentRunCard,
@@ -147,7 +152,7 @@ import type {
   UsageSummaryView,
 } from "./phase7Ui.js";
 
-let streamSeq = 1;
+let turnSeq = 1;
 
 /** One attempt to open the console. A new object starts a new connection. */
 interface ConnectionTarget {
@@ -203,7 +208,6 @@ export function App() {
   const [gateError, setGateError] = useState<GatewayConnectionError | null>(null);
   const [version, setVersion] = useState("");
   const [panelLoads, setPanelLoads] = useState<PanelLoads>({});
-  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [meta, setMeta] = useState<CapMeta[]>([]);
   const [settings, setSettings] = useState<SettingsShape | null>(null);
   const [sources, setSources] = useState<SourceShape[]>([]);
@@ -217,21 +221,15 @@ export function App() {
     reason: "",
     detectedAt: "",
   });
-  const [stream, setStream] = useState<StreamItem[]>([]);
-
-  const [prompt, setPrompt] = useState("");
-  const [turnRunning, setTurnRunning] = useState(false);
+  const [chat, dispatchChat] = useReducer(chatReducer, EMPTY_CHAT);
   const [auditCheck, setAuditCheck] = useState<string>("");
   const [sessionId, setSessionId] = useState<string>(
     () => parseRoute(window.location.hash).sessionId ?? readStoredSessionId()
   );
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [sessionSearch, setSessionSearch] = useState("");
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
   const [sessionSearching, setSessionSearching] = useState(false);
-  const [streamingText, setStreamingText] = useState("");
-  const [streaming, setStreaming] = useState(false);
 
   const [srcTitle, setSrcTitle] = useState("");
   const [srcVersion, setSrcVersion] = useState("1");
@@ -319,17 +317,22 @@ export function App() {
   const clientRef = useRef<GatewayClient | null>(null);
   const supervisorRef = useRef<ConnectionSupervisor | null>(null);
   const sessionIdRef = useRef(sessionId);
-
-  /** Adds a live event to the conversation. Results of other actions use notify(). */
-  function pushStream(kind: StreamItem["kind"], text: string, chip?: VerdictChip): void {
-    setStream((prev) =>
-      [...prev, { id: streamSeq++, kind, text, chip, at: Date.now() }].slice(-200)
-    );
-  }
+  const transcriptRequests = useRef(new Map<string, number>());
 
   function requireClient(): GatewayClient {
     if (!clientRef.current) throw new Error("The gateway is not connected.");
     return clientRef.current;
+  }
+
+  async function loadTranscript(wanted: string): Promise<void> {
+    const request = (transcriptRequests.current.get(wanted) ?? 0) + 1;
+    transcriptRequests.current.set(wanted, request);
+    const page = await requireClient().request<{ entries: TranscriptEntry[] }>("sessions.get", {
+      sessionId: wanted,
+    });
+    // A slower, older answer must not replace a newer one.
+    if (transcriptRequests.current.get(wanted) !== request) return;
+    dispatchChat({ type: "transcript/loaded", sessionId: wanted, entries: page.entries ?? [] });
   }
 
   /** Each loader owns one data domain, so a failure stays with the panels it feeds. */
@@ -337,6 +340,9 @@ export function App() {
     approvals: async () => {
       const res = await requireClient().request<{ approvals: ApprovalRecord[] }>("approval.list");
       setApprovals(res.approvals);
+      for (const approval of res.approvals) {
+        dispatchChat({ type: "approval/requested", approval, at: Date.now() });
+      }
     },
     integrity: async () => {
       const res = await requireClient().request<IntegrityStatusShape>("integrity.status");
@@ -364,14 +370,7 @@ export function App() {
       const res = await requireClient().request<{ sessions: SessionSummary[] }>("sessions.list");
       setSessions(res.sessions);
     },
-    transcript: async () => {
-      const wanted = sessionIdRef.current;
-      const page = await requireClient().request<{ entries: TranscriptEntry[] }>("sessions.get", {
-        sessionId: wanted,
-      });
-      // The operator may have switched sessions while this was loading.
-      if (sessionIdRef.current === wanted) setTranscript(page.entries ?? []);
-    },
+    transcript: () => loadTranscript(sessionIdRef.current),
     audit: async () => {
       const res = await requireClient().request<{ events: AuditShape[] }>("audit.tail", {
         limit: 50,
@@ -578,17 +577,14 @@ export function App() {
     sessionIdRef.current = nextSessionId;
     setSessionId(nextSessionId);
     persistSessionId(nextSessionId);
-    setStreaming(false);
-    setStreamingText("");
-    setStream([]);
-    setTranscript([]);
     setPersistentRun(null);
     void load("transcript");
     void load("persistent");
   }
 
   function openSession(nextSessionId: string): void {
-    setSessionsOpen(false);
+    // Switch now: the hash event arrives later, and typing must not reach the old session.
+    if (nextSessionId !== sessionIdRef.current) activateSession(nextSessionId);
     navigate(formatRoute({ area: "chat", view: "conversation", sessionId: nextSessionId }));
   }
 
@@ -605,20 +601,23 @@ export function App() {
   }, [route.area, route.sessionId]);
 
   useEffect(() => {
-    setSessionsOpen(false);
     const label = viewById(route.area, route.view)?.label;
     document.title = `${route.area === "chat" ? "Chat" : label} · Vanta Prime`;
     window.scrollTo(0, 0);
   }, [route.area, route.view]);
 
+  // A turn started elsewhere has no response to wait for, so watch its transcript.
+  const activeTurn = runningTurn(sessionChat(chat, sessionId));
+  const watching =
+    connection.phase === "online" && activeTurn !== undefined && !activeTurn.local;
   useEffect(() => {
-    if (!sessionsOpen) return;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setSessionsOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [sessionsOpen]);
+    if (!watching) return;
+    const timer = window.setInterval(() => {
+      // A failed poll is retried by the next one.
+      loadTranscript(sessionId).catch(() => undefined);
+    }, 2_000);
+    return () => window.clearInterval(timer);
+  }, [watching, sessionId]);
 
   function returnToGate(error: GatewayConnectionError | null): void {
     setOpened(false);
@@ -636,8 +635,7 @@ export function App() {
     setSources([]);
     setJobs([]);
     setSessions([]);
-    setTranscript([]);
-    setStream([]);
+    dispatchChat({ type: "reset" });
   }
 
   useEffect(() => {
@@ -679,7 +677,6 @@ export function App() {
         setJobs(params.jobs as CronShape[]);
       }
       if (event === "cron.delivery") {
-        pushStream("delivery", `${String(params.channel ?? "")}: ${String(params.message ?? "")}`);
         notify("success", `Scheduled delivery to ${String(params.channel ?? "the console")}.`);
       }
       if (event === "approval.requested" && params.approval) {
@@ -688,12 +685,18 @@ export function App() {
           ...prev.filter((item) => item.id !== next.id),
           next,
         ]);
-        pushStream("info", `Approval requested: ${next.summary}`);
+        dispatchChat({ type: "approval/requested", approval: next, at: Date.now() });
       }
       if (event === "approval.resolved" && typeof params.approvalId === "string") {
         setApprovals((prev) =>
           prev.filter((item) => item.id !== params.approvalId)
         );
+        dispatchChat({
+          type: "approval/resolved",
+          approvalId: params.approvalId,
+          status: String(params.status ?? (params.approved === true ? "approved" : "denied")),
+          at: Date.now(),
+        });
       }
       if (event === "skillsChanged") {
         if (Array.isArray(params.skills)) {
@@ -706,7 +709,11 @@ export function App() {
       if (event === "snapshot.taken" && params.snapshot) {
         const next = params.snapshot as SnapshotShape;
         setSnapshots((prev) => [next, ...prev.filter((item) => item.id !== next.id)]);
-        pushStream("info", `Snapshot recorded for ${next.path} (${next.toolName}).`);
+        dispatchChat({
+          type: "file/changed",
+          sessionId: next.sessionId,
+          change: { snapshotId: next.id, path: next.path, toolName: next.toolName },
+        });
       }
       if (event === "snapshot.restored") {
         void refreshSnapshots();
@@ -721,13 +728,6 @@ export function App() {
         if (next?.id) {
           setSubagents((prev) => [next, ...prev.filter((item) => item.id !== next.id)]);
         }
-        const label =
-          event === "subagent.killed"
-            ? "killed"
-            : event === "subagent.completed"
-              ? "completed"
-              : "spawned";
-        pushStream("info", `Subagent ${String(next?.id ?? "")} ${label}.`);
       }
       if (event === "integrity.lockdown") {
         const next = (params.lockdown ?? params) as IntegrityLockdownShape;
@@ -745,14 +745,30 @@ export function App() {
           });
         }
       }
-      if (event === "agent.delta") {
-        const deltaSession =
-          typeof params.sessionId === "string" ? params.sessionId : "";
-        if (deltaSession && deltaSession !== sessionIdRef.current) return;
-        const delta = typeof params.delta === "string" ? params.delta : "";
-        if (!delta) return;
-        setStreaming(true);
-        setStreamingText((prev) => prev + delta);
+      const eventSession = typeof params.sessionId === "string" ? params.sessionId : "";
+      if (event === "agent.delta" && typeof params.delta === "string") {
+        dispatchChat({
+          type: "delta",
+          sessionId: eventSession,
+          delta: params.delta,
+          at: Date.now(),
+        });
+      }
+      if (event === "agent.tool") {
+        dispatchChat({
+          type: "tool",
+          sessionId: eventSession,
+          phase: String(params.phase ?? ""),
+          callId: String(params.toolCallId ?? ""),
+          toolName: String(params.toolName ?? "tool"),
+          args:
+            params.args && typeof params.args === "object" && !Array.isArray(params.args)
+              ? (params.args as Record<string, unknown>)
+              : undefined,
+          result: typeof params.result === "string" ? params.result : undefined,
+          error: typeof params.error === "string" ? params.error : undefined,
+          at: Date.now(),
+        });
       }
       if (
         event === "improve.candidate.updated" ||
@@ -768,28 +784,23 @@ export function App() {
         }
       }
       if (event === "agent.cancelled") {
-        const cancelledSession =
-          typeof params.sessionId === "string" ? params.sessionId : "";
-        if (!cancelledSession || cancelledSession === sessionIdRef.current) {
-          setStreaming(false);
-        }
+        dispatchChat({ type: "turn/cancelled", sessionId: eventSession, at: Date.now() });
       }
       if (event === "agent.verdict") {
-        const verdictStatus = String(params.status ?? "");
-        const toolName = String(params.toolName ?? "tool");
-        const reasons = Array.isArray(params.reasons)
-          ? params.reasons.filter((item): item is string => typeof item === "string")
-          : [];
-        const chip: VerdictChip =
-          verdictStatus === "repaired"
-            ? "REPAIRED"
-            : verdictStatus === "post_check_fail"
-              ? "POST-CHECK FAIL"
-              : verdictStatus === "pass"
-                ? "PASS"
-                : "FAIL";
-        const detail = reasons.length > 0 ? ` — ${reasons.join("; ")}` : "";
-        pushStream("verdict", `${toolName}${detail}`, chip);
+        dispatchChat({
+          type: "verdict",
+          sessionId: eventSession,
+          verdict: {
+            proposalId: typeof params.proposalId === "string" ? params.proposalId : undefined,
+            parentProposalId:
+              typeof params.parentProposalId === "string" ? params.parentProposalId : undefined,
+            toolName: String(params.toolName ?? "tool"),
+            status: String(params.status ?? ""),
+            reasons: Array.isArray(params.reasons)
+              ? params.reasons.filter((item): item is string => typeof item === "string")
+              : [],
+          },
+        });
       }
     });
 
@@ -1075,61 +1086,63 @@ export function App() {
     }
   }
 
-  async function sendPrompt(e: FormEvent): Promise<void> {
-    e.preventDefault();
-    const text = prompt.trim();
-    if (!text) return;
-    const turnSession = sessionIdRef.current;
+  async function sendPrompt(turnSession: string, input: PromptInput): Promise<void> {
+    const turnId = `turn-${turnSeq++}`;
     const isCurrent = (): boolean => sessionIdRef.current === turnSession;
-    const sent: TranscriptEntry = {
+    const reload = (): Promise<void> =>
+      isCurrent() ? load("transcript") : loadTranscript(turnSession).catch(() => undefined);
+    dispatchChat({
+      type: "turn/started",
       sessionId: turnSession,
-      role: "user",
-      content: text,
-      timestamp: new Date().toISOString(),
-    };
-    setPrompt("");
-    setTurnRunning(true);
-    setStreaming(true);
-    setStreamingText("");
-    setTranscript((prev) => [...prev, sent]);
+      turnId,
+      input: { text: input.text, images: input.images, agentId: input.agentId },
+      at: Date.now(),
+    });
     try {
-      const res = await requireClient().request<PromptResult>("agent.prompt", {
+      const result = await requireClient().request<PromptResult>("agent.prompt", {
         sessionId: turnSession,
-        prompt: text,
+        prompt: input.text,
+        ...(input.images.length > 0
+          ? { images: input.images.map((image) => ({ dataUri: image.dataUri })) }
+          : {}),
+        ...(input.agentId ? { agentId: input.agentId } : {}),
       });
-      // The transcript is the only source of messages, so each turn appears once.
-      if (isCurrent()) {
-        await load("transcript");
-        for (const blocked of res.blockedTools ?? []) {
-          pushStream("block", `${blocked.toolName}: ${blocked.code} — ${blocked.reason}`);
-        }
-        if (res.cancelled || res.stopReason === "cancelled") {
-          pushStream("info", "Turn cancelled.");
-        }
+      dispatchChat({
+        type: "turn/settled",
+        sessionId: turnSession,
+        turnId,
+        result,
+        at: Date.now(),
+      });
+      if (result.stopReason === "provider_error" && !isCurrent()) {
+        notify("error", `A message in another session was not completed: ${result.output}`);
       }
-      await refreshSessions();
-      await refreshAudit();
     } catch (err: unknown) {
-      setPrompt((current) => (current.trim() ? current : text));
-      setTranscript((prev) => prev.filter((entry) => entry !== sent));
-      if (isConnectionClosed(err)) {
-        notify(
-          "error",
-          "The connection closed before the reply arrived. Your message is back in the box. The gateway may already have it, so check the conversation before sending again."
-        );
-      } else {
-        notify(
-          "error",
-          `Message not completed: ${err instanceof Error ? err.message : "the gateway did not say why"}. Your text is back in the box.`
-        );
-        // The gateway may have saved part of the turn before failing.
-        if (isCurrent()) await load("transcript");
+      const connectionLost = isConnectionClosed(err);
+      const detail = err instanceof Error ? err.message : "The gateway did not say why.";
+      const message = connectionLost
+        ? "The connection closed before the reply arrived. The gateway may already have this message, so check the conversation before sending again."
+        : detail.includes("PROVIDER_VISION_UNAVAILABLE")
+          ? "No vision provider is configured, so the image could not be read. Remove it or set up a vision provider in Settings."
+          : `Message not completed: ${detail}`;
+      dispatchChat({
+        type: "turn/failed",
+        sessionId: turnSession,
+        turnId,
+        message,
+        connectionLost,
+        at: Date.now(),
+      });
+      // The conversation explains its own failures. Elsewhere, a toast has to.
+      if (connectionLost || !isCurrent() || parseRoute(window.location.hash).area !== "chat") {
+        notify("error", message);
       }
-    } finally {
-      setStreaming(false);
-      setStreamingText("");
-      setTurnRunning(false);
+      if (connectionLost) return;
     }
+    // The gateway may have saved part of the turn even when it failed.
+    await reload();
+    await refreshSessions();
+    await refreshAudit();
   }
 
   async function startPersistentRun(event: FormEvent): Promise<void> {
@@ -1203,16 +1216,18 @@ export function App() {
     }
   }
 
-  async function stopTurn(): Promise<void> {
+  async function stopTurn(turnSession: string): Promise<void> {
+    dispatchChat({ type: "turn/stopping", sessionId: turnSession, stopping: true });
     try {
-      const res = await clientRef.current?.request<{
-        cancelled: boolean;
-        sessionId: string;
-      }>("agent.cancel", { sessionId });
-      if (res && !res.cancelled) {
-        notify("success", "No active turn to cancel.");
-      }
+      const res = await requireClient().request<{ cancelled: boolean }>("agent.cancel", {
+        sessionId: turnSession,
+      });
+      if (res.cancelled) return;
+      notify("success", "That turn had already ended.");
+      await loadTranscript(turnSession);
+      dispatchChat({ type: "turn/cancelled", sessionId: turnSession, at: Date.now() });
     } catch (err: unknown) {
+      dispatchChat({ type: "turn/stopping", sessionId: turnSession, stopping: false });
       notify("error", err instanceof Error ? err.message : "Cancel failed");
     }
   }
@@ -1724,6 +1739,11 @@ export function App() {
   const enabledCount = meta.filter((cap) => settings?.capabilities[cap.key]?.enabled).length;
   const regulatoryOn = !!settings?.regulatory.enabled;
   const online = connection.phase === "online";
+  const activeChat = sessionChat(chat, sessionId);
+  const savedSession = sessions.find((item) => item.sessionId === sessionId);
+  const conversationTitle = savedSession
+    ? sessionTitle(savedSession)
+    : activeChat.turns.find((turn) => turn.user?.text)?.user?.text || "New conversation";
   const counts: NavCounts = {
     approvals: approvals.length,
     sources: sources.length,
@@ -1743,9 +1763,10 @@ export function App() {
     );
   }
 
-  const approvalCard = (
+  const approvalCard = (compact: boolean) => (
     <ApprovalBanner
       approvals={approvals}
+      compact={compact}
       onRespond={(id, approved) => void respondApproval(id, approved)}
     />
   );
@@ -1754,77 +1775,25 @@ export function App() {
     switch (route.view) {
       case "conversation":
         return (
-          <>
-            {approvalCard}
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]">
-              <div className="lg:hidden">
-                <Button onClick={() => setSessionsOpen(true)}>
-                  <IconFolder /> Sessions
-                </Button>
-              </div>
-              {/* One instance: a sidebar on wide screens, a drawer on narrow ones. */}
-              <div
-                role={sessionsOpen ? "dialog" : undefined}
-                aria-label={sessionsOpen ? "Sessions drawer" : undefined}
-                className={
-                  sessionsOpen
-                    ? "fixed inset-0 z-50 flex lg:static lg:z-auto lg:block"
-                    : "hidden lg:block"
-                }
-              >
-                {sessionsOpen ? (
-                  <button
-                    type="button"
-                    aria-label="Close sessions"
-                    onClick={() => setSessionsOpen(false)}
-                    className="absolute inset-0 bg-black/60 lg:hidden"
-                  />
-                ) : null}
-                <div className="relative w-[min(20rem,88vw)] overflow-y-auto bg-vp-surface lg:w-auto lg:bg-transparent">
-                  <PanelSlot
-                    title={PANEL_LOAD_TITLES.sessions}
-                    state={panelLoads.sessions}
-                    onRetry={() => void load("sessions")}
-                  >
-                    <SessionsPanel
-                      sessions={sessions}
-                      activeSessionId={sessionId}
-                      searchQuery={sessionSearch}
-                      searchHits={sessionHits}
-                      searching={sessionSearching}
-                      disabled={!online}
-                      onNewSession={() => openSession(createSessionId())}
-                      onSelectSession={openSession}
-                      onSearchQuery={setSessionSearch}
-                      onSearch={(event) => {
-                        event.preventDefault();
-                        void (async () => {
-                          const query = sessionSearch.trim();
-                          if (!query) {
-                            setSessionHits([]);
-                            return;
-                          }
-                          setSessionSearching(true);
-                          try {
-                            const result = await clientRef.current?.request<{
-                              hits: SessionSearchHit[];
-                            }>("sessions.search", { query });
-                            setSessionHits(result?.hits ?? []);
-                          } catch (err: unknown) {
-                            notify(
-                              "error",
-                              err instanceof Error ? err.message : "Session search failed"
-                            );
-                          } finally {
-                            setSessionSearching(false);
-                          }
-                        })();
-                      }}
-                    />
-                  </PanelSlot>
-                </div>
-              </div>
-              <div className="min-w-0 space-y-3">
+          <ChatView
+            sessionId={sessionId}
+            title={conversationTitle}
+            chat={activeChat}
+            loading={online && activeChat.savedCount === null && !panelLoads.transcript?.error}
+            online={online}
+            settings={settings}
+            sourceCount={sources.length}
+            posture={postureLabel(settings, presets)}
+            agents={agentProfiles.filter((agent) => agent.enabled)}
+            visionReady={hasVisionProvider(settings)}
+            onDraft={(patch) => dispatchChat({ type: "draft/changed", sessionId, patch })}
+            onSend={(input) => void sendPrompt(sessionId, input)}
+            onStop={() => void stopTurn(sessionId)}
+            onDismissFailure={() => dispatchChat({ type: "failure/dismissed", sessionId })}
+            onRespond={(id, approved) => void respondApproval(id, approved)}
+            notice={
+              <>
+                {approvalCard(true)}
                 {panelLoads.transcript?.error ? (
                   <ErrorState
                     title={PANEL_LOAD_TITLES.transcript}
@@ -1832,25 +1801,61 @@ export function App() {
                     onRetry={() => void load("transcript")}
                   />
                 ) : null}
-                <StreamPanel
-                  transcript={transcript}
-                  stream={stream}
-                  streaming={streaming}
-                  streamingText={streamingText}
-                  prompt={prompt}
-                  online={online}
-                  turnRunning={turnRunning}
-                  regulatoryOn={regulatoryOn}
-                  onPrompt={setPrompt}
-                  onSubmit={(event) => void sendPrompt(event)}
-                  onStop={() => void stopTurn()}
+              </>
+            }
+            renderSessions={(close) => (
+              <PanelSlot
+                title={PANEL_LOAD_TITLES.sessions}
+                state={panelLoads.sessions}
+                onRetry={() => void load("sessions")}
+              >
+                <SessionsPanel
+                  sessions={sessions}
+                  activeSessionId={sessionId}
+                  searchQuery={sessionSearch}
+                  searchHits={sessionHits}
+                  searching={sessionSearching}
+                  disabled={!online}
+                  onNewSession={() => {
+                    close();
+                    openSession(createSessionId());
+                  }}
+                  onSelectSession={(next) => {
+                    close();
+                    openSession(next);
+                  }}
+                  onSearchQuery={setSessionSearch}
+                  onSearch={(event) => {
+                    event.preventDefault();
+                    void (async () => {
+                      const query = sessionSearch.trim();
+                      if (!query) {
+                        setSessionHits([]);
+                        return;
+                      }
+                      setSessionSearching(true);
+                      try {
+                        const result = await clientRef.current?.request<{
+                          hits: SessionSearchHit[];
+                        }>("sessions.search", { query });
+                        setSessionHits(result?.hits ?? []);
+                      } catch (err: unknown) {
+                        notify(
+                          "error",
+                          err instanceof Error ? err.message : "Session search failed"
+                        );
+                      } finally {
+                        setSessionSearching(false);
+                      }
+                    })();
+                  }}
                 />
-              </div>
-            </div>
-          </>
+              </PanelSlot>
+            )}
+          />
         );
       case "approvals":
-        if (approvals.length > 0) return approvalCard;
+        if (approvals.length > 0) return approvalCard(false);
         return slot(
           "approvals",
           <EmptyState title="Nothing is waiting for you">

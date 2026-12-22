@@ -1,4 +1,5 @@
 import type { FormEvent } from "react";
+import { Timestamp } from "./components/primitives.js";
 
 export interface SessionSummary {
   sessionId: string;
@@ -14,6 +15,13 @@ export interface SessionSearchHit {
   timestamp: string;
   snippet: string;
   rank: number;
+}
+
+/** The gateway uses the id as a title when a session has no user message. */
+export function sessionTitle(session: SessionSummary | undefined): string {
+  if (!session?.title || session.title === session.sessionId) return "Untitled session";
+  // Image metadata follows the message text and may be cut short.
+  return session.title.replace(/\s*\[image mimeType=.*$/s, "") || "Image";
 }
 
 export function SessionsPanel(props: {
@@ -90,8 +98,15 @@ export function SessionsPanel(props: {
                   onClick={() => props.onSelectSession(hit.sessionId)}
                   className="w-full cursor-pointer rounded-xl border border-vp-border/70 bg-vp-void/40 px-3 py-2 text-left transition hover:border-vp-electric/40"
                 >
-                  <div className="font-mono text-xs text-vp-electric">
-                    {hit.sessionId}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-semibold text-vp-text">
+                      {sessionTitle(
+                        props.sessions.find((session) => session.sessionId === hit.sessionId)
+                      )}
+                    </span>
+                    <span className="shrink-0 text-vp-muted">
+                      <Timestamp value={hit.timestamp} relative />
+                    </span>
                   </div>
                   <div className="mt-1 text-xs leading-5 text-vp-muted">
                     {hit.snippet}
@@ -103,7 +118,7 @@ export function SessionsPanel(props: {
         </div>
       )}
 
-      <ul className="vp-scroll max-h-64 space-y-2 overflow-y-auto px-4 py-3" aria-label="Session list">
+      <ul className="space-y-2 px-4 py-3" aria-label="Session list">
         {props.sessions.length === 0 ? (
           <li className="rounded-xl border border-dashed border-vp-border/70 px-3 py-4 text-center text-xs text-vp-muted">
             No saved sessions yet. Start a task to create one.
@@ -126,14 +141,11 @@ export function SessionsPanel(props: {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-semibold text-vp-text">
-                      {session.title || session.sessionId}
+                      {sessionTitle(session)}
                     </span>
-                    <span className="shrink-0 font-mono text-xs text-vp-muted">
-                      {session.turnCount} turns
+                    <span className="shrink-0 text-xs text-vp-muted">
+                      <Timestamp value={session.updatedAt} relative />
                     </span>
-                  </div>
-                  <div className="mt-1 truncate font-mono text-xs text-vp-muted">
-                    {session.sessionId}
                   </div>
                   {session.lastPreview && (
                     <div className="mt-1 truncate text-xs text-vp-muted">

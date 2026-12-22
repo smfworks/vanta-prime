@@ -27,27 +27,36 @@ function previewLabel(kind: ReturnType<typeof formatApprovalPreview>["kind"]): s
 
 export function ApprovalBanner({
   approvals,
+  compact = false,
   onRespond,
 }: {
   approvals: ApprovalRecord[];
+  /** On narrow screens, hide the preview until asked so the page below stays visible. */
+  compact?: boolean;
   onRespond: (id: string, approved: boolean) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [details, setDetails] = useState(false);
   if (approvals.length === 0) return null;
 
   const current = approvals[0]!;
   const preview = formatApprovalPreview(current);
   const shown = expanded ? preview.body : truncatePreview(preview.body).visible;
   const capability = capabilityForTool(current.toolName);
+  const wideOnly = compact && !details ? "hidden lg:block" : "";
 
   return (
-    <div className="sticky top-14 z-20">
+    <div className="sticky top-14 z-20 shrink-0">
       <section
         id="approval-banner"
         aria-label="Pending approvals"
         className="vp-panel vp-panel-warn overflow-hidden rounded-2xl"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-warn/20 bg-vp-warn/[0.04] px-5 py-4">
+        <div
+          className={`flex-wrap items-center justify-between gap-3 border-b border-vp-warn/20 bg-vp-warn/[0.04] px-5 py-3 ${
+            compact ? "hidden lg:flex" : "flex"
+          }`}
+        >
           <SectionTitle
             icon={<IconAlert />}
             kicker="Human in the loop"
@@ -59,8 +68,12 @@ export function ApprovalBanner({
             Action needed
           </span>
         </div>
-        <div className="space-y-3 p-4">
-          <div className="rounded-xl border border-vp-warn/25 bg-vp-void/50 p-4">
+        <div className={`space-y-3 ${compact ? "p-2 lg:p-4" : "p-4"}`}>
+          <div
+            className={`rounded-xl border border-vp-warn/25 bg-vp-void/50 ${
+              compact ? "vp-scroll max-h-[40dvh] overflow-y-auto p-3" : "p-4"
+            }`}
+          >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -77,16 +90,14 @@ export function ApprovalBanner({
                 <div className="mt-1 text-xs leading-5 text-vp-muted">
                   {current.summary}
                 </div>
-                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-vp-muted">
+                <div className={`mt-2 space-x-3 font-mono text-xs text-vp-muted ${wideOnly}`}>
                   {current.sessionId ? <span>session {current.sessionId}</span> : null}
                   {preview.targetPath ? <span>path {preview.targetPath}</span> : null}
                 </div>
               </div>
-              <span className="font-mono text-xs text-vp-muted">
-                {current.id}
-              </span>
+              <span className={`font-mono text-xs text-vp-muted ${wideOnly}`}>{current.id}</span>
             </div>
-            <div className="mt-3">
+            <div className={`mt-3 ${wideOnly}`}>
               <div className="mb-1 text-xs text-vp-muted">
                 {previewLabel(preview.kind)}
               </div>
@@ -106,6 +117,16 @@ export function ApprovalBanner({
               ) : null}
             </div>
             <div className="mt-3 flex items-center justify-end gap-2">
+              {compact ? (
+                <button
+                  type="button"
+                  aria-expanded={details}
+                  onClick={() => setDetails((value) => !value)}
+                  className="vp-button-ghost mr-auto cursor-pointer rounded-lg px-3 py-2 text-xs font-medium lg:hidden"
+                >
+                  {details ? "Hide details" : "Details"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => onRespond(current.id, false)}
