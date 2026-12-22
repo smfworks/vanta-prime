@@ -37,6 +37,7 @@ export interface CliFlags {
   dryRun: boolean;
   strict: boolean;
   overwrite: boolean;
+  index?: string;
   keyId?: string;
   key?: string;
   publicKey?: string;
@@ -81,9 +82,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
     inputs: [],
     reconcile: false,
     dryRun: false,
-    strict: false,
+    strict: true,
     overwrite: false,
-    requireSigned: false,
+    requireSigned: true,
     artifact: [],
   };
   const positional: string[] = [];
@@ -357,6 +358,19 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.strict = true;
       continue;
     }
+    if (arg === "--no-strict") {
+      flags.strict = false;
+      continue;
+    }
+    if (arg === "--index") {
+      flags.index = takeValue(argv, i, "--index");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--index=")) {
+      flags.index = arg.slice("--index=".length);
+      continue;
+    }
     if (arg === "--overwrite") {
       flags.overwrite = true;
       continue;
@@ -399,6 +413,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--require-signed") {
       flags.requireSigned = true;
+      continue;
+    }
+    if (arg === "--allow-unsigned" || arg === "--no-require-signed") {
+      flags.requireSigned = false;
       continue;
     }
     if (arg === "--artifact") {
@@ -547,7 +565,7 @@ Commands:
   index keygen         Generate an Ed25519 index signing key and trust it
   index keys           List, add, or revoke trusted index public keys
   index sign <file>    Sign a skill/plugin index payload
-  index verify <file>  Verify a signed skill/plugin index
+  index verify <file>  Verify a signed skill/plugin index (unsigned envelopes fail unless --allow-unsigned)
   plugins init <dir>   Scaffold a new plugin directory
   plugins list         List installed plugins
   plugins inspect <id> Inspect an installed plugin

@@ -48,6 +48,12 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Attribution files
+        run: |
+          test -f CREDITS.md
+          test -f NOTICE
+          grep -q '^## Credits' README.md
+
       - name: Test
         run: pnpm test
 

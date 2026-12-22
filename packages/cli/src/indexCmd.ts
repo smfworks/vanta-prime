@@ -183,19 +183,14 @@ export async function cmdIndex(
         const envelopePath = rest[0]?.trim();
         if (!envelopePath) {
           return fail(
-            "Usage: vanta index verify <envelope.json> [--require-signed] [--artifact id=path]",
+            "Usage: vanta index verify <envelope.json> [--allow-unsigned] [--artifact id=path]",
             flags.json
           );
         }
         const parsed = readJsonFile(path.resolve(envelopePath));
         const artifacts = parseArtifacts(flags.artifact);
         const result = verifySignedIndex(parsed, store, {
-          requireSigned: flags.requireSigned || Boolean(
-            parsed &&
-              typeof parsed === "object" &&
-              parsed !== null &&
-              "signature" in (parsed as SignedIndexEnvelope)
-          ),
+          requireSigned: flags.requireSigned,
           artifacts: artifacts.length > 0 ? artifacts : undefined,
           audit,
           sessionId: "cli",

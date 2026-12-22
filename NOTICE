@@ -1,0 +1,16 @@
+Vanta Prime
+Copyright (c) 2026 SMF Works
+
+This product includes original SMF Works documentation assets in docs/assets/.
+
+Skill directories follow the public agentskills.io SKILL.md layout:
+https://agentskills.io
+
+The IDE stdio server implements Agent Client Protocol v1:
+https://agentclientprotocol.com
+
+Third-party runtime and tooling dependencies remain under their respective
+open-source licenses. See package manifests for the dependency list.
+
+This NOTICE file is provided for attribution. The software itself is licensed
+under the MIT License in LICENSE.

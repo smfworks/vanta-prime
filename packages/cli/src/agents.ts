@@ -134,12 +134,12 @@ export async function cmdAgents(
         );
       }
       case "send": {
-        const fromAgentId = rest[0]?.trim() || flags.from?.trim();
+        const agentId = rest[0]?.trim() || flags.from?.trim();
         const toAgentId = rest[1]?.trim() || flags.to?.trim();
         const text = rest.slice(2).join(" ").trim() || flags.payload?.trim();
-        if (!fromAgentId || !toAgentId || !text) {
+        if (!agentId || !toAgentId || !text) {
           return fail(
-            "Usage: vanta agents send <fromAgentId> <toAgentId> <text>",
+            "Usage: vanta agents send <agentId> <toAgentId> <text>",
             flags.json
           );
         }
@@ -152,7 +152,7 @@ export async function cmdAgents(
           }
         }
         const params: Record<string, unknown> = {
-          fromAgentId,
+          agentId,
           toAgentId,
           payload,
         };
@@ -189,8 +189,11 @@ export async function cmdAgents(
           if (!messageId) {
             return fail("Usage: vanta agents messages ack <id> [--id <agentId>]", flags.json);
           }
-          const params: Record<string, unknown> = { id: messageId };
-          if (flags.from) params.agentId = flags.from;
+          const ackAgentId = flags.from?.trim() || flags.id?.trim() || "";
+          if (!ackAgentId) {
+            return fail("Usage: vanta agents messages ack <id> --from <agentId>", flags.json);
+          }
+          const params: Record<string, unknown> = { id: messageId, agentId: ackAgentId };
           return printResult(
             flags,
             await gatewayRpc(layout, flags, "agents.messages.ack", params)

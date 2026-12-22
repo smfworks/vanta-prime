@@ -3,7 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AuditLog } from "@vanta-prime/policy";
 import { z } from "zod";
-import { canonicalJson } from "./canonical.js";
+import {
+  assertCanonicalPrototypeKeys,
+  canonicalJson,
+} from "./canonical.js";
+
+export const SIGNED_INDEX_DOMAIN = "vanta-prime/signed-index/v1\n";
+
+const verifiedIndexBrand: unique symbol = Symbol("VerifiedIndexEntry");
 
 export const INDEX_UNTRUSTED_KEY = "INDEX_UNTRUSTED_KEY";
 export const INDEX_KEY_REVOKED = "INDEX_KEY_REVOKED";
@@ -92,11 +99,44 @@ export interface VerifySignedIndexOptions {
   agentId?: string;
 }
 
+export type VerifiedIndexEntry = SignedIndexEntry & {
+  readonly [verifiedIndexBrand]: true;
+  readonly indexId: string;
+  readonly keyId: string;
+};
+
 export interface VerifySignedIndexSuccess {
   ok: true;
   code: typeof INDEX_VERIFY_OK;
   payload: SignedIndexPayload;
   keyId: string;
+  verifiedEntries: VerifiedIndexEntry[];
+}
+
+function brandVerifiedEntries(
+  payload: SignedIndexPayload,
+  keyId: string
+): VerifiedIndexEntry[] {
+  return payload.entries.map((entry) => {
+    const verified = {
+      ...entry,
+      indexId: payload.indexId,
+      keyId,
+    } as VerifiedIndexEntry;
+    Object.defineProperty(verified, verifiedIndexBrand, {
+      value: true,
+      enumerable: false,
+    });
+    return verified;
+  });
+}
+
+export function isVerifiedIndexEntry(value: unknown): value is VerifiedIndexEntry {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      (value as VerifiedIndexEntry)[verifiedIndexBrand] === true
+  );
 }
 
 export interface VerifySignedIndexFailure {
@@ -255,7 +295,12 @@ export function parseSignedIndexEnvelope(value: unknown): SignedIndexEnvelope {
 }
 
 export function canonicalIndexPayload(payload: SignedIndexPayload): string {
+  assertCanonicalPrototypeKeys(payload);
   return canonicalJson(SignedIndexPayloadSchema.parse(payload));
+}
+
+function signedIndexBytes(payload: SignedIndexPayload): Buffer {
+  return Buffer.from(`${SIGNED_INDEX_DOMAIN}${canonicalIndexPayload(payload)}`, "utf8");
 }
 
 /**
@@ -270,9 +315,10 @@ export function signIndex(
   if (!isKeyId(keyId)) {
     throw new Error("keyId must be a safe identifier.");
   }
+  assertCanonicalPrototypeKeys(payload);
   const parsed = SignedIndexPayloadSchema.parse(payload);
   const privateKey = assertPrivateKeyPem(privateKeyPem);
-  const bytes = Buffer.from(canonicalIndexPayload(parsed), "utf8");
+  const bytes = signedIndexBytes(parsed);
   const signature = crypto.sign(null, bytes, privateKey).toString("base64");
   return { payload: parsed, keyId, signature };
 }
@@ -300,7 +346,7 @@ function verifyPayloadSignature(
   if (!decoded) return false;
   try {
     const publicKey = crypto.createPublicKey(normalizePem(publicKeyPem));
-    const bytes = Buffer.from(canonicalIndexPayload(payload), "utf8");
+    const bytes = signedIndexBytes(payload);
     return crypto.verify(null, bytes, publicKey, decoded);
   } catch {
     return false;
@@ -371,7 +417,18 @@ export function verifySignedIndex(
   trustStore: IndexTrustStore,
   options: VerifySignedIndexOptions = {}
 ): VerifySignedIndexResult {
-  const requireSigned = options.requireSigned === true;
+  const requireSigned = options.requireSigned !== false;
+  try {
+    assertCanonicalPrototypeKeys(envelope);
+  } catch (err: unknown) {
+    return failVerify(
+      options,
+      INDEX_PAYLOAD_INVALID,
+      err instanceof Error
+        ? err.message
+        : "INDEX_PAYLOAD_INVALID: reject, don't strip prototype keys."
+    );
+  }
   const looksSigned =
     Boolean(envelope) &&
     typeof envelope === "object" &&
@@ -409,6 +466,7 @@ export function verifySignedIndex(
       code: INDEX_VERIFY_OK,
       payload: parsed.data,
       keyId: "",
+      verifiedEntries: [],
     };
   }
 
@@ -457,7 +515,13 @@ export function verifySignedIndex(
     reason: `Signed index '${payload.indexId}' verified with key '${keyId}'.`,
     evidenceSha256: sha256Hex(canonicalIndexPayload(payload)),
   });
-  return { ok: true, code: INDEX_VERIFY_OK, payload, keyId };
+  return {
+    ok: true,
+    code: INDEX_VERIFY_OK,
+    payload,
+    keyId,
+    verifiedEntries: brandVerifiedEntries(payload, keyId),
+  };
 }
 
 export class IndexTrustStore {

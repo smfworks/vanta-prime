@@ -397,9 +397,34 @@ const SKIP_DIR_NAMES = new Set([
 const SKIP_FILE_NAMES = new Set([
   "settings.json",
   ".gateway-token",
+]);
+const GATEWAY_CONTROL_FILES = new Set([
   "vanta.db",
+  "vanta.db-wal",
+  "vanta.db-shm",
+  "vanta.db.anchor.json",
+  "vanta.db.checkpoint.json",
   "sources.db",
+  "sources.db-wal",
+  "sources.db-shm",
+  "agents.db",
+  "agents.db-wal",
+  "agents.db-shm",
+  "observability.db",
+  "observability.db-wal",
+  "observability.db-shm",
   "audit.db",
+  "audit.db-wal",
+  "audit.db-shm",
+  "audit.db.anchor.json",
+  "audit.db.checkpoint.json",
+  "workflows/runs.sqlite",
+  "workflows/runs.sqlite-wal",
+  "workflows/runs.sqlite-shm",
+  "verify/skills-provenance.json",
+  "improve/lessons.db",
+  "improve/lessons.db-wal",
+  "improve/lessons.db-shm",
 ]);
 
 function checkpointsDir(workspaceRoot: string): string {
@@ -472,13 +497,12 @@ function writeCheckpointManifest(dir: string, record: WorkspaceCheckpointRecord)
 }
 
 function shouldSkipCheckpointPath(relPath: string): boolean {
-  const parts = relPath.split("/").filter(Boolean);
+  const normalized = relPath.replaceAll("\\", "/");
+  const parts = normalized.split("/").filter(Boolean);
   if (parts.some((part) => SKIP_DIR_NAMES.has(part))) return true;
   const base = parts[parts.length - 1] ?? "";
   if (SKIP_FILE_NAMES.has(base)) return true;
-  if (base.endsWith(".db") || base.endsWith(".db-wal") || base.endsWith(".db-shm")) {
-    return true;
-  }
+  if (GATEWAY_CONTROL_FILES.has(normalized)) return true;
   if (isProtectedControlPath(relPath)) return true;
   return false;
 }
@@ -603,12 +627,17 @@ export async function restoreWorkspaceCheckpoint(
   try {
     const dir = snapshotsDir(options.workspaceRoot);
     for (const file of checkpoint.files) {
-      if (isProtectedControlPath(file.path) || shouldSkipCheckpointPath(file.path)) {
+      if (isProtectedControlPath(file.path)) {
         return refuseCheckpoint(
           options,
           checkpoint,
           `Refusing to restore skipped path '${file.path}'.`
         );
+      }
+      // Live databases and audit anchors stay on the current process state.
+      // Older checkpoints may still list those paths; never rewind them.
+      if (shouldSkipCheckpointPath(file.path)) {
+        continue;
       }
       const blob = blobPath(dir, file.sha256);
       if (!fs.existsSync(blob)) {

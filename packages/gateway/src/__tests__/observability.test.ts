@@ -124,15 +124,15 @@ describe("gateway observability RPCs", () => {
     expect(resolved.error).toBeUndefined();
 
     const sent = await c.rpc("agents.send", {
-      fromAgentId: "alpha",
+      agentId: "alpha",
       toAgentId: "beta",
       payload: { text: "handoff" },
-      correlationId: "corr-observe-1",
+      runId: "corr-observe-1",
     });
     expect(sent.error).toBeUndefined();
 
     const denied = await c.rpc("agents.send", {
-      fromAgentId: "alpha",
+      agentId: "alpha",
       toAgentId: "beta",
       payload: "spoof",
       origin: "user",

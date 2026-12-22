@@ -187,4 +187,79 @@ describe("SnapshotStore", () => {
     );
     expect(fs.readFileSync(path.join(workspace, "persistent", "sess.json"), "utf8")).toBe("{}\n");
   });
+
+  it("does not capture or restore live audit anchors or sqlite sidecar files", async () => {
+    fs.writeFileSync(path.join(workspace, "note.txt"), "before-round-2\n");
+    audit.append({
+      sessionId: "s1",
+      agentId: "persistent",
+      toolName: "fs_write",
+      hookId: "test",
+      outcome: "allow",
+      code: "SEED",
+    });
+    const anchorPath = path.join(workspace, "audit.db.anchor.json");
+    expect(fs.existsSync(anchorPath)).toBe(true);
+    fs.mkdirSync(path.join(workspace, "workflows"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite"), "sqlite-before");
+    fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-wal"), "wal-before");
+    fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-shm"), "shm-before");
+    fs.writeFileSync(path.join(workspace, "notes.db"), "user-db-before");
+    fs.writeFileSync(path.join(workspace, "user.checkpoint.json"), '{"rev":1}\n');
+
+    const checkpoint = store.takeWorkspaceCheckpoint({
+      sessionId: "s1",
+      agentId: "persistent",
+      label: "pre-round-1",
+    });
+    const captured = store.getWorkspaceCheckpoint(checkpoint.id)?.files.map((file) => file.path) ?? [];
+    expect(captured).toContain("note.txt");
+    expect(captured).not.toContain("audit.db.anchor.json");
+    expect(captured).not.toContain("audit.db.checkpoint.json");
+    expect(captured).not.toContain("workflows/runs.sqlite");
+    expect(captured).not.toContain("workflows/runs.sqlite-wal");
+    expect(captured).not.toContain("workflows/runs.sqlite-shm");
+    expect(captured).toContain("notes.db");
+    expect(captured).toContain("user.checkpoint.json");
+
+    fs.writeFileSync(path.join(workspace, "note.txt"), "after-round-2\n");
+    fs.writeFileSync(path.join(workspace, "notes.db"), "user-db-after");
+    fs.writeFileSync(path.join(workspace, "user.checkpoint.json"), '{"rev":2}\n');
+    fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite"), "sqlite-live");
+    fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-wal"), "wal-live");
+    fs.writeFileSync(path.join(workspace, "workflows", "runs.sqlite-shm"), "shm-live");
+    audit.append({
+      sessionId: "s1",
+      agentId: "persistent",
+      toolName: "fs_write",
+      hookId: "test",
+      outcome: "allow",
+      code: "AFTER_CHECKPOINT",
+    });
+    const liveAnchor = fs.readFileSync(anchorPath, "utf8");
+
+    const restored = await restoreWorkspaceCheckpoint(checkpoint.id, {
+      workspaceRoot: workspace,
+      auditLog: audit,
+      sessionId: "s1",
+      agentId: "operator",
+    });
+    expect(restored.restored).toBe(true);
+    expect(fs.readFileSync(path.join(workspace, "note.txt"), "utf8")).toBe("before-round-2\n");
+    expect(audit.verifyChain().ok).toBe(true);
+    expect(JSON.parse(fs.readFileSync(anchorPath, "utf8")).rowCount).toBeGreaterThan(
+      JSON.parse(liveAnchor).rowCount
+    );
+    expect(fs.readFileSync(path.join(workspace, "workflows", "runs.sqlite"), "utf8")).toBe(
+      "sqlite-live"
+    );
+    expect(fs.readFileSync(path.join(workspace, "workflows", "runs.sqlite-wal"), "utf8")).toBe(
+      "wal-live"
+    );
+    expect(fs.readFileSync(path.join(workspace, "workflows", "runs.sqlite-shm"), "utf8")).toBe(
+      "shm-live"
+    );
+    expect(fs.readFileSync(path.join(workspace, "notes.db"), "utf8")).toBe("user-db-before");
+    expect(fs.readFileSync(path.join(workspace, "user.checkpoint.json"), "utf8")).toBe('{"rev":1}\n');
+  });
 });

@@ -22,6 +22,7 @@ import {
   registerSkillTools,
   type LlmProvider,
   type RegisteredTool,
+  systemAgentContext,
 } from "@vanta-prime/runtime";
 import type { SkillRegistry } from "@vanta-prime/skills";
 import { isProtectedControlPath, protectedControlPathReason } from "@vanta-prime/verify";
@@ -345,7 +346,11 @@ export async function runSpecialistTasks(input: {
       try {
         const turn = await runtime.runTurn({
           sessionId: specialistSession,
-          agentId: `specialist:${task.role}`,
+          agentContext: systemAgentContext({
+            agentId: `specialist:${task.role}`,
+            workspaceRoot: input.services.workspaceRoot,
+            settings: policy.getSettings(),
+          }),
           userPrompt: [
             "You are a read-only specialist.",
             "Use only the tools provided. Do not write files, run shell commands, or mutate state.",

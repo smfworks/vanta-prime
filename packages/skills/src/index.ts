@@ -5,3 +5,4 @@ export * from "./validate.js";
 export * from "./canonical.js";
 export * from "./signedIndex.js";
 export * from "./importLibrary.js";
+export * from "./provenanceLedger.js";

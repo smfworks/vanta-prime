@@ -6,8 +6,115 @@ import {
   MAX_ATTRIBUTE_STRING,
 } from "./schema.js";
 
-const SECRET_KEY =
-  /(?:secret|token|password|passwd|authorization|api[_-]?key|private[_-]?key|credential|cookie)/i;
+const SECRET_WORDS = new Set([
+  "secret",
+  "token",
+  "password",
+  "passwd",
+  "pwd",
+  "authorization",
+  "auth",
+  "session",
+  "signature",
+  "dsn",
+  "key",
+  "credential",
+  "cookie",
+  "bearer",
+  "private",
+  "jwt",
+  "passphrase",
+  "apikey",
+  "privatekey",
+  "secretkey",
+]);
+const HIGH_SENSITIVITY_WORDS = new Set([
+  "secret",
+  "password",
+  "passwd",
+  "pwd",
+  "credential",
+  "cookie",
+  "bearer",
+  "private",
+  "dsn",
+  "signature",
+  "jwt",
+  "passphrase",
+  "apikey",
+  "privatekey",
+  "secretkey",
+]);
+const SECRET_SUBSTRINGS = [
+  "secretkey",
+  "privatekey",
+  "apikey",
+  "passphrase",
+  "password",
+  "passwd",
+  "credential",
+  "signature",
+  "session",
+  "secret",
+  "token",
+  "cookie",
+  "bearer",
+  "auth",
+  "jwt",
+  "pwd",
+  "dsn",
+  "key",
+];
+const BENIGN_SUFFIXES = new Set(["id", "ids", "count", "length", "type"]);
+const PLURAL_TOKENS: Record<string, string> = {
+  credentials: "credential",
+  cookies: "cookie",
+  secrets: "secret",
+  tokens: "token",
+  keys: "key",
+  passwords: "password",
+};
+
+function splitKeyTokens(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((token) => PLURAL_TOKENS[token.toLowerCase()] ?? token.toLowerCase());
+}
+
+function compactKey(key: string): string {
+  return key.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+}
+
+function containsSecretSubstring(value: string): boolean {
+  return SECRET_SUBSTRINGS.some((word) => value.includes(word));
+}
+
+function hasHighSensitivity(tokens: readonly string[], compact: string): boolean {
+  if (tokens.some((token) => HIGH_SENSITIVITY_WORDS.has(token))) return true;
+  return [...HIGH_SENSITIVITY_WORDS].some((word) => compact.includes(word));
+}
+
+function hasBenignSuffix(tokens: readonly string[], compact: string): boolean {
+  const last = tokens[tokens.length - 1];
+  if (last && BENIGN_SUFFIXES.has(last)) return true;
+  return ["ids", "count", "length", "type", "id"].some((suffix) => compact.endsWith(suffix));
+}
+
+function isSecretKey(key: string): boolean {
+  const tokens = splitKeyTokens(key);
+  if (tokens.length === 0) return false;
+  const compact = compactKey(key);
+  if (hasBenignSuffix(tokens, compact) && !hasHighSensitivity(tokens, compact)) {
+    return false;
+  }
+  if (tokens.some((token) => SECRET_WORDS.has(token) || containsSecretSubstring(token))) {
+    return true;
+  }
+  return containsSecretSubstring(compact);
+}
 const BINARY_KEY = /(bytes|binary|buffer|image|base64|data[_-]?uri|blob)/i;
 const DATA_URI = /^data:[a-z0-9.+/-]+;base64,/i;
 
@@ -51,7 +158,7 @@ function sanitizeValue(value: unknown, depth: number): unknown {
       if (key === "__proto__" || key === "constructor" || key === "prototype") {
         continue;
       }
-      if (SECRET_KEY.test(key) || BINARY_KEY.test(key)) {
+      if (isSecretKey(key) || BINARY_KEY.test(key)) {
         out[key] = "[redacted]";
         continue;
       }

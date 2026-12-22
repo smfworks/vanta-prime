@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createGateway, type GatewayHandle } from "@vanta-prime/gateway";
 import type { LlmProvider } from "@vanta-prime/runtime";
 import {
+  digestSkillDirectory,
   generateIndexKeyPair,
   signIndex,
   type SignedIndexPayload,
@@ -248,7 +249,7 @@ describe.skipIf(!ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: /Verify chain/i }).click();
     const chain = page.getByText(/Audit chain OK/i);
     await chain.waitFor({ state: "visible", timeout: 10000 });
-    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 7 EVENTS VERIFIED\.$/i);
+    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 8 EVENTS VERIFIED\.$/i);
     await page.getByText("PASS", { exact: true }).first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -1619,7 +1620,7 @@ outputs:
       ],
     });
     const sent = (await rpc("agents.send", {
-      fromAgentId: "alpha",
+      agentId: "alpha",
       toAgentId: "beta",
       payload: { text: "handoff" },
     })) as { id: string; origin: string; hopDepth: number };
@@ -1667,9 +1668,30 @@ version: 1.0.0
 Summarize the release notes.
 `
     );
+    const importEnvelope = signIndex(
+      {
+        version: 1,
+        indexId: "ui-phase7-import",
+        publishedAt: "2026-12-22T00:00:00.000Z",
+        entries: [
+          {
+            id: "release-notes",
+            kind: "skill",
+            version: "1.0.0",
+            sha256: digestSkillDirectory(skillDir),
+            declaredCapabilities: [],
+            relativePath: "release-notes",
+            metadata: {},
+          },
+        ],
+      },
+      pair.keyId,
+      pair.privateKeyPem
+    );
     const imported = (await rpc("skills.import", {
       sourceDir: library,
       targetDir: path.join(workspace, "skills"),
+      envelope: importEnvelope,
     })) as { ok: boolean };
     expect(imported.ok).toBe(true);
 

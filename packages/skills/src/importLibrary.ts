@@ -14,6 +14,14 @@ import {
   type SkillMetadataValue,
 } from "./schema.js";
 import { validateSkillMarkdown } from "./validate.js";
+import {
+  isVerifiedIndexEntry,
+  type VerifiedIndexEntry,
+} from "./signedIndex.js";
+import {
+  defaultProvenanceLedgerPath,
+  recordImportedSkillDigest,
+} from "./provenanceLedger.js";
 
 export const SKILL_IMPORTER_VERSION = "0.1.0";
 export const SKILL_PROVENANCE_FILENAME = ".vanta-provenance.json";
@@ -79,9 +87,13 @@ export interface ImportSkillLibraryOptions {
   dryRun?: boolean;
   overwrite?: boolean;
   strict?: boolean;
+  requireSignedIndex?: boolean;
+  verifiedEntries?: readonly VerifiedIndexEntry[];
   audit?: Pick<AuditLog, "append">;
   sessionId?: string;
   agentId?: string;
+  workspaceRoot?: string;
+  ledgerPath?: string;
 }
 
 interface CollectedFile {
@@ -148,7 +160,7 @@ function auditImport(
   });
 }
 
-function digestFiles(files: CollectedFile[]): string {
+export function digestFiles(files: CollectedFile[]): string {
   const hash = crypto.createHash("sha256");
   const sorted = [...files].sort((a, b) =>
     a.relativePath.localeCompare(b.relativePath)
@@ -162,13 +174,37 @@ function digestFiles(files: CollectedFile[]): string {
   return hash.digest("hex");
 }
 
+export function digestSkillDirectory(skillDir: string): string {
+  const sourceRootReal = fs.realpathSync(skillDir);
+  const collected = collectSkillFiles(skillDir, sourceRootReal);
+  if (collected.error) {
+    throw new Error(collected.error.reason);
+  }
+  return digestFiles(collected.files);
+}
+
 function collectSkillFiles(
   skillDir: string,
   sourceRootReal: string
 ): { files: CollectedFile[]; error?: ImportRejectRecord } {
   const files: CollectedFile[] = [];
+  const visited = new Set<string>();
 
   const walk = (current: string): ImportRejectRecord | undefined => {
+    let currentReal: string;
+    try {
+      currentReal = fs.realpathSync(current);
+    } catch {
+      currentReal = path.resolve(current);
+    }
+    if (visited.has(currentReal)) {
+      return {
+        sourcePath: current,
+        reason: `Symlink recursion rejected at '${current}'.`,
+        code: SKILL_IMPORT_PATH_ESCAPE,
+      };
+    }
+    visited.add(currentReal);
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -367,7 +403,8 @@ export async function importSkillLibrary(
 ): Promise<ImportReport> {
   const dryRun = options.dryRun === true;
   const overwrite = options.overwrite === true;
-  const strict = options.strict === true;
+  const strict = options.strict !== false;
+  const requireSignedIndex = options.requireSignedIndex !== false;
   const report: ImportReport = {
     ok: true,
     dryRun,
@@ -537,6 +574,22 @@ export async function importSkillLibrary(
     }
 
     const sha256 = digestFiles(collected.files);
+    if (requireSignedIndex) {
+      const verified = (options.verifiedEntries ?? []).find(
+        (entry) =>
+          isVerifiedIndexEntry(entry) &&
+          (entry.id === name || entry.relativePath === name)
+      );
+      if (!verified || verified.sha256.toLowerCase() !== sha256.toLowerCase()) {
+        report.rejected.push({
+          name,
+          sourcePath: skillReal,
+          reason: `INDEX_SIGNATURE_INVALID: skill '${name}' is missing a verified signed-index digest match.`,
+          code: "INDEX_SIGNATURE_INVALID",
+        });
+        continue;
+      }
+    }
     const targetSkillDir = path.join(resolvedTarget, name);
     const provenance: SkillProvenanceSidecar = {
       importedAt: new Date().toISOString(),
@@ -568,6 +621,19 @@ export async function importSkillLibrary(
         path.join(targetSkillDir, SKILL_PROVENANCE_FILENAME),
         `${JSON.stringify(provenance, null, 2)}\n`
       );
+      const workspaceRoot =
+        options.workspaceRoot ??
+        (path.basename(resolvedTarget) === "skills"
+          ? path.dirname(resolvedTarget)
+          : resolvedTarget);
+      recordImportedSkillDigest({
+        ledgerPath: options.ledgerPath ?? defaultProvenanceLedgerPath(workspaceRoot),
+        name,
+        skillDir: targetSkillDir,
+        workspaceRoot,
+        sha256,
+        importedAt: provenance.importedAt,
+      });
     }
 
     report.imported.push({

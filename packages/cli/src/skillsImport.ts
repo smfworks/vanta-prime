@@ -1,6 +1,13 @@
+import fs from "node:fs";
 import path from "node:path";
-import { AuditLog } from "@vanta-prime/policy";
-import { importSkillLibrary } from "@vanta-prime/skills";
+import { AuditLog, SettingsStore } from "@vanta-prime/policy";
+import {
+  IndexTrustStore,
+  defaultIndexTrustStorePath,
+  digestSkillDirectory,
+  importSkillLibrary,
+  verifySignedIndex,
+} from "@vanta-prime/skills";
 import type { CliFlags } from "./args.js";
 import { isInitialized, type HomeLayout } from "./home.js";
 import { fail, printJson, printLine } from "./output.js";
@@ -34,13 +41,61 @@ export async function cmdSkillsImport(
     : path.join(layout.workspace, "skills");
   const audit = new AuditLog(layout.auditDbPath);
   try {
+    const settings = new SettingsStore(layout.workspace).loadSync();
+    const requireSignedIndex = settings.skills.requireSignedIndex !== false;
+    let verifiedEntries;
+    if (requireSignedIndex) {
+      const envelopePath = flags.index?.trim();
+      if (!envelopePath) {
+        return fail(
+          "INDEX_SIGNATURE_INVALID: skills import requires --index <envelope.json> while skills.requireSignedIndex is enabled.",
+          flags.json,
+          { code: "INDEX_SIGNATURE_INVALID" }
+        );
+      }
+      const store = new IndexTrustStore({
+        storePath: defaultIndexTrustStorePath(layout.workspace),
+        audit,
+        sessionId: "cli",
+        agentId: "operator",
+      });
+      const envelope = JSON.parse(fs.readFileSync(path.resolve(envelopePath), "utf8"));
+      const verified = verifySignedIndex(envelope, store, {
+        requireSigned: true,
+        audit,
+        sessionId: "cli",
+        agentId: "operator",
+      });
+      if (!verified.ok) {
+        return fail(`${verified.code}: ${verified.reason}`, flags.json, {
+          code: verified.code,
+        });
+      }
+      verifiedEntries = verified.verifiedEntries;
+      for (const entry of verifiedEntries) {
+        const skillDir = path.join(path.resolve(sourceDir), entry.relativePath ?? entry.id);
+        if (fs.existsSync(path.join(skillDir, "SKILL.md"))) {
+          const digest = digestSkillDirectory(skillDir);
+          if (digest.toLowerCase() !== entry.sha256.toLowerCase()) {
+            return fail(
+              `INDEX_DIGEST_MISMATCH: skill '${entry.id}' digest does not match the signed index.`,
+              flags.json,
+              { code: "INDEX_DIGEST_MISMATCH" }
+            );
+          }
+        }
+      }
+    }
     const report = await importSkillLibrary(path.resolve(sourceDir), targetDir, {
       dryRun: flags.dryRun,
       overwrite: flags.overwrite,
       strict: flags.strict,
+      requireSignedIndex,
+      verifiedEntries,
       audit,
       sessionId: "cli",
       agentId: "operator",
+      workspaceRoot: layout.workspace,
     });
     if (flags.json) {
       printJson(report);

@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@vanta-prime/agents": "workspace:*",
     "@vanta-prime/memory": "workspace:*",
     "@vanta-prime/policy": "workspace:*",
     "@vanta-prime/skills": "workspace:*",

@@ -192,7 +192,39 @@ function parseComparatorToken(token: string): Comparator[] {
         { op: ">=", version },
         { op: "<", version: tildeUpper(partial) },
       ];
-    case "=":
+    case "=": {
+      if (partial.patch === null && partial.minor !== null) {
+        const lower = toSemVer({ ...partial, patch: 0 }, versionText);
+        const upper = {
+          major: partial.major,
+          minor: partial.minor + 1,
+          patch: 0,
+          prerelease: [],
+          build: [],
+          raw: `${partial.major}.${partial.minor + 1}.0`,
+        };
+        return [
+          { op: ">=", version: lower },
+          { op: "<", version: upper },
+        ];
+      }
+      if (partial.minor === null) {
+        const lower = toSemVer({ ...partial, minor: 0, patch: 0 }, versionText);
+        const upper = {
+          major: partial.major + 1,
+          minor: 0,
+          patch: 0,
+          prerelease: [],
+          build: [],
+          raw: `${partial.major + 1}.0.0`,
+        };
+        return [
+          { op: ">=", version: lower },
+          { op: "<", version: upper },
+        ];
+      }
+      return [{ op, version }];
+    }
     case ">":
     case ">=":
     case "<":
@@ -208,7 +240,14 @@ function parseComparatorToken(token: string): Comparator[] {
   }
 }
 
+function rangeIncludesPrerelease(range: string): boolean {
+  return /-[0-9A-Za-z.-]+/.test(range);
+}
+
 function matchesComparator(version: SemVer, comparator: Comparator): boolean {
+  if (version.prerelease.length > 0 && comparator.version.prerelease.length === 0) {
+    return false;
+  }
   const cmp = compareSemVer(version, comparator.version);
   switch (comparator.op) {
     case "=":
@@ -263,9 +302,12 @@ export function satisfiesSemVerRange(versionInput: string, range: string): boole
     );
   }
   const sets = parseRangeSet(range);
-  return sets.some((comparators) =>
-    comparators.every((comparator) => matchesComparator(version, comparator))
-  );
+  return sets.some((comparators) => {
+    if (version.prerelease.length > 0 && !rangeIncludesPrerelease(range)) {
+      return false;
+    }
+    return comparators.every((comparator) => matchesComparator(version, comparator));
+  });
 }
 
 export interface VantaApiRangeResult {
@@ -278,15 +320,24 @@ export interface VantaApiRangeResult {
 /**
  * Checks whether the current plugin API version satisfies a plugin's vantaApi range.
  */
+function isTightCompat0xRange(range: string): boolean {
+  const trimmed = range.trim();
+  return (
+    trimmed === "0.2" ||
+    trimmed === "0.2.0" ||
+    trimmed === "0.2.x" ||
+    trimmed === "^0.2" ||
+    trimmed === "^0.2.0" ||
+    trimmed === "~0.2.0" ||
+    trimmed === ">=0.2.0 <0.3.0"
+  );
+}
+
 function hostSatisfiesPluginRange(current: string, range: string): boolean {
   if (satisfiesSemVerRange(current, range)) return true;
   const parsed = parseSemVer(current);
-  // 1.x hosts keep a compatibility window for plugins written against 0.2.x.
-  if (
-    parsed &&
-    parsed.major === 1 &&
-    satisfiesSemVerRange(VANTA_PLUGIN_API_COMPAT_0X, range)
-  ) {
+  // 1.x hosts keep a tight compatibility window for plugins written against 0.2.x.
+  if (parsed && parsed.major === 1 && isTightCompat0xRange(range)) {
     return true;
   }
   return false;
@@ -306,6 +357,7 @@ export function checkVantaApiRange(
     };
   }
   try {
+    parseRangeSet(trimmed);
     const ok = hostSatisfiesPluginRange(current, trimmed);
     if (ok) return { ok: true, current, range: trimmed };
     return {

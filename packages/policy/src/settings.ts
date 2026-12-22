@@ -194,6 +194,25 @@ export const NetworkConfigSchema = z.object({
 
 export type NetworkConfig = z.infer<typeof NetworkConfigSchema>;
 
+export const SkillsConfigSchema = z.object({
+  requireSignedIndex: z.boolean().default(true),
+});
+
+export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
+
+/**
+ * A local flag may tighten Regulatory Mode but never weaken a global floor.
+ */
+export function effectiveRegulatory(
+  globalSettings: RegulatoryConfig,
+  localFlag: boolean
+): RegulatoryConfig {
+  return {
+    ...globalSettings,
+    enabled: Boolean(globalSettings.enabled || localFlag),
+  };
+}
+
 const capabilitiesShape = Object.fromEntries(
   CAPABILITY_KEYS.map((key) => [
     key,
@@ -250,12 +269,19 @@ export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   "evidence/**",
   ".vanta/artifacts",
   ".vanta/artifacts/**",
+  "vanta.db",
+  "vanta.db-wal",
+  "vanta.db-shm",
+  "vanta.db.anchor.json",
+  "vanta.db.checkpoint.json",
+  "verify/skills-provenance.json",
 ];
 
 export const VantaSecuritySettingsSchema = z.object({
   workspaceRoot: z.string().min(1),
   capabilities: CapabilitiesSchema.default({}),
   regulatory: RegulatoryConfigSchema.default({}),
+  skills: SkillsConfigSchema.default({}),
   network: NetworkConfigSchema.default({}),
   blockedPathPatterns: z
     .array(z.string().min(1))
@@ -327,6 +353,9 @@ export function parseSettings(
       state.approval = "ask";
     }
   }
+  parsed.blockedPathPatterns = [
+    ...new Set([...DEFAULT_BLOCKED_PATH_PATTERNS, ...parsed.blockedPathPatterns]),
+  ];
   return parsed;
 }
 
@@ -361,6 +390,7 @@ export function applySettingsPatch(
       Record<CapabilityKey, { enabled?: boolean; approval?: ApprovalMode }>
     >;
     regulatory?: Partial<RegulatoryConfig>;
+    skills?: Partial<SkillsConfig>;
     network?: Partial<NetworkConfig>;
     blockedPathPatterns?: string[];
     providers?: Partial<ProvidersConfig> & {
@@ -381,6 +411,7 @@ export function applySettingsPatch(
     workspaceRoot,
     capabilities: nextCapabilities,
     regulatory: { ...current.regulatory, ...(patch.regulatory ?? {}) },
+    skills: { ...current.skills, ...(patch.skills ?? {}) },
     network: { ...current.network, ...(patch.network ?? {}) },
     blockedPathPatterns:
       patch.blockedPathPatterns ?? current.blockedPathPatterns,

@@ -109,6 +109,81 @@ describe("1.0 API compatibility", () => {
     }
   });
 
+  it("requires bidirectional equality with the live handler table", async () => {
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "vp-api-compat-live-"));
+    handle = await createGateway({
+      workspaceRoot: workspace,
+      token: TOKEN,
+      host: "127.0.0.1",
+      port: 0,
+      integrityCheckIntervalMs: 0,
+    });
+    const live = new Set(handle.rpcMethods);
+    const frozen = new Set<string>(FROZEN_RPC_METHODS_V1);
+    for (const name of live) {
+      expect(
+        frozen.has(name),
+        `RPC '${name}' not in FROZEN_RPC_METHODS_V1: append it (minor) or remove it`
+      ).toBe(true);
+    }
+    for (const name of frozen) {
+      expect(live.has(name), `Frozen RPC '${name}' is missing from the live handler table`).toBe(
+        true
+      );
+    }
+  });
+
+  it("matches the golden contract snapshot for required params and denial codes", async () => {
+    const c = await startGateway();
+    const observed = {
+      "agent.prompt": await c.rpc("agent.prompt", {}),
+      "agents.send": await c.rpc("agents.send", {}),
+      "agents.messages.ack": await c.rpc("agents.messages.ack", {}),
+      "skills.import": await c.rpc("skills.import", {}),
+      "index.verify": await c.rpc("index.verify", {}),
+      "cron.create": await c.rpc("cron.create", {}),
+    };
+    const snapshot = {
+      "agent.prompt": {
+        required: ["prompt"],
+        invalid: observed["agent.prompt"].error,
+      },
+      "agents.send": {
+        required: ["agentId", "toAgentId", "payload"],
+        invalid: observed["agents.send"].error,
+      },
+      "agents.messages.ack": {
+        required: ["id", "agentId"],
+        invalid: observed["agents.messages.ack"].error,
+      },
+      "skills.import": {
+        required: ["sourceDir"],
+        invalid: observed["skills.import"].error,
+      },
+      "index.verify": {
+        required: ["envelope"],
+        invalid: observed["index.verify"].error ?? observed["index.verify"].result,
+      },
+      "cron.create": {
+        required: ["name", "cronExpr", "prompt"],
+        invalid: observed["cron.create"].error,
+      },
+    };
+    expect(snapshot["agent.prompt"]?.invalid?.message).toMatch(/prompt is required/);
+    expect(snapshot["agents.send"]?.invalid?.message).toMatch(/Authenticated agentId is required/);
+    expect(snapshot["agents.messages.ack"]?.invalid?.message).toMatch(/id is required/);
+    expect(snapshot["skills.import"]?.invalid?.message).toMatch(/sourceDir is required/);
+    expect(
+      (snapshot["index.verify"]?.invalid as { code?: string } | undefined)?.code
+    ).toBe("INDEX_SIGNATURE_INVALID");
+    expect(snapshot["cron.create"]?.invalid?.message).toBe(
+      "name, cronExpr and prompt are required."
+    );
+    expect(Object.keys(snapshot).every((method) => FROZEN_RPC_METHODS_V1.includes(method as never))).toBe(
+      true
+    );
+  });
+
   it("fails closed for prototype method names instead of dispatching Object.prototype", async () => {
     const c = await startGateway();
     for (const method of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {

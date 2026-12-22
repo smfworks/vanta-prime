@@ -100,8 +100,7 @@ function enableGlobal(
 describe("agent-to-agent messaging bus", () => {
   it("stores an authorized send with immutable agent origin and an audit receipt", () => {
     createPair();
-    const sent = bus.send({
-      fromAgentId: "agent-a",
+    const sent = bus.sendAs("agent-a", {
       toAgentId: "agent-b",
       payload: { text: "status check" },
     });
@@ -135,8 +134,7 @@ describe("agent-to-agent messaging bus", () => {
     createPair();
     for (const origin of ["user", "operator", "agent:other", "agent:agent-b"]) {
       try {
-        bus.send({
-          fromAgentId: "agent-a",
+        bus.sendAs("agent-a", {
           toAgentId: "agent-b",
           payload: "spoof",
           origin,
@@ -156,8 +154,7 @@ describe("agent-to-agent messaging bus", () => {
   it("stamps origin from the sender id and ignores a matching caller origin", () => {
     createPair();
     expect(stampAgentOrigin("agent-a")).toBe("agent:agent-a");
-    const sent = bus.send({
-      fromAgentId: "agent-a",
+    const sent = bus.sendAs("agent-a", {
       toAgentId: "agent-b",
       payload: "ok",
       origin: "agent:agent-a",
@@ -168,8 +165,7 @@ describe("agent-to-agent messaging bus", () => {
   it("fails closed for unauthorized sender/recipient pairs and deny-by-default profiles", () => {
     createPair({ senderSendTo: ["agent-c"] });
     try {
-      bus.send({
-        fromAgentId: "agent-a",
+      bus.sendAs("agent-a", {
         toAgentId: "agent-b",
         payload: "blocked",
       });
@@ -192,8 +188,7 @@ describe("agent-to-agent messaging bus", () => {
       systemPrompt: "peer",
     });
     try {
-      bus.send({
-        fromAgentId: "plain",
+      bus.sendAs("plain", {
         toAgentId: "peer",
         payload: "nope",
       });
@@ -252,13 +247,11 @@ describe("agent-to-agent messaging bus", () => {
       },
     });
 
-    const first = bus.send({
-      fromAgentId: "agent-a",
+    const first = bus.sendAs("agent-a", {
       toAgentId: "agent-b",
       payload: "hop-1",
     });
-    const second = bus.send({
-      fromAgentId: "agent-b",
+    const second = bus.sendAs("agent-b", {
       toAgentId: "agent-c",
       payload: "hop-2",
       parentMessageId: first.id,
@@ -267,8 +260,7 @@ describe("agent-to-agent messaging bus", () => {
     expect(second.correlationId).toBe(first.correlationId);
 
     try {
-      bus.send({
-        fromAgentId: "agent-c",
+      bus.sendAs("agent-c", {
         toAgentId: "agent-d",
         payload: "hop-3",
         parentMessageId: second.id,
@@ -278,14 +270,12 @@ describe("agent-to-agent messaging bus", () => {
       expect((err as AgentError).code).toBe(AGENT_HOP_LIMIT_EXCEEDED);
     }
 
-    const loopStart = bus.send({
-      fromAgentId: "agent-a",
+    const loopStart = bus.sendAs("agent-a", {
       toAgentId: "agent-b",
       payload: "loop-start",
     });
     try {
-      bus.send({
-        fromAgentId: "agent-b",
+      bus.sendAs("agent-b", {
         toAgentId: "agent-a",
         payload: "loop-back",
         parentMessageId: loopStart.id,
@@ -305,8 +295,7 @@ describe("agent-to-agent messaging bus", () => {
 
   it("acks a queued message as delivered and records the receipt", () => {
     createPair();
-    const sent = bus.send({
-      fromAgentId: "agent-a",
+    const sent = bus.sendAs("agent-a", {
       toAgentId: "agent-b",
       payload: "please ack",
     });

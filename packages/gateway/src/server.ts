@@ -25,6 +25,7 @@ import {
   SETTINGS_UPDATED_CODE,
   SettingsValidationError,
   createSelfModifyTicket,
+  effectiveRegulatory,
   hashSelfModifyArgs,
   type ApprovalMode,
   type CallerOrigin,
@@ -39,6 +40,7 @@ import {
   AgentMessageStore,
   AgentProfileStore,
   AgentRouter,
+  AGENT_ID_REGEX,
   assertAgentSkill,
   assertAgentWorkspacePath,
   evaluateAgentCapability,
@@ -49,6 +51,7 @@ import {
 import {
   ObservabilityStore,
   agentIdFromRpcParams,
+  allowlistRpcAttributes,
   componentForRpc,
   isObservabilityError,
   runIdFromRpcParams,
@@ -62,6 +65,7 @@ import {
   SKILL_NAME_REGEX,
   SkillRegistry,
   defaultIndexTrustStorePath,
+  digestSkillDirectory,
   importSkillLibrary,
   isSkillLayer,
   parseSkillMarkdown,
@@ -71,6 +75,12 @@ import {
   type IndexArtifactInput,
   type SkillSummary,
 } from "@vanta-prime/skills";
+import {
+  contextForProfile,
+  ensureSystemAgentProfiles,
+  relayPromptFor,
+  resolvePromptAgent,
+} from "./agentTurn.js";
 import { listImportedSkills } from "./importedSkills.js";
 import {
   gatewayApiVersionInfo,
@@ -104,6 +114,7 @@ import {
   AgentRuntime,
   CANCELLED_TURN_OUTPUT,
   registerSkillTools,
+  systemAgentContext,
   type LlmProvider,
   type ChatContentPart,
   type RunTurnResult,
@@ -291,6 +302,7 @@ export interface GatewayHandle {
   policy: PolicyEngine;
   getSettings(): VantaSecuritySettings;
   getIntegrityStatus(): IntegrityCheckResult;
+  rpcMethods: string[];
   close(): Promise<void>;
 }
 
@@ -589,6 +601,7 @@ export async function createGateway(
   const artifactStore = new ArtifactStore({ workspaceRoot, audit });
   const channelRuntime: { manager?: ChannelManager } = {};
   const agentStore = new AgentProfileStore({ workspaceRoot, audit });
+  ensureSystemAgentProfiles(agentStore, workspaceRoot);
   const agentRouter = new AgentRouter({ store: agentStore, audit });
   const indexTrust = new IndexTrustStore({
     storePath: defaultIndexTrustStorePath(workspaceRoot),
@@ -678,6 +691,7 @@ export async function createGateway(
         assertIntegrityReady("runtime");
       },
     },
+    confinedShellBackend: false,
     onVerificationEvent: (event: VerificationEvent) => {
       broadcast("agent.verdict", { ...event });
       if (event.status === "fail" || event.status === "exhausted") {
@@ -715,6 +729,49 @@ export async function createGateway(
       }
     },
   });
+
+  const consumeRelayedMessage = async (message: {
+    id: string;
+    toAgentId: string;
+    origin: string;
+    correlationId: string;
+    payload: unknown;
+    status: string;
+  }): Promise<void> => {
+    if (message.status !== "queued") return;
+    const profile = agentStore.require(message.toAgentId);
+    const sessionId = `relay_${message.id}`;
+    await runtime.runTurn({
+      sessionId,
+      agentContext: contextForProfile({
+        store: agentStore,
+        profile,
+        backendWorkspaceRoot: workspaceRoot,
+        relay: {
+          senderOrigin: message.origin,
+          messageId: message.id,
+          correlationId: message.correlationId,
+        },
+      }),
+      userPrompt: relayPromptFor(message as never),
+      settings,
+      origin: message.origin,
+      approvalSource: "agents.relay",
+      requestApproval: (req) =>
+        approvals.request({
+          ...req,
+          agentId: profile.id,
+          sessionId,
+          backend: approvalBackendForRequest(req.toolName, req.args),
+          source: "agents.relay",
+        }),
+    });
+    try {
+      agentBus.ack(message.id, { agentId: message.toAgentId });
+    } catch {
+      // Delivery ack is best-effort after the relayed turn.
+    }
+  };
 
   const localBackend = new LocalBackend();
   await localBackend.init(workspaceRoot);
@@ -917,6 +974,7 @@ export async function createGateway(
   });
 
   const authorizedUpgrades = new WeakSet<http.IncomingMessage>();
+  const ticketAgentIds = new WeakMap<http.IncomingMessage, string>();
 
   function originDecisionFor(req: http.IncomingMessage) {
     return evaluateOrigin(readOriginHeader(req.headers), allowedOrigins);
@@ -1052,8 +1110,45 @@ export async function createGateway(
         writeJson(res, 401, { error: "Unauthorized" }, cors);
         return;
       }
-      const issued = tickets.issue();
-      writeJson(res, 200, issued, cors);
+      const chunks: Buffer[] = [];
+      let received = 0;
+      let overflow = false;
+      req.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > 8 * 1024) {
+          overflow = true;
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (overflow) {
+          writeJson(res, 413, { error: "Ticket request body exceeds 8KB." }, cors);
+          return;
+        }
+        let agentId: string | undefined;
+        if (chunks.length > 0) {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+              agentId?: unknown;
+            };
+            if (typeof parsed.agentId === "string" && parsed.agentId.trim()) {
+              agentId = parsed.agentId.trim();
+            }
+          } catch {
+            writeJson(res, 400, { error: "Ticket request body must be JSON." }, cors);
+            return;
+          }
+        }
+        if (agentId) {
+          if (!AGENT_ID_REGEX.test(agentId) || !agentStore.get(agentId)) {
+            writeJson(res, 400, { error: "Ticket agentId must be an existing agent slug." }, cors);
+            return;
+          }
+        }
+        const issued = tickets.issue(Date.now(), agentId);
+        writeJson(res, 200, issued, cors);
+      });
       return;
     }
 
@@ -1082,9 +1177,13 @@ export async function createGateway(
         url: req.url,
       });
       if (ticket !== undefined) {
-        if (!tickets.consume(ticket)) {
+        const consumed = tickets.consumeRecord(ticket);
+        if (!consumed) {
           done(false, 401, "Unauthorized");
           return;
+        }
+        if (consumed.agentId) {
+          ticketAgentIds.set(req, consumed.agentId);
         }
         authorizedUpgrades.add(req);
         done(true);
@@ -1120,9 +1219,26 @@ export async function createGateway(
     },
   });
   const connectionOrigins = new WeakMap<WebSocket, CallerOrigin>();
+  const connectionAgentIds = new WeakMap<WebSocket, string>();
 
   function originFor(ws: WebSocket): CallerOrigin {
     return connectionOrigins.get(ws) ?? "operator";
+  }
+
+  function authenticatedAgentIdFor(
+    ws: WebSocket,
+    params: Record<string, unknown>
+  ): string | undefined {
+    const bound = connectionAgentIds.get(ws);
+    const requested =
+      typeof params.agentId === "string" ? params.agentId.trim() : "";
+    if (bound) {
+      if (requested && requested !== bound) {
+        return undefined;
+      }
+      return bound;
+    }
+    return requested || undefined;
   }
 
   channelRuntime.manager = new ChannelManager({
@@ -1463,9 +1579,10 @@ export async function createGateway(
     async (job) => {
       const jobSettings: VantaSecuritySettings = {
         ...settings,
-        regulatory: { ...settings.regulatory, enabled: job.regulatoryMode },
+        regulatory: effectiveRegulatory(settings.regulatory, job.regulatoryMode),
       };
       const sessionId = `cron_${job.id}`;
+      const cronProfile = agentStore.require("cron");
       const result = await enqueueSessionTurn(sessionId, async (controller) => {
         if (controller.signal.aborted) {
           return cancelledTurnResult();
@@ -1473,7 +1590,11 @@ export async function createGateway(
         assertIntegrityReady("cron");
         return runtime.runTurn({
           sessionId,
-          agentId: "cron",
+          agentContext: contextForProfile({
+            store: agentStore,
+            profile: cronProfile,
+            backendWorkspaceRoot: workspaceRoot,
+          }),
           userPrompt: job.prompt,
           settings: jobSettings,
           approvalSource: "cron.execute",
@@ -1537,6 +1658,7 @@ export async function createGateway(
           ? fromRegistry
           : settings.regulatory.validatedSources;
       },
+      regulatoryFloor: () => settings.regulatory.enabled,
       approval: (req) =>
         approvals.request({
           toolName: req.toolName,
@@ -2616,6 +2738,7 @@ export async function createGateway(
         patch.blockedPathPatterns = params.blockedPathPatterns;
       }
       if ("providers" in params) patch.providers = params.providers;
+      if ("skills" in params) patch.skills = params.skills;
       if (Object.keys(patch).length === 0) {
         sendError(ws, id, -32602, "No updatable settings field provided.");
         return;
@@ -3058,7 +3181,21 @@ export async function createGateway(
 
     "agents.send"(ws, id, params) {
       try {
-        sendResult(ws, id, agentBus.send(params));
+        const authenticatedAgentId = authenticatedAgentIdFor(ws, params);
+        if (!authenticatedAgentId) {
+          sendError(
+            ws,
+            id,
+            -32602,
+            connectionAgentIds.has(ws)
+              ? "Agent-scoped connections cannot override the bound agentId."
+              : "Authenticated agentId is required."
+          );
+          return;
+        }
+        const sent = agentBus.sendAs(authenticatedAgentId, params);
+        sendResult(ws, id, sent);
+        void consumeRelayedMessage(sent).catch(() => undefined);
       } catch (err: unknown) {
         sendAgentError(ws, id, err, "agents.send failed.");
       }
@@ -3106,14 +3243,19 @@ export async function createGateway(
         return;
       }
       try {
-        sendResult(
-          ws,
-          id,
-          agentBus.ack(messageId, {
-            agentId:
-              typeof params.agentId === "string" ? params.agentId.trim() : undefined,
-          })
-        );
+        const ackAgentId = authenticatedAgentIdFor(ws, params);
+        if (!ackAgentId) {
+          sendError(
+            ws,
+            id,
+            -32602,
+            connectionAgentIds.has(ws)
+              ? "Agent-scoped connections cannot override the bound agentId."
+              : "Authenticated agentId is required."
+          );
+          return;
+        }
+        sendResult(ws, id, agentBus.ack(messageId, { agentId: ackAgentId }));
       } catch (err: unknown) {
         sendAgentError(ws, id, err, "agents.messages.ack failed.");
       }
@@ -3327,6 +3469,37 @@ export async function createGateway(
               : undefined,
         });
         sendResult(ws, id, result);
+        const inboundText =
+          typeof (result as { text?: unknown }).text === "string"
+            ? ((result as { text: string }).text)
+            : typeof params.text === "string"
+              ? params.text
+              : "";
+        if (inboundText.trim()) {
+          try {
+            const routed = agentRouter.resolve({
+              origin: `channel:${channelId}`,
+              channelId,
+              text: inboundText,
+            });
+            void runtime
+              .runTurn({
+                sessionId: `channel_${channelId}`,
+                agentContext: contextForProfile({
+                  store: agentStore,
+                  profile: routed.profile,
+                  backendWorkspaceRoot: workspaceRoot,
+                }),
+                userPrompt: inboundText,
+                settings,
+                origin: `channel:${channelId}`,
+                approvalSource: "channels.ingestInbound",
+              })
+              .catch(() => undefined);
+          } catch {
+            // No matching route: inbound ingest stays advisory unless a route exists.
+          }
+        }
       } catch (err: unknown) {
         const message =
           err instanceof ChannelError
@@ -4048,7 +4221,31 @@ export async function createGateway(
         return;
       }
       const sessionId = parsedSession.sessionId;
+      let promptProfile;
+      try {
+        promptProfile = resolvePromptAgent({
+          store: agentStore,
+          router: agentRouter,
+          workspaceRoot,
+          origin: originFor(ws),
+          agentId: typeof params.agentId === "string" ? params.agentId.trim() : undefined,
+          topic: typeof params.topic === "string" ? params.topic : undefined,
+          intent: typeof params.intent === "string" ? params.intent : undefined,
+          text: prompt,
+        });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agent.prompt routing failed.");
+        return;
+      }
       const agentId = originFor(ws);
+      const promptContext = contextForProfile({
+        store: agentStore,
+        profile: promptProfile,
+        backendWorkspaceRoot: workspaceRoot,
+      });
+      if (promptProfile.id === "primary") {
+        promptContext.agentId = originFor(ws);
+      }
       const runHumanTurn = async (controller: AbortController) => {
         if (controller.signal.aborted) {
           return cancelledTurnResult();
@@ -4056,7 +4253,7 @@ export async function createGateway(
         assertIntegrityReady("agent.prompt");
         return runtime.runTurn({
           sessionId,
-          agentId,
+          agentContext: promptContext,
           userPrompt: prompt,
           ...(userParts.length ? { userParts } : {}),
           settings,
@@ -4635,13 +4832,54 @@ export async function createGateway(
         return;
       }
       try {
+        const requireSignedIndex = settings.skills.requireSignedIndex !== false;
+        let verifiedEntries;
+        if (requireSignedIndex) {
+          const verified = verifySignedIndex(params.envelope ?? params.index, indexTrust, {
+            requireSigned: true,
+            audit,
+            sessionId: "gateway",
+            agentId: originFor(ws),
+          });
+          if (!verified.ok) {
+            sendError(ws, id, -32000, `${verified.code}: ${verified.reason}`);
+            return;
+          }
+          verifiedEntries = verified.verifiedEntries;
+          const sourceResolved = path.resolve(sourceDir);
+          for (const entry of verifiedEntries) {
+            const skillDir = path.join(
+              sourceResolved,
+              entry.relativePath ?? entry.id
+            );
+            if (fs.existsSync(path.join(skillDir, "SKILL.md"))) {
+              try {
+                const digest = digestSkillDirectory(skillDir);
+                if (digest.toLowerCase() !== entry.sha256.toLowerCase()) {
+                  sendError(
+                    ws,
+                    id,
+                    -32000,
+                    `INDEX_DIGEST_MISMATCH: skill '${entry.id}' digest does not match the signed index.`
+                  );
+                  return;
+                }
+              } catch {
+                // Path-escape and unreadable trees are rejected by importSkillLibrary.
+              }
+            }
+          }
+        }
         const report = await importSkillLibrary(path.resolve(sourceDir), targetResolved, {
           dryRun: params.dryRun === true,
           overwrite: params.overwrite === true,
-          strict: params.strict === true,
+          strict: params.strict !== false,
+          requireSignedIndex,
+          verifiedEntries,
           audit,
           sessionId: "gateway",
           agentId: originFor(ws),
+          workspaceRoot,
         });
         if (!report.dryRun && report.imported.length > 0) {
           await skills.reloadIndex();
@@ -4709,7 +4947,10 @@ export async function createGateway(
         ? (params.artifacts as IndexArtifactInput[])
         : undefined;
       const result = verifySignedIndex(envelope, indexTrust, {
-        requireSigned: params.requireSigned === true,
+        requireSigned:
+          params.requireSigned === false
+            ? settings.skills.requireSignedIndex === false
+            : true,
         artifacts,
         artifactRoot:
           typeof params.artifactRoot === "string" ? params.artifactRoot : undefined,
@@ -5489,6 +5730,10 @@ export async function createGateway(
         callerHeader: req.headers[ACP_CALLER_HEADER],
       })
     );
+    const boundAgentId = ticketAgentIds.get(req);
+    if (boundAgentId) {
+      connectionAgentIds.set(ws, boundAgentId);
+    }
     clients.add(ws);
 
     ws.on("close", () => {
@@ -5560,10 +5805,7 @@ export async function createGateway(
             agentId,
             component: componentForRpc(request.method),
             operation: request.method,
-            attributes: {
-              method: request.method,
-              params,
-            },
+            attributes: allowlistRpcAttributes(request.method, params),
           });
         } catch {
           started = null;
@@ -5674,6 +5916,7 @@ export async function createGateway(
     policy,
     getSettings: () => settings,
     getIntegrityStatus: () => currentIntegrityStatus(),
+    rpcMethods: Object.keys(handlers),
     close,
   };
 }

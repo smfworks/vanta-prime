@@ -190,6 +190,28 @@ describe("websocket origin and ticket authentication", () => {
     expect(denied.status).toBe(401);
   });
 
+  it("rejects oversized ticket bodies and unknown agent ids", async () => {
+    const oversized = await fetch(`http://127.0.0.1:${handle.port}/auth/ticket`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ pad: "x".repeat(9 * 1024) }),
+    });
+    expect(oversized.status).toBe(413);
+
+    const unknown = await fetch(`http://127.0.0.1:${handle.port}/auth/ticket`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ agentId: "missing-agent" }),
+    });
+    expect(unknown.status).toBe(400);
+  });
+
   it("handles CORS preflight for loopback Origins", async () => {
     const response = await fetch(`http://127.0.0.1:${handle.port}/auth/ticket`, {
       method: "OPTIONS",

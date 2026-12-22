@@ -71,7 +71,7 @@ async function runRollbackProof(workspace) {
   const { SnapshotStore, Verifier } = await import(
     distUrl("packages/verify/dist/index.js")
   );
-  const { AgentRuntime } = await import(distUrl("packages/runtime/dist/index.js"));
+  const { AgentRuntime, systemAgentContext } = await import(distUrl("packages/runtime/dist/index.js"));
   const { SkillRegistry } = await import(distUrl("packages/skills/dist/index.js"));
 
   const settings = applySettingsPatch(
@@ -160,6 +160,11 @@ async function runRollbackProof(workspace) {
 
   await runtime.runTurn({
     sessionId: "d1-rollback",
+    agentContext: systemAgentContext({
+      agentId: "primary",
+      workspaceRoot: workspace,
+      settings,
+    }),
     userPrompt: "write a skill",
     settings,
   });

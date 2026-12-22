@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { AuditLog } from "@vanta-prime/policy";
+import { CAPABILITY_KEYS, type AuditLog } from "@vanta-prime/policy";
 import {
   AGENT_NOT_FOUND,
   AGENT_PROFILE_CREATED,
@@ -159,8 +159,10 @@ export class AgentProfileStore {
   }
 
   private peerRoots(exceptId?: string): string[] {
+    const gatewayRoot = this.workspaceRoot;
     return this.list()
       .filter((profile) => profile.id !== exceptId)
+      .filter((profile) => profile.workspaceRoot !== gatewayRoot)
       .map((profile) => profile.workspaceRoot);
   }
 
@@ -219,6 +221,50 @@ export class AgentProfileStore {
       profile.id,
       `Created agent profile '${profile.id}'.`
     );
+    return profile;
+  }
+
+  ensureSystemProfile(id: string, gatewayWorkspace: string): AgentProfile {
+    const existing = this.get(id);
+    if (existing) return existing;
+    const timestamp = nowIso();
+    const capabilities = normalizeAgentCapabilities(
+      Object.fromEntries(
+        CAPABILITY_KEYS.map((key) => [key, { enabled: true, approval: "allow" as const }])
+      )
+    );
+    const profile: AgentProfile = {
+      id,
+      name: id,
+      description: `System agent '${id}'.`,
+      systemPrompt: "Execute the requested turn under global policy.",
+      skills: [],
+      capabilities,
+      workspaceRoot: gatewayWorkspace,
+      enabled: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO agent_profiles
+          (id, name, description, system_prompt, model_json, skills_json, capabilities_json, messaging_json, workspace_root, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        profile.id,
+        profile.name,
+        profile.description,
+        profile.systemPrompt,
+        null,
+        JSON.stringify(profile.skills),
+        JSON.stringify(profile.capabilities),
+        null,
+        profile.workspaceRoot,
+        1,
+        profile.createdAt,
+        profile.updatedAt
+      );
     return profile;
   }
 

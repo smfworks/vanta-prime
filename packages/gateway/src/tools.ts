@@ -811,9 +811,20 @@ export function registerCoreTools(
       if (ctx.sessionId.startsWith("cron_") || ctx.agentId.startsWith("subagent:")) {
         throw new Error("subagent_spawn is not available in cron or subagent turns.");
       }
+      if (ctx.agentContext?.isolate && !ctx.agentContext.profile) {
+        throw new Error(
+          "AGENT_CAPABILITY_DENIED: isolated agent spawn requires the parent AgentContext."
+        );
+      }
+      if (ctx.agentContext?.isolate && !services.generalSubagents) {
+        throw new Error(
+          "AGENT_CAPABILITY_DENIED: isolated agent spawn cannot propagate caller context."
+        );
+      }
       if (
         services.generalSubagents &&
-        (typeof args.prompt === "string" ||
+        (ctx.agentContext?.isolate ||
+          typeof args.prompt === "string" ||
           Array.isArray(args.allowedCapabilities) ||
           Array.isArray(args.allowedTools) ||
           args.isolation === "docker" ||
@@ -831,7 +842,10 @@ export function registerCoreTools(
                   : "",
           },
           ctx.agentId,
-          { wait: args.wait === false ? false : true }
+          {
+            wait: args.wait === false ? false : true,
+            parentContext: ctx.agentContext,
+          }
         );
         return spawned.output ?? JSON.stringify(spawned.record);
       }

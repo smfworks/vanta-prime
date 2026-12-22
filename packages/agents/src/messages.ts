@@ -45,7 +45,6 @@ export interface AgentMessage {
 }
 
 export interface AgentMessageSendInput {
-  fromAgentId: string;
   toAgentId: string;
   payload: unknown;
   correlationId?: string;
@@ -400,17 +399,33 @@ export class AgentMessageBus {
   }
 
   send(input: AgentMessageSendInput | unknown): AgentMessage {
+    throw new AgentError(
+      AGENT_MESSAGE_INVALID,
+      "Use sendAs(authenticatedAgentId, input); caller-supplied fromAgentId is not accepted."
+    );
+  }
+
+  sendAs(
+    authenticatedAgentId: string,
+    input: AgentMessageSendInput | unknown
+  ): AgentMessage {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new AgentError(AGENT_MESSAGE_INVALID, "Send input must be an object.");
     }
     const row = input as Record<string, unknown>;
     const fromAgentId =
-      typeof row.fromAgentId === "string" ? row.fromAgentId.trim() : "";
+      typeof authenticatedAgentId === "string" ? authenticatedAgentId.trim() : "";
+    if (typeof row.fromAgentId === "string" && row.fromAgentId.trim()) {
+      throw new AgentError(
+        AGENT_ORIGIN_SPOOF_DENIED,
+        "Caller-supplied fromAgentId is not allowed. Sender identity is bound to the authenticated agent."
+      );
+    }
     const toAgentId = typeof row.toAgentId === "string" ? row.toAgentId.trim() : "";
     if (!AGENT_ID_REGEX.test(fromAgentId) || !AGENT_ID_REGEX.test(toAgentId)) {
       throw new AgentError(
         AGENT_MESSAGE_INVALID,
-        "fromAgentId and toAgentId must be safe agent slugs."
+        "authenticated agent id and toAgentId must be safe agent slugs."
       );
     }
 
@@ -469,10 +484,13 @@ export class AgentMessageBus {
     }
 
     let hopDepth = 1;
-    let correlationId =
-      typeof row.correlationId === "string" && row.correlationId.trim()
-        ? row.correlationId.trim()
-        : crypto.randomUUID();
+    let correlationId: string = crypto.randomUUID();
+    if (row.correlationId !== undefined && row.parentMessageId === undefined) {
+      throw new AgentError(
+        AGENT_MESSAGE_INVALID,
+        "Root messages receive a server-generated correlationId."
+      );
+    }
     let parentMessageId: string | null = null;
     let hopPath = [fromAgentId, toAgentId];
 
@@ -576,11 +594,19 @@ export class AgentMessageBus {
 
   ack(id: string, options: { agentId?: string } = {}): AgentMessage {
     const current = this.messages.require(id);
-    if (options.agentId && options.agentId !== current.toAgentId) {
+    const agentId = typeof options.agentId === "string" ? options.agentId.trim() : "";
+    if (!agentId) {
       this.appendAudit(current, "agents.messages.ack", "block", AGENT_MESSAGING_DENIED);
       throw new AgentError(
         AGENT_MESSAGING_DENIED,
-        `Agent '${options.agentId}' cannot acknowledge a message addressed to '${current.toAgentId}'.`
+        "Authenticated agentId is required to acknowledge a message."
+      );
+    }
+    if (agentId !== current.toAgentId) {
+      this.appendAudit(current, "agents.messages.ack", "block", AGENT_MESSAGING_DENIED);
+      throw new AgentError(
+        AGENT_MESSAGING_DENIED,
+        `Agent '${agentId}' cannot acknowledge a message addressed to '${current.toAgentId}'.`
       );
     }
     const delivered = this.messages.markDelivered(id, nowIso());

@@ -27,7 +27,16 @@ import {
   type SkillRootInfo,
   type SkillSummary,
   type SkillView,
+  parseSkillProvenanceSidecar,
 } from "./schema.js";
+import {
+  SKILL_PROVENANCE_FILENAME,
+  digestSkillDirectory,
+} from "./importLibrary.js";
+import {
+  defaultProvenanceLedgerPath,
+  readProvenanceLedger,
+} from "./provenanceLedger.js";
 import {
   listConfinedSkillResources,
   readConfinedSkillResource,
@@ -38,6 +47,51 @@ import {
   validateSkillDraft,
   validateSkillMarkdown,
 } from "./validate.js";
+
+export const SKILL_PROVENANCE_TAMPERED = "SKILL_PROVENANCE_TAMPERED";
+
+export class SkillLoadError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "SkillLoadError";
+    this.code = code;
+  }
+}
+
+async function verifySkillProvenance(
+  skillDir: string,
+  workspaceRoot: string,
+  skillName: string
+): Promise<void> {
+  const sidecarPath = path.join(skillDir, SKILL_PROVENANCE_FILENAME);
+  let sidecarPresent = false;
+  try {
+    await fs.access(sidecarPath);
+    sidecarPresent = true;
+  } catch {
+    sidecarPresent = false;
+  }
+  const ledger = readProvenanceLedger(defaultProvenanceLedgerPath(workspaceRoot));
+  const entry = ledger.skills[skillName];
+  if (!entry && !sidecarPresent) {
+    return;
+  }
+  if (!entry) {
+    throw new SkillLoadError(
+      SKILL_PROVENANCE_TAMPERED,
+      `SKILL_PROVENANCE_TAMPERED: imported skill '${skillName}' is missing a gateway provenance ledger entry.`
+    );
+  }
+  const actual = digestSkillDirectory(skillDir);
+  if (actual.toLowerCase() !== entry.sha256.toLowerCase()) {
+    throw new SkillLoadError(
+      SKILL_PROVENANCE_TAMPERED,
+      `SKILL_PROVENANCE_TAMPERED: skill files in '${skillDir}' no longer match the gateway provenance ledger.`
+    );
+  }
+}
 
 export interface SaveSkillResult {
   saved: boolean;
@@ -232,6 +286,27 @@ export class SkillRegistry {
           });
           continue;
         }
+        try {
+          await verifySkillProvenance(skillDir, this.workspaceRoot, validated.frontmatter.name);
+        } catch (err: unknown) {
+          invalid.push({
+            name: folderName,
+            layer: root.layer,
+            path: skillFile,
+            errors: [err instanceof Error ? err.message : "Provenance verification failed."],
+          });
+          this.policy.getAuditLog()?.append({
+            sessionId: "skills",
+            agentId: "loader",
+            toolName: "skills.load",
+            hookId: "skills.provenance",
+            outcome: "block",
+            code: SKILL_PROVENANCE_TAMPERED,
+            reason:
+              err instanceof Error ? err.message : "Provenance verification failed.",
+          });
+          continue;
+        }
 
         const previous = discovered.get(validated.frontmatter.name);
         const shadowed: ShadowedSkill[] = previous
@@ -334,6 +409,20 @@ export class SkillRegistry {
     const validated = await validateSkillDirectory(summary.dirPath);
     if (!validated.ok) {
       throw new Error(`Skill not found: '${name}'`);
+    }
+    try {
+      await verifySkillProvenance(summary.dirPath, this.workspaceRoot, name);
+    } catch (err: unknown) {
+      this.policy.getAuditLog()?.append({
+        sessionId: "skills",
+        agentId: "loader",
+        toolName: "skills.load",
+        hookId: "skills.provenance",
+        outcome: "block",
+        code: SKILL_PROVENANCE_TAMPERED,
+        reason: err instanceof Error ? err.message : "Provenance verification failed.",
+      });
+      throw err;
     }
     return { ...summary, body: validated.body, raw };
   }

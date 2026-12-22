@@ -232,6 +232,24 @@ describe("workspace confinement", () => {
     expect(verdict.action).toBe("block");
     expect(verdict.blockedBy?.code).toBe("SENSITIVE_FILE_BLOCKED");
   });
+
+  it("blocks writes to the audit database and anchor sidecars", async () => {
+    const { policy } = makeEngine({
+      capabilities: {
+        "filesystem.writeWorkspace": { enabled: true, approval: "allow" },
+      },
+    });
+    for (const target of ["vanta.db", "vanta.db.anchor.json", "vanta.db.checkpoint.json"]) {
+      const verdict = await policy.evaluate(
+        ctx({
+          toolName: "fs_write",
+          requiredCapability: "filesystem.writeWorkspace",
+          args: { path: target, content: "tamper" },
+        })
+      );
+      expect(verdict.blockedBy?.code).toBe("SENSITIVE_FILE_BLOCKED");
+    }
+  });
 });
 
 describe("destructive shell command interceptor", () => {
@@ -647,6 +665,11 @@ describe("hash-chained audit log", () => {
         entryHash
       );
     raw.close();
+    fs.writeFileSync(
+      `${auditPath}.anchor.json`,
+      `${JSON.stringify({ headHash: entryHash, rowCount: 1, lastCheckpointId: 0 })}\n`,
+      { mode: 0o600 }
+    );
 
     const audit = new AuditLog(auditPath);
     expect(audit.verifyChain()).toEqual({ ok: true, count: 1 });
@@ -689,6 +712,82 @@ describe("hash-chained audit log", () => {
     const check = reopened.verifyChain();
     expect(check.ok).toBe(false);
     expect(check.brokenAt).toBe(1);
+    reopened.close();
+  });
+
+  it("bootstraps a missing anchor for a healthy upgraded database", () => {
+    const auditPath = path.join(workspace, "audit-upgrade.db");
+    const seed = new AuditLog(auditPath);
+    seed.append({
+      sessionId: "s1",
+      agentId: "primary",
+      toolName: "fs_read",
+      hookId: "pipeline",
+      outcome: "allow",
+    });
+    seed.close();
+    fs.rmSync(`${auditPath}.anchor.json`, { force: true });
+    fs.rmSync(`${auditPath}.checkpoint.json`, { force: true });
+
+    const upgraded = new AuditLog(auditPath);
+    expect(fs.existsSync(`${auditPath}.anchor.json`)).toBe(true);
+    expect(upgraded.verifyChain()).toEqual({ ok: true, count: 1 });
+    upgraded.close();
+  });
+
+  it("rejects a legacy hash on a row newer than the recorded watermark", () => {
+    const auditPath = path.join(workspace, "audit-watermark.db");
+    const audit = new AuditLog(auditPath);
+    audit.append({
+      sessionId: "s1",
+      agentId: "primary",
+      toolName: "fs_read",
+      hookId: "pipeline",
+      outcome: "allow",
+    });
+    audit.close();
+
+    const raw = new Database(auditPath);
+    const prev = raw.prepare("SELECT entry_hash FROM audit_events WHERE id = 1").get() as {
+      entry_hash: string;
+    };
+    const timestamp = "2026-01-02T00:00:00.000Z";
+    const legacy = createHash("sha256")
+      .update(
+        JSON.stringify([
+          prev.entry_hash,
+          timestamp,
+          "s1",
+          "primary",
+          "fs_read",
+          "pipeline",
+          "allow",
+          null,
+          null,
+        ])
+      )
+      .digest("hex");
+    raw
+      .prepare(
+        `INSERT INTO audit_events
+          (timestamp, session_id, agent_id, tool_name, hook_id, outcome, code, reason, prev_hash, entry_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(timestamp, "s1", "primary", "fs_read", "pipeline", "allow", null, null, prev.entry_hash, legacy);
+    raw.close();
+    fs.writeFileSync(
+      `${auditPath}.anchor.json`,
+      `${JSON.stringify({
+        headHash: legacy,
+        rowCount: 2,
+        lastCheckpointId: 0,
+        legacyWatermarkId: 1,
+      })}\n`,
+      { mode: 0o600 }
+    );
+
+    const reopened = new AuditLog(auditPath);
+    expect(reopened.verifyChain().ok).toBe(false);
     reopened.close();
   });
 });
