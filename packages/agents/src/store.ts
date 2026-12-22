@@ -18,6 +18,7 @@ import {
 import { prepareAgentWorkspace } from "./paths.js";
 import {
   normalizeAgentCapabilities,
+  normalizeAgentMessaging,
   parseAgentProfileInput,
   parseAgentProfilePatch,
   parseRoutingRule,
@@ -41,6 +42,7 @@ interface ProfileRow {
   model_json: string | null;
   skills_json: string;
   capabilities_json: string;
+  messaging_json: string | null;
   workspace_root: string;
   enabled: number;
   created_at: string;
@@ -88,6 +90,7 @@ export class AgentProfileStore {
         model_json TEXT,
         skills_json TEXT NOT NULL,
         capabilities_json TEXT NOT NULL,
+        messaging_json TEXT,
         workspace_root TEXT NOT NULL,
         enabled INTEGER NOT NULL,
         created_at TEXT NOT NULL,
@@ -101,6 +104,12 @@ export class AgentProfileStore {
         enabled INTEGER NOT NULL
       );
     `);
+    const columns = this.db
+      .prepare("PRAGMA table_info(agent_profiles)")
+      .all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === "messaging_json")) {
+      this.db.exec("ALTER TABLE agent_profiles ADD COLUMN messaging_json TEXT");
+    }
   }
 
   private mapProfile(row: ProfileRow): AgentProfile {
@@ -112,6 +121,9 @@ export class AgentProfileStore {
       model: row.model_json ? (JSON.parse(row.model_json) as AgentProfile["model"]) : undefined,
       skills: JSON.parse(row.skills_json) as string[],
       capabilities: normalizeAgentCapabilities(JSON.parse(row.capabilities_json)),
+      messaging: row.messaging_json
+        ? normalizeAgentMessaging(JSON.parse(row.messaging_json))
+        : undefined,
       workspaceRoot: row.workspace_root,
       enabled: row.enabled === 1,
       createdAt: row.created_at,
@@ -175,6 +187,7 @@ export class AgentProfileStore {
       model: parsed.model,
       skills: parsed.skills ?? [],
       capabilities: normalizeAgentCapabilities(parsed.capabilities),
+      messaging: parsed.messaging,
       workspaceRoot,
       enabled: parsed.enabled ?? true,
       createdAt: timestamp,
@@ -183,8 +196,8 @@ export class AgentProfileStore {
     this.db
       .prepare(
         `INSERT INTO agent_profiles
-          (id, name, description, system_prompt, model_json, skills_json, capabilities_json, workspace_root, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (id, name, description, system_prompt, model_json, skills_json, capabilities_json, messaging_json, workspace_root, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         profile.id,
@@ -194,6 +207,7 @@ export class AgentProfileStore {
         profile.model ? JSON.stringify(profile.model) : null,
         JSON.stringify(profile.skills),
         JSON.stringify(profile.capabilities),
+        profile.messaging ? JSON.stringify(profile.messaging) : null,
         profile.workspaceRoot,
         profile.enabled ? 1 : 0,
         profile.createdAt,
@@ -256,6 +270,12 @@ export class AgentProfileStore {
       capabilities: patch.capabilities
         ? normalizeAgentCapabilities(patch.capabilities)
         : current.capabilities,
+      messaging:
+        patch.messaging === undefined
+          ? current.messaging
+          : patch.messaging === null
+            ? undefined
+            : patch.messaging,
       workspaceRoot,
       enabled: patch.enabled ?? current.enabled,
       updatedAt: nowIso(),
@@ -264,7 +284,7 @@ export class AgentProfileStore {
       .prepare(
         `UPDATE agent_profiles SET
           name = ?, description = ?, system_prompt = ?, model_json = ?, skills_json = ?,
-          capabilities_json = ?, workspace_root = ?, enabled = ?, updated_at = ?
+          capabilities_json = ?, messaging_json = ?, workspace_root = ?, enabled = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
@@ -274,6 +294,7 @@ export class AgentProfileStore {
         next.model ? JSON.stringify(next.model) : null,
         JSON.stringify(next.skills),
         JSON.stringify(next.capabilities),
+        next.messaging ? JSON.stringify(next.messaging) : null,
         next.workspaceRoot,
         next.enabled ? 1 : 0,
         next.updatedAt,

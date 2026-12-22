@@ -133,9 +133,77 @@ export async function cmdAgents(
           await gatewayRpc(layout, flags, "agents.routes.resolve", envelope)
         );
       }
+      case "send": {
+        const fromAgentId = rest[0]?.trim() || flags.from?.trim();
+        const toAgentId = rest[1]?.trim() || flags.to?.trim();
+        const text = rest.slice(2).join(" ").trim() || flags.payload?.trim();
+        if (!fromAgentId || !toAgentId || !text) {
+          return fail(
+            "Usage: vanta agents send <fromAgentId> <toAgentId> <text>",
+            flags.json
+          );
+        }
+        let payload: unknown = text;
+        if (text.startsWith("{") || text.startsWith("[")) {
+          try {
+            payload = JSON.parse(text) as unknown;
+          } catch {
+            payload = text;
+          }
+        }
+        const params: Record<string, unknown> = {
+          fromAgentId,
+          toAgentId,
+          payload,
+        };
+        if (flags.origin) params.origin = flags.origin;
+        return printResult(
+          flags,
+          await gatewayRpc(layout, flags, "agents.send", params)
+        );
+      }
+      case "messages": {
+        const sub = rest[0]?.trim() || "list";
+        if (sub === "list") {
+          const params: Record<string, unknown> = {};
+          const agentId = rest[1]?.trim() || flags.id?.trim();
+          if (agentId) params.agentId = agentId;
+          if (flags.status) params.status = flags.status;
+          return printResult(
+            flags,
+            await gatewayRpc(layout, flags, "agents.messages.list", params)
+          );
+        }
+        if (sub === "get") {
+          const messageId = rest[1]?.trim() || flags.id?.trim();
+          if (!messageId) {
+            return fail("Usage: vanta agents messages get <id>", flags.json);
+          }
+          return printResult(
+            flags,
+            await gatewayRpc(layout, flags, "agents.messages.get", { id: messageId })
+          );
+        }
+        if (sub === "ack") {
+          const messageId = rest[1]?.trim() || flags.id?.trim();
+          if (!messageId) {
+            return fail("Usage: vanta agents messages ack <id> [--id <agentId>]", flags.json);
+          }
+          const params: Record<string, unknown> = { id: messageId };
+          if (flags.from) params.agentId = flags.from;
+          return printResult(
+            flags,
+            await gatewayRpc(layout, flags, "agents.messages.ack", params)
+          );
+        }
+        return fail(
+          "Usage: vanta agents messages list [agentId] | get <id> | ack <id>",
+          flags.json
+        );
+      }
       default:
         return fail(
-          "Usage: vanta agents list | show <id> | create <id> | delete <id> | routes | resolve",
+          "Usage: vanta agents list | show <id> | create <id> | delete <id> | routes | resolve | send | messages",
           flags.json
         );
     }

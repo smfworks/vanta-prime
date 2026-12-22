@@ -68,7 +68,7 @@ Every privilege is a named capability selector. All seventeen start **OFF** on a
 - `@vanta-prime/media` — content-addressed artifact store under `<workspace>/.vanta/artifacts/` with a mandatory `<artifactId>.provenance.json` sidecar bound into the hash-chained audit log (`ARTIFACT_CREATED`). `verifyArtifact` re-hashes the artifact and sidecar and fails closed on missing files, tampering, or an unbound audit entry. Media generation is gated by `media.generate`, declared outbound hosts, Integrity Lockdown, and Phase 1 `Verifier` post-checks.
 - `@vanta-prime/backends` — `LocalBackend` (confined cwd, stripped env, 30s default timeout), `DockerBackend` (ephemeral container, bind-mounted workspace, `--network=none` default, read-only rootfs, all capabilities dropped, 512MB / 1 vCPU caps; hardened defender mode adds a read-only workspace, non-root user, PID limit, and `no-new-privileges`), `SshBackend` (quoted remote commands, base64 file writes, confined remote paths), `SubagentManager` (isolated `subagents/<run-id>/` workspaces, spawn and backend capability gates, capability intersection at spawn, defender read-only role, and a kill switch that drops capabilities and verifies teardown), and `ProviderRegistry` (typed `chat` / `vision` / `embeddings` / `media` roles, ordered fallback chains, declared outbound hosts, secret references, and multimodal image validation).
 - `@vanta-prime/channels` — external channel adapters (`webhook`, Slack-compatible, Discord-compatible) behind a `ChannelManager`. Outbound sends require `channels.externalSend`, an explicit per-channel `recipientAllowlist`, declared outbound hosts, optional HMAC-SHA256 signatures via `secretRef`, and `ApprovalBroker` approval when posture is `ask`. Inbound messages are signature-checked, stamped `origin: "channel:<id>"`, and confined to that channel's `allowedCapabilities` (default empty). A globally allowed operator capability never widens a channel grant.
-- `@vanta-prime/agents` — durable multi-agent profiles (`<workspace>/agents.db`) with isolated per-agent workspaces under `<workspace>/agents/<id>/`, explicit skill allowlists, deny-by-default capability grants intersected with global policy, deterministic routing rules, and fail-closed cross-agent isolation (`AGENT_CAPABILITY_DENIED`, `AGENT_WORKSPACE_VIOLATION`, `AGENT_SKILL_DENIED`). Gateway RPCs `agents.*` and `vanta agents` expose profile CRUD, routing rules, and resolve.
+- `@vanta-prime/agents` — durable multi-agent profiles (`<workspace>/agents.db`) with isolated per-agent workspaces under `<workspace>/agents/<id>/`, explicit skill allowlists, deny-by-default capability grants intersected with global policy, deterministic routing rules, fail-closed cross-agent isolation (`AGENT_CAPABILITY_DENIED`, `AGENT_WORKSPACE_VIOLATION`, `AGENT_SKILL_DENIED`), and a durable agent-to-agent message bus. The gateway stamps every envelope `origin: "agent:<fromAgentId>"`, rejects caller-supplied origin spoofing (`AGENT_ORIGIN_SPOOF_DENIED`), and confines sends to explicit `allowSendTo` / `allowReceiveFrom` allowlists. Relayed capability checks never inherit the sender's grants, never escalate beyond the target grant ∩ global policy ∩ `allowedRelayCapabilities`, and never auto-approve `ask` capabilities (`AGENT_RELAY_CAPABILITY_DENIED`). Gateway RPCs `agents.*` / `agents.messages.*` and `vanta agents` expose profile CRUD, routing, send, list, get, and ack.
 - `@vanta-prime/scheduler` — persistent cron jobs (`cron_jobs` table, croner timers) executed inside the gateway process. Job creation is gated by `scheduler.cronWrite`. External delivery goes through `@vanta-prime/channels` (`channels.externalSend`, recipient allowlists, and the channel's declared outbound host). Each job has a missed-run policy (`skip`, `run_once`, or bounded `catch_up`), durable `scheduler_runs` / `scheduler_receipts` rows, and hash-chained `SCHEDULER_MISSED_RUN`, `SCHEDULER_RUN_COMPLETE`, `SCHEDULER_DELIVERY_RECEIPT`, and `SCHEDULER_LOCKDOWN_BLOCKED` audit events. Regulatory Mode jobs must pass citation verification before any channel delivery; a failed check is `REGULATORY_CITATION_FAILED` and sends nothing. `vanta scheduler history|receipts|missed` reads the same gateway RPCs.
 - `@vanta-prime/acp-server` — Agent Client Protocol v1 over newline-delimited JSON-RPC 2.0 on `stdio` (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`, streaming `session/update`, and `session/request_permission`). Prompts run through the gateway so `PolicyEngine`, `ApprovalBroker`, `Verifier`, and `AuditLog` stay authoritative. Incremental text, tool-call, and verification updates stream while a turn runs. IDE permission decisions resolve the exact pending `ApprovalBroker` request and never widen capability. `session/cancel` aborts the active turn, denies pending approvals, and records cancellation. `session/load` restores a persisted session and replays its transcript. stdout carries protocol messages only; diagnostics go to stderr.
 - `@vanta-prime/plugins` — plugin manifest (`vanta-plugin.json`) validation, SHA-256 integrity checks, permission request/grant intersection, and a durable install → disabled → enable → disable → remove lifecycle. Plugins never auto-activate on install; `in-process` runtime is limited to bundled first-party plugins. Non-bundled plugins run in an isolated Node child process over newline-delimited JSON-RPC 2.0 with a stripped environment, granted-secret injection, heap limits, timeouts, and fail-closed auto-disable. Active plugins can contribute tools, tighten-only policy hooks, providers, channel contracts, scheduler triggers, and sandboxed UI panels. Plugin tools without `verify` declarations are ask-only. Gateway RPCs `plugins.*` and `vanta plugins` expose list, inspect, validate, install, enable, disable, remove, health, extensions, providers, and UI panels.
@@ -223,13 +223,14 @@ vanta scheduler missed
 
 Phase 6 exit tests cover regulatory scheduled webhook delivery with a verified audit chain, content-addressed artifact provenance and round-trip integrity, inbound channel origin capability isolation, and provider fallback with multimodal image scrubbing to `imageSha256`.
 
-## Phase 7 — Multi-agent profiles, routing, and isolation
+## Phase 7 — Multi-agent profiles, routing, isolation, and messaging
 
-Phase 7 starts with durable agent profiles, deterministic routing, and fail-closed isolation between agents. Slice 7.1 lands the registry, router, gateway RPCs, and CLI. Later slices will attach those identities to runtime turns.
+Phase 7 starts with durable agent profiles, deterministic routing, fail-closed isolation, and a gateway-mediated agent-to-agent message bus. Later slices will attach those identities to runtime turns.
 
 | Slice | What landed |
 | --- | --- |
 | 7.1 | Typed `AgentProfile` records, SQLite `AgentProfileStore`, deterministic `RoutingRule` resolution, and strict cross-agent capability, skill, and workspace isolation. |
+| 7.2 | Durable `AgentMessageStore` envelopes, immutable gateway origin stamping, deny-by-default messaging allowlists, hop-depth and cycle guards, and strict relayed capability intersection. |
 
 Hard safety invariants:
 
@@ -238,7 +239,10 @@ Hard safety invariants:
 - Workspace paths are canonicalized with realpath and symlink walking. `..` segments and symlink escapes into another agent's workspace fail closed (`AGENT_WORKSPACE_VIOLATION`).
 - Loading a skill that is not on the profile allowlist fails closed (`AGENT_SKILL_DENIED`).
 - Routing is deterministic: lower `priority` wins, ties break by rule `id`. Missing, disabled, or unmatched targets fail closed (`AGENT_NOT_FOUND`, `AGENT_DISABLED`, `NO_MATCHING_ROUTE`).
-- Every profile mutation, routing decision, and isolation denial appends a hash-chained `AuditLog` entry.
+- Agent-to-agent sends are deny-by-default unless both `allowSendTo` and `allowReceiveFrom` permit the pair (`AGENT_MESSAGING_DENIED`). The bus always stamps `origin: "agent:<fromAgentId>"` and rejects caller-supplied origin values (`AGENT_ORIGIN_SPOOF_DENIED`).
+- Relays that exceed `maxHopDepth` (default 3) or revisit an agent already on the hop path fail closed (`AGENT_HOP_LIMIT_EXCEEDED`, `AGENT_MESSAGE_LOOP_DENIED`).
+- A relayed origin can never inherit the sender's grants, never escalate beyond the target grant ∩ global policy ∩ `allowedRelayCapabilities`, and never auto-approve `ask` capabilities (`AGENT_RELAY_CAPABILITY_DENIED`).
+- Every profile mutation, routing decision, isolation denial, send, delivery, and messaging denial appends a hash-chained `AuditLog` entry.
 
 CLI:
 
@@ -249,6 +253,10 @@ vanta agents create <id>
 vanta agents delete <id>
 vanta agents routes
 vanta agents resolve --origin operator --topic status
+vanta agents send <fromAgentId> <toAgentId> <text>
+vanta agents messages list [agentId]
+vanta agents messages get <id>
+vanta agents messages ack <id>
 ```
 
 ## Quickstart
@@ -299,6 +307,8 @@ vanta scheduler receipts
 vanta channels list
 vanta agents list
 vanta agents resolve --origin operator
+vanta agents send alpha beta "handoff"
+vanta agents messages list beta
 ```
 
 Skills and plugins follow the same local authoring loop: `vanta skills validate` checks disk skills, and `vanta plugins init|validate|install|enable|health` scaffolds and runs a plugin through the isolated host.
@@ -383,7 +393,7 @@ packages/
   workflows/ @vanta-prime/workflows declarative *.vanta.yaml workflows, validator, and deterministic runner
   media/     @vanta-prime/media    content-addressed artifacts, provenance sidecars, and media.generate
   channels/  @vanta-prime/channels webhook, Slack-compatible, and Discord-compatible adapters
-  agents/    @vanta-prime/agents   multi-agent profiles, deterministic routing, and grant/workspace isolation
+  agents/    @vanta-prime/agents   multi-agent profiles, routing, isolation, and stamped agent-to-agent messaging
   vcs/       @vanta-prime/vcs      git worktree-per-run isolation, diff-first previews, and gated remote push
   cli/       @vanta-prime/cli      `vanta` operator CLI, home layout, start/stop/doctor, providers, skills validate, plugins, workflows, vcs, channels, agents
   ui/        @vanta-prime/ui       Black & Electric Blue Operator Console

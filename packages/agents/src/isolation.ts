@@ -12,10 +12,12 @@ import {
 import {
   AGENT_CAPABILITY_DENIED,
   AGENT_DISABLED,
+  AGENT_RELAY_CAPABILITY_DENIED,
   AGENT_SKILL_DENIED,
   AGENT_WORKSPACE_VIOLATION,
   AgentError,
 } from "./errors.js";
+import { agentIdFromOrigin, isAgentOrigin } from "./messages.js";
 import { canonicalizeExisting, isWithinRoot } from "./paths.js";
 import type { AgentProfile } from "./schema.js";
 
@@ -28,6 +30,8 @@ export interface AgentCapabilityOptions extends IsolationAuditContext {
   origin?: string;
   channelCapabilities?: readonly CapabilityKey[];
 }
+
+export interface AgentRelayedCapabilityOptions extends IsolationAuditContext {}
 
 export interface AgentCapabilityVerdict {
   allowed: boolean;
@@ -81,6 +85,17 @@ export function evaluateAgentCapability(
     return { allowed: false, mode: "deny", code: AGENT_DISABLED, reason };
   }
 
+  if (isAgentOrigin(options.origin)) {
+    return evaluateAgentRelayedCapability(
+      globalPolicy,
+      agentProfile,
+      options.origin,
+      capability,
+      _args,
+      options
+    );
+  }
+
   const globalMode = effectiveMode(globalPolicy, capability);
   const agentGrant = agentProfile.capabilities[capability];
   const agentMode: EffectiveMode = agentGrant?.enabled
@@ -113,6 +128,75 @@ export function evaluateAgentCapability(
       code: AGENT_CAPABILITY_DENIED,
       reason,
     };
+  }
+
+  return { allowed: true, mode };
+}
+
+/**
+ * Relayed messages never inherit the sender's grants, never escalate beyond
+ * the target agent's grants ∩ global policy ∩ allowedRelayCapabilities, and
+ * never count as user approval for `ask` capabilities.
+ */
+export function evaluateAgentRelayedCapability(
+  globalPolicy: VantaSecuritySettings,
+  targetAgent: AgentProfile,
+  senderOrigin: string,
+  capability: CapabilityKey,
+  _args: Record<string, unknown>,
+  options: AgentRelayedCapabilityOptions = {}
+): AgentCapabilityVerdict {
+  const deny = (reason: string): AgentCapabilityVerdict => {
+    auditIsolation(
+      options,
+      targetAgent,
+      "agents.relay",
+      AGENT_RELAY_CAPABILITY_DENIED,
+      reason
+    );
+    return {
+      allowed: false,
+      mode: "deny",
+      code: AGENT_RELAY_CAPABILITY_DENIED,
+      reason,
+    };
+  };
+
+  if (!targetAgent.enabled) {
+    return deny(`Agent '${targetAgent.id}' is disabled.`);
+  }
+  if (!isAgentOrigin(senderOrigin)) {
+    return deny(
+      `Relayed capability checks require origin 'agent:<senderId>', not '${senderOrigin}'.`
+    );
+  }
+  const senderId = agentIdFromOrigin(senderOrigin);
+  if (!senderId || senderId === targetAgent.id) {
+    return deny(
+      `Relayed origin '${senderOrigin}' cannot authorize capabilities for '${targetAgent.id}'.`
+    );
+  }
+
+  const allowedRelay = new Set(targetAgent.messaging?.allowedRelayCapabilities ?? []);
+  if (!allowedRelay.has(capability)) {
+    return deny(
+      `Agent '${targetAgent.id}' cannot use capability '${capability}' from relayed origin '${senderOrigin}'. The capability is outside allowedRelayCapabilities.`
+    );
+  }
+
+  const globalMode = effectiveMode(globalPolicy, capability);
+  const agentGrant = targetAgent.capabilities[capability];
+  const agentMode: EffectiveMode = agentGrant?.enabled
+    ? (agentGrant.approval ?? "ask")
+    : "deny";
+  let mode = stricterMode(globalMode, agentMode);
+  if (mode !== "deny" && ALWAYS_APPROVAL_CAPABILITIES.includes(capability)) {
+    mode = "ask";
+  }
+  if (mode === "deny") {
+    return deny(
+      `Relayed origin '${senderOrigin}' cannot grant capability '${capability}' to agent '${targetAgent.id}'. Effective grants are the intersection of global policy, the target agent profile, and allowedRelayCapabilities.`
+    );
   }
 
   return { allowed: true, mode };

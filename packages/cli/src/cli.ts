@@ -969,9 +969,20 @@ export async function runCli(argv: string[]): Promise<number> {
       case "agents create":
       case "agents delete":
       case "agents routes":
-      case "agents resolve": {
+      case "agents resolve":
+      case "agents send":
+      case "agents messages":
+      case "agents messages list":
+      case "agents messages get":
+      case "agents messages ack": {
         const { cmdAgents } = await import("./agents.js");
-        return await cmdAgents(layout, flags, command[1] ?? "", rest);
+        const action =
+          command[1] === "messages" ? "messages" : (command[1] ?? "");
+        const messageRest =
+          command[1] === "messages"
+            ? [command[2] ?? "list", ...rest]
+            : rest;
+        return await cmdAgents(layout, flags, action, messageRest);
       }
       case "scheduler history":
       case "scheduler receipts":
@@ -1064,7 +1075,7 @@ export async function runCli(argv: string[]): Promise<number> {
         );
       case "agents":
         return fail(
-          "Usage: vanta agents list | show <id> | create <id> | delete <id> | routes | resolve",
+          "Usage: vanta agents list | show <id> | create <id> | delete <id> | routes | resolve | send <from> <to> <text> | messages list|get|ack",
           flags.json
         );
       case "scheduler":

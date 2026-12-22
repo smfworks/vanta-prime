@@ -34,9 +34,12 @@ import {
   type FetchLike,
 } from "@vanta-prime/policy";
 import {
+  AgentMessageBus,
+  AgentMessageStore,
   AgentProfileStore,
   AgentRouter,
   isAgentError,
+  type AgentMessageStatus,
 } from "@vanta-prime/agents";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
@@ -551,6 +554,12 @@ export async function createGateway(
   const channelRuntime: { manager?: ChannelManager } = {};
   const agentStore = new AgentProfileStore({ workspaceRoot, audit });
   const agentRouter = new AgentRouter({ store: agentStore, audit });
+  const agentMessages = new AgentMessageStore({ workspaceRoot, audit });
+  const agentBus = new AgentMessageBus({
+    profiles: agentStore,
+    messages: agentMessages,
+    audit,
+  });
 
   function sendAgentError(
     ws: WebSocket,
@@ -2957,6 +2966,69 @@ export async function createGateway(
       }
     },
 
+    "agents.send"(ws, id, params) {
+      try {
+        sendResult(ws, id, agentBus.send(params));
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.send failed.");
+      }
+    },
+
+    "agents.messages.list"(ws, id, params) {
+      try {
+        const status =
+          typeof params.status === "string"
+            ? (params.status as AgentMessageStatus)
+            : undefined;
+        sendResult(ws, id, {
+          messages: agentBus.list({
+            agentId:
+              typeof params.agentId === "string" ? params.agentId.trim() : undefined,
+            status,
+            correlationId:
+              typeof params.correlationId === "string"
+                ? params.correlationId.trim()
+                : undefined,
+          }),
+        });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.messages.list failed.");
+      }
+    },
+
+    "agents.messages.get"(ws, id, params) {
+      const messageId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!messageId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, agentBus.get(messageId));
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.messages.get failed.");
+      }
+    },
+
+    "agents.messages.ack"(ws, id, params) {
+      const messageId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!messageId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        sendResult(
+          ws,
+          id,
+          agentBus.ack(messageId, {
+            agentId:
+              typeof params.agentId === "string" ? params.agentId.trim() : undefined,
+          })
+        );
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.messages.ack failed.");
+      }
+    },
+
     "channels.list"(ws, id) {
       sendResult(ws, id, { channels: channelRuntime.manager?.list() ?? [] });
     },
@@ -5087,6 +5159,7 @@ export async function createGateway(
     approvalStore.close();
     tickets.close();
     scheduler.close();
+    agentMessages.close();
     agentStore.close();
     skills.close();
     await plugins.shutdownAll();

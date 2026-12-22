@@ -191,4 +191,66 @@ describe("gateway agents RPCs", () => {
     const missing = await c.rpc("agents.routes.resolve", { origin: "operator" });
     expect(missing.error?.message).toMatch(/AGENT_NOT_FOUND/);
   });
+
+  it("round-trips agents.send and agents.messages list/get/ack", async () => {
+    const c = await startGateway();
+    await c.rpc("agents.create", {
+      id: "alpha",
+      name: "Alpha",
+      description: "Sender agent.",
+      systemPrompt: "Send work.",
+      messaging: {
+        allowSendTo: ["beta"],
+        allowReceiveFrom: ["beta"],
+      },
+    });
+    await c.rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Recipient agent.",
+      systemPrompt: "Receive work.",
+      messaging: {
+        allowSendTo: ["alpha"],
+        allowReceiveFrom: ["alpha"],
+      },
+    });
+
+    const sent = await c.rpc("agents.send", {
+      fromAgentId: "alpha",
+      toAgentId: "beta",
+      payload: { text: "handoff" },
+    });
+    expect(sent.error).toBeUndefined();
+    expect(sent.result).toMatchObject({
+      fromAgentId: "alpha",
+      toAgentId: "beta",
+      origin: "agent:alpha",
+      status: "queued",
+      hopDepth: 1,
+    });
+    const messageId = (sent.result as { id: string }).id;
+
+    const listed = await c.rpc("agents.messages.list", { agentId: "beta" });
+    expect(listed.error).toBeUndefined();
+    expect(
+      (listed.result as { messages: Array<{ id: string }> }).messages.map((item) => item.id)
+    ).toEqual([messageId]);
+
+    const got = await c.rpc("agents.messages.get", { id: messageId });
+    expect(got.result).toMatchObject({ id: messageId, origin: "agent:alpha" });
+
+    const acked = await c.rpc("agents.messages.ack", {
+      id: messageId,
+      agentId: "beta",
+    });
+    expect(acked.result).toMatchObject({ id: messageId, status: "delivered" });
+
+    const spoofed = await c.rpc("agents.send", {
+      fromAgentId: "alpha",
+      toAgentId: "beta",
+      payload: "spoof",
+      origin: "user",
+    });
+    expect(spoofed.error?.message).toMatch(/AGENT_ORIGIN_SPOOF_DENIED/);
+  });
 });
