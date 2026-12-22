@@ -40,6 +40,32 @@ export function removePidFile(pidPath: string): void {
   }
 }
 
+export interface GatewayEndpoint {
+  pid: number;
+  host: string;
+  port: number;
+}
+
+/** Records the address, so later commands find a gateway on a custom port. */
+export function writeEndpointFile(endpointPath: string, endpoint: GatewayEndpoint): void {
+  fs.writeFileSync(endpointPath, `${JSON.stringify(endpoint)}\n`, { mode: 0o600 });
+}
+
+/** Ignores records left behind by any process other than `pid`. */
+export function readEndpointFile(endpointPath: string, pid: number): GatewayEndpoint | null {
+  try {
+    const value = JSON.parse(fs.readFileSync(endpointPath, "utf8")) as Partial<GatewayEndpoint>;
+    return value.pid === pid &&
+      typeof value.host === "string" &&
+      typeof value.port === "number" &&
+      Number.isInteger(value.port)
+      ? { pid, host: value.host, port: value.port }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function cliPackageRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 }

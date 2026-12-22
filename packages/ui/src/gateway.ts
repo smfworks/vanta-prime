@@ -70,10 +70,17 @@ export function isLocalGateway(httpBase: string): boolean {
   }
 }
 
+/** The gateway adds this marker to the console page it serves. */
+export function isServedByGateway(page: Pick<Document, "querySelector">): boolean {
+  return page.querySelector('meta[name="vanta-served-by"][content="gateway"]') !== null;
+}
+
 /** An address the operator saved wins over build-time and page-derived defaults. */
 export function resolveGatewayHttpBase(input: {
   hostname: string;
   injectedPort: number | null;
+  /** This page's origin, when the gateway itself served the page. */
+  servedOrigin?: string | null;
   configured?: string;
   saved?: string | null;
 }): string {
@@ -82,6 +89,7 @@ export function resolveGatewayHttpBase(input: {
   if (input.injectedPort !== null) {
     return `http://${input.hostname}:${input.injectedPort}`;
   }
+  if (input.servedOrigin) return input.servedOrigin;
   const configured = input.configured ? normalizeGatewayAddress(input.configured) : null;
   return configured ?? `http://${input.hostname}:${DEFAULT_GATEWAY_PORT}`;
 }

@@ -7,8 +7,11 @@ import {
   type WizardProviderEntry,
 } from "./OnboardingWizard.js";
 import {
-  isWizardDismissed,
-  markWizardDismissed,
+  nextWizardProgress,
+  readWizardProgress,
+  writeWizardProgress,
+  type WizardProgress,
+  type WizardStep,
   needsProviderOnboarding,
 } from "./wizardStorage.js";
 import {
@@ -39,6 +42,7 @@ import {
 import {
   isConnectionClosed,
   readSavedGatewayAddress,
+  isServedByGateway,
   resolveGatewayHttpBase,
   saveGatewayAddress,
   type GatewayConnectionError,
@@ -178,8 +182,18 @@ function resolvedGateway(): string {
   return resolveGatewayHttpBase({
     hostname: window.location.hostname || "127.0.0.1",
     injectedPort,
+    servedOrigin: isServedByGateway(document) ? window.location.origin : null,
     configured: import.meta.env.VITE_VANTA_GATEWAY as string | undefined,
     saved: readSavedGatewayAddress(),
+  });
+}
+
+/** Chat may still be opening, so look for the message box over a few frames. */
+function focusComposer(framesLeft = 30): void {
+  requestAnimationFrame(() => {
+    const box = document.getElementById("chat-message");
+    if (box) box.focus();
+    else if (framesLeft > 0) focusComposer(framesLeft - 1);
   });
 }
 
@@ -316,6 +330,7 @@ export function App() {
   const [cronRegulatory, setCronRegulatory] = useState(false);
   const [cronChannel, setCronChannel] = useState("web");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [setupProgress, setSetupProgress] = useState<WizardProgress | null>(readWizardProgress);
   const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
   const [providers, setProviders] = useState<{
     activeId: string;
@@ -831,17 +846,41 @@ export function App() {
   useEffect(() => {
     if (connection.phase !== "online" || !settings || wizardAutoChecked) return;
     setWizardAutoChecked(true);
-    if (!isWizardDismissed() && needsProviderOnboarding(settings)) {
+    if (!setupProgress && needsProviderOnboarding(settings)) {
       setWizardOpen(true);
     }
   }, [connection.phase, settings, wizardAutoChecked]);
 
-  function closeWizard(completed: boolean): void {
-    markWizardDismissed();
+  function recordSetup(completed: boolean, step: WizardStep): WizardProgress {
+    const next = nextWizardProgress(setupProgress, completed, step);
+    writeWizardProgress(next);
+    setSetupProgress(next);
+    return next;
+  }
+
+  function closeWizard(completed: boolean, step: WizardStep): void {
     setWizardOpen(false);
-    if (completed) notify("success", "Setup complete.");
+    if (recordSetup(completed, step).status === "skipped") {
+      notify("success", "Setup skipped for now. Resume it any time in Settings, under Connection.");
+    }
     void refreshAudit();
     void load("onboarding");
+  }
+
+  /** Fills in the prompt but leaves sending to the operator. */
+  function startFirstTask(text: string): void {
+    closeWizard(true, 4);
+    const id = sessionIdRef.current;
+    const current = sessionChat(chat, id);
+    const unused =
+      current.savedCount === 0 &&
+      current.turns.length === 0 &&
+      !current.draft.text &&
+      current.draft.images.length === 0;
+    const next = unused ? id : createSessionId();
+    openSession(next);
+    dispatchChat({ type: "draft/changed", sessionId: next, patch: { text } });
+    focusComposer();
   }
 
   async function checkProviderHealth(): Promise<void> {
@@ -2270,6 +2309,7 @@ export function App() {
             phase={connection.phase}
             version={version}
             onChangeGateway={signOut}
+            setupSkipped={setupProgress?.status === "skipped"}
             onOpenWizard={() => setWizardOpen(true)}
           />
         );
@@ -2317,11 +2357,21 @@ export function App() {
           settings={settings}
           providers={providers}
           presets={presets}
+          meta={meta}
+          sourceCount={sources.length}
+          initialStep={
+            // Later steps assume a saved provider.
+            setupProgress?.status === "skipped" && !needsProviderOnboarding(settings)
+              ? setupProgress.step
+              : 1
+          }
           approvals={approvals}
           responding={responding}
           onSettings={(next) => setSettings(next)}
           onSources={(next) => setSources(next)}
           onApproval={respond}
+          onComplete={() => recordSetup(true, 4)}
+          onStartTask={startFirstTask}
           onClose={closeWizard}
         />
       ) : null}

@@ -7,12 +7,14 @@ export function ConnectionPanel({
   gateway,
   phase,
   version,
+  setupSkipped,
   onChangeGateway,
   onOpenWizard,
 }: {
   gateway: string;
   phase: ConnectionPhase;
   version: string;
+  setupSkipped: boolean;
   onChangeGateway: () => void;
   onOpenWizard: () => void;
 }) {
@@ -36,7 +38,7 @@ export function ConnectionPanel({
       </dl>
       <div className="mt-5 flex flex-wrap gap-2">
         <Button onClick={onChangeGateway}>Sign out and change gateway</Button>
-        <Button onClick={onOpenWizard}>Open setup wizard</Button>
+        <Button onClick={onOpenWizard}>{setupSkipped ? "Resume setup" : "Open setup wizard"}</Button>
       </div>
     </Card>
   );

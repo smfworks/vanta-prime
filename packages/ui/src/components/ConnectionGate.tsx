@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { isLocalGateway, normalizeGatewayAddress, type GatewayConnectionError } from "../gateway.js";
+import {
+  isLocalGateway,
+  isServedByGateway,
+  normalizeGatewayAddress,
+  type GatewayConnectionError,
+} from "../gateway.js";
 import { IconArrowRight } from "./icons.js";
 import { Badge, Button } from "./primitives.js";
 
@@ -38,6 +43,14 @@ function ConnectionProblem({
           . Loopback origins are always allowed; add others to{" "}
           <span className="font-mono text-xs text-vp-text">VANTA_ALLOWED_ORIGINS</span>.
         </li>
+        {isServedByGateway(document) &&
+        !isLocalGateway(gateway) &&
+        gateway !== window.location.origin ? (
+          <li>
+            A console served by a gateway only connects to that gateway or to others on this
+            computer. For a remote gateway, open its own address instead.
+          </li>
+        ) : null}
       </ul>
     </>
   );
@@ -122,7 +135,8 @@ export function ConnectionGate({
             />
             <div className="mt-1.5 space-y-1 text-xs text-vp-muted">
               <p>
-                Find it in{" "}
+                Run <code className="font-mono text-vp-text">vanta console</code> to sign in
+                without pasting. Or find the token in{" "}
                 <code className="font-mono text-vp-text">~/.vanta-prime/gateway.token</code> on the
                 machine running the gateway.
               </p>

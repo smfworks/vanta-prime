@@ -16,6 +16,8 @@ Install Vanta Prime from this local repository:
   - install workspace dependencies and build packages
   - write a user-level wrapper at ${VANTA_BIN_DIR:-$HOME/.local/bin}/vanta
 
+Afterwards, run 'vanta init' once and then 'vanta console'.
+
 Options:
   --install-systemd   Write a systemd user unit (no root required)
   --help, -h          Show this help
@@ -89,7 +91,10 @@ chmod 0755 "${WRAPPER}"
 echo "Installed wrapper: ${WRAPPER}"
 echo "Ensure ${BIN_DIR} is on PATH, then run:"
 echo "  vanta init"
-echo "  vanta start"
+echo "  vanta console"
+echo
+echo "'vanta console' starts the gateway on 127.0.0.1:18789 and opens the Operator"
+echo "Console in your browser. Add --no-open to print the address instead."
 
 if [[ "${INSTALL_SYSTEMD}" -eq 1 ]]; then
   TEMPLATE="${ROOT}/packaging/systemd/vanta-prime.service.template"

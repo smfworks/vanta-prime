@@ -1,23 +1,51 @@
-export const WIZARD_DISMISSED_KEY = "vanta.wizardDismissed";
+/** Written by earlier versions, which did not tell skipping from finishing. */
+const LEGACY_DISMISSED_KEY = "vanta.wizardDismissed";
+export const WIZARD_PROGRESS_KEY = "vanta.setupProgress";
 
-export function isWizardDismissed(): boolean {
-  try {
-    return (
-      window.localStorage.getItem(WIZARD_DISMISSED_KEY) === "1" ||
-      window.sessionStorage.getItem(WIZARD_DISMISSED_KEY) === "1"
-    );
-  } catch {
-    return false;
+export type WizardStep = 1 | 2 | 3 | 4;
+
+/** Skipping remembers the step, so that setup can be resumed there. */
+export type WizardProgress = { status: "completed" } | { status: "skipped"; step: WizardStep };
+
+export function parseWizardProgress(value: string | null): WizardProgress | null {
+  if (value === "completed") return { status: "completed" };
+  const step = /^skipped:([123])$/.exec(value ?? "")?.[1];
+  return step ? { status: "skipped", step: Number(step) as WizardStep } : null;
+}
+
+/** Null means that setup was neither finished nor skipped in this browser. */
+export function readWizardProgress(): WizardProgress | null {
+  for (const store of ["localStorage", "sessionStorage"] as const) {
+    try {
+      const progress = parseWizardProgress(window[store].getItem(WIZARD_PROGRESS_KEY));
+      if (progress) return progress;
+      if (window[store].getItem(LEGACY_DISMISSED_KEY) === "1") return { status: "skipped", step: 1 };
+    } catch {
+      // Storage can be unavailable in restricted browser contexts.
+    }
+  }
+  return null;
+}
+
+export function writeWizardProgress(progress: WizardProgress): void {
+  const value = progress.status === "completed" ? "completed" : `skipped:${progress.step}`;
+  for (const store of ["localStorage", "sessionStorage"] as const) {
+    try {
+      window[store].setItem(WIZARD_PROGRESS_KEY, value);
+    } catch {
+      // Storage can be unavailable in restricted browser contexts.
+    }
   }
 }
 
-export function markWizardDismissed(): void {
-  try {
-    window.localStorage.setItem(WIZARD_DISMISSED_KEY, "1");
-    window.sessionStorage.setItem(WIZARD_DISMISSED_KEY, "1");
-  } catch {
-    // Storage can be unavailable in restricted browser contexts.
-  }
+/** Closing a wizard that was reopened after setup finished does not undo that. */
+export function nextWizardProgress(
+  current: WizardProgress | null,
+  completed: boolean,
+  step: WizardStep
+): WizardProgress {
+  if (completed || current?.status === "completed") return { status: "completed" };
+  return { status: "skipped", step };
 }
 
 export function looksLikeRawSecret(value: string): boolean {
@@ -72,4 +100,20 @@ export function formatWizardError(message: string): string {
     return "SECRET_FILE_MISSING: the referenced secret file could not be read.";
   }
   return message;
+}
+
+/** Says what went wrong in plain words and keeps the original detail. */
+export function explainProviderFailure(message: string): string {
+  const known = formatWizardError(message);
+  if (known !== message) return known;
+  const hint = /\b(?:401|403)\b/.test(message)
+    ? "The provider refused the credentials. Check the API key reference."
+    : /\b404\b/.test(message)
+      ? "The server answered, but not like a model provider. Check the base URL, which often ends in /v1, and the model name."
+      : /abort|timed? ?out/i.test(message)
+        ? "The provider did not answer in time. Check that it is running and not overloaded."
+        : /fetch failed|ECONNREFUSED|ENOTFOUND/i.test(message)
+          ? "Nothing answered at this address. Check that the provider is running and that the base URL is right."
+          : "";
+  return hint ? `${hint} (${message})` : message;
 }

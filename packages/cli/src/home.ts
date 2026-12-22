@@ -11,6 +11,8 @@ export interface HomeLayout {
   home: string;
   tokenPath: string;
   pidPath: string;
+  /** Where the running gateway listens, written next to its PID. */
+  endpointPath: string;
   logPath: string;
   settingsPath: string;
   workspace: string;
@@ -43,6 +45,7 @@ export function layoutFor(home: string): HomeLayout {
     home: resolved,
     tokenPath: path.join(resolved, "gateway.token"),
     pidPath: path.join(resolved, "gateway.pid"),
+    endpointPath: path.join(resolved, "gateway.endpoint.json"),
     logPath: path.join(resolved, "gateway.log"),
     settingsPath: path.join(resolved, "settings.json"),
     workspace,

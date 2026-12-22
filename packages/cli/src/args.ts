@@ -7,6 +7,7 @@ export interface CliFlags {
   force: boolean;
   showToken: boolean;
   foreground: boolean;
+  noOpen: boolean;
   restart: boolean;
   list: boolean;
   db?: string;
@@ -73,6 +74,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     force: false,
     showToken: false,
     foreground: false,
+    noOpen: false,
     restart: false,
     list: false,
     offline: false,
@@ -113,6 +115,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--foreground") {
       flags.foreground = true;
+      continue;
+    }
+    if (arg === "--no-open") {
+      flags.noOpen = true;
       continue;
     }
     if (arg === "--restart") {
@@ -546,10 +552,11 @@ Usage:
 
 Commands:
   init                 Initialize the home directory, token, and settings
+  console              Open the Operator Console, starting the gateway if needed
   start                Start the loopback gateway
   stop                 Stop the gateway
   status               Show gateway process and health status
-  doctor               Run environment, permission, provider, Docker, SQLite, and audit checks
+  doctor               Check the environment, gateway, console, provider, databases, and audit chain
   token rotate         Rotate the gateway token
   acp                  Launch the stdio ACP server against this home
   audit verify         Verify the audit hash chain (and sources if present)
@@ -691,6 +698,7 @@ Global options:
 Command options:
   init --force         Replace an existing gateway token
   init --show-token    Print the raw token after initialization
+  console --no-open    Print the console URL and token file path instead of opening a browser
   start --foreground   Run the gateway in the foreground
   stop --force         SIGKILL if the process does not exit after SIGTERM
   token rotate --show-token

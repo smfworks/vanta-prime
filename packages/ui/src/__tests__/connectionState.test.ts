@@ -142,6 +142,26 @@ describe("gateway address", () => {
     );
   });
 
+  it("uses the page's own origin when the gateway served it, on any port", () => {
+    const page = {
+      hostname: "127.0.0.1",
+      injectedPort: null,
+      servedOrigin: "http://127.0.0.1:5000",
+    };
+    expect(resolveGatewayHttpBase(page)).toBe("http://127.0.0.1:5000");
+    expect(resolveGatewayHttpBase({ ...page, configured: "http://127.0.0.1:9000" })).toBe(
+      "http://127.0.0.1:5000"
+    );
+    // An address saved on the connection screen still wins.
+    expect(resolveGatewayHttpBase({ ...page, saved: "http://127.0.0.1:7000" })).toBe(
+      "http://127.0.0.1:7000"
+    );
+    // The Vite dev server and other static hosts have no marker.
+    expect(resolveGatewayHttpBase({ ...page, servedOrigin: null })).toBe(
+      "http://127.0.0.1:18789"
+    );
+  });
+
   it("labels only loopback hosts as local", () => {
     for (const local of ["http://127.0.0.1:1", "http://localhost:1", "http://[::1]:1"]) {
       expect(isLocalGateway(local)).toBe(true);

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import Database from "better-sqlite3";
 import {
@@ -11,8 +12,11 @@ import {
   type FetchLike,
   type ProviderSettingsLike,
 } from "@vanta-prime/policy";
-import { isInitialized, posixMode, type HomeLayout } from "./home.js";
+import { probeGateway, type GatewayProbe } from "./console.js";
+import { fetchConsoleStatus, gatewayOrigin } from "./health.js";
+import { DEFAULT_HOST, DEFAULT_PORT, isInitialized, posixMode, type HomeLayout } from "./home.js";
 import { verifyAuditDb } from "./integrity.js";
+import { repoRoot } from "./proc.js";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
 
@@ -52,6 +56,17 @@ export interface RunDoctorChecksOptions {
   layout: HomeLayout;
   offline?: boolean;
   probes?: DoctorProbes;
+  /** Defaults to a stopped gateway on the default address. */
+  gateway?: DoctorGateway;
+}
+
+export interface DoctorGateway {
+  host: string;
+  port: number;
+  /** The gateway process this home started, if it is alive. */
+  pid: number | null;
+  /** The port that process was started on, if known. */
+  recordedPort: number | null;
 }
 
 const PNPM_TIMEOUT_MS = 3_000;
@@ -543,13 +558,142 @@ function checkAudit(layout: HomeLayout): DoctorCheckResult {
   }
 }
 
+function checkGateway(gateway: DoctorGateway, probe: GatewayProbe): DoctorCheckResult {
+  const base = { id: "gateway", name: "Gateway Reachability" };
+  const origin = gatewayOrigin(gateway.host, gateway.port);
+  if (probe === "vanta") {
+    return {
+      ...base,
+      status: "pass",
+      summary: `The gateway answers at ${origin}${
+        gateway.pid === null ? ", but this home did not start it" : ` (PID ${gateway.pid})`
+      }.`,
+    };
+  }
+  if (gateway.pid !== null) {
+    return {
+      ...base,
+      status: "fail",
+      summary: `The gateway process (PID ${gateway.pid}) is running but does not answer at ${origin}.`,
+      remediation:
+        gateway.recordedPort !== null && gateway.recordedPort !== gateway.port
+          ? "Run 'vanta doctor' without --port to check the port it was started on."
+          : "Run 'vanta stop', then 'vanta console'. If it fails again, read gateway.log in the home directory.",
+    };
+  }
+  return {
+    ...base,
+    status: "warn",
+    summary: `The gateway is not running at ${origin}.`,
+    remediation: "Run 'vanta console' to start it and open the console, or 'vanta start'.",
+  };
+}
+
+function portInUse(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const { hostname } = new URL(gatewayOrigin(host, port));
+    const socket = net.connect({ host: hostname.replace(/^\[|\]$/g, ""), port });
+    const settle = (inUse: boolean): void => {
+      socket.destroy();
+      resolve(inUse);
+    };
+    socket.setTimeout(1_500, () => settle(false));
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
+  });
+}
+
+async function checkPort(
+  gateway: DoctorGateway,
+  probe: GatewayProbe
+): Promise<DoctorCheckResult> {
+  const base = { id: "port", name: "Gateway Port" };
+  const { host, port, pid, recordedPort } = gateway;
+  const described =
+    port === DEFAULT_PORT ? `${port} (the default)` : `${port} (the default is ${DEFAULT_PORT})`;
+  if (pid !== null && recordedPort !== null && recordedPort !== port) {
+    return {
+      ...base,
+      status: "fail",
+      summary: `Port mismatch: this home's gateway was started on port ${recordedPort}, not ${port}.`,
+      remediation: `Use --port ${recordedPort}, or move the gateway: vanta stop && vanta start --port ${port}`,
+    };
+  }
+  if (probe === "vanta") {
+    return { ...base, status: "pass", summary: `The gateway uses port ${described}.` };
+  }
+  if (probe === "other" || (await portInUse(host, port))) {
+    return {
+      ...base,
+      status: "fail",
+      summary: `Port ${described} is in use, but not by a working Vanta Prime gateway.`,
+      remediation: `Stop the program that uses it, or choose another port: vanta console --port ${
+        port === DEFAULT_PORT ? DEFAULT_PORT + 1 : DEFAULT_PORT
+      }`,
+    };
+  }
+  return { ...base, status: "pass", summary: `Port ${described} is free for the gateway.` };
+}
+
+async function checkConsole(
+  gateway: DoctorGateway,
+  probe: GatewayProbe,
+  env: NodeJS.ProcessEnv
+): Promise<DoctorCheckResult> {
+  const base = { id: "ui", name: "Operator Console" };
+  const build = "Run 'pnpm --filter @vanta-prime/ui build' in the repository.";
+  if (probe === "vanta") {
+    const url = `${gatewayOrigin(gateway.host, gateway.port)}/`;
+    const page = await fetchConsoleStatus(gateway.host, gateway.port).catch(() => null);
+    if (page?.available) {
+      return { ...base, status: "pass", summary: `The gateway serves the console at ${url}` };
+    }
+    return {
+      ...base,
+      status: "fail",
+      summary: `The gateway does not serve the console at ${url} (${
+        page ? `HTTP ${page.status}` : "no answer"
+      }).`,
+      remediation:
+        page?.status === 503
+          ? `${build} The gateway does not need a restart.`
+          : "Run 'pnpm build' in the repository, then 'vanta stop' and 'vanta console'.",
+    };
+  }
+  // The same lookup the gateway uses when it starts.
+  const distDir = path.resolve(
+    env.VANTA_UI_DIST_DIR?.trim() || path.join(repoRoot(), "packages/ui/dist")
+  );
+  const indexPath = path.join(distDir, "index.html");
+  return fs.existsSync(indexPath)
+    ? { ...base, status: "pass", summary: `The console is built (${indexPath}).` }
+    : {
+        ...base,
+        status: "fail",
+        summary: `The console is not built: ${indexPath} is missing.`,
+        remediation: env.VANTA_UI_DIST_DIR?.trim()
+          ? `${build} Then point VANTA_UI_DIST_DIR at the build output, or unset it.`
+          : build,
+      };
+}
+
 export async function runDoctorChecks(
   options: RunDoctorChecksOptions
 ): Promise<DoctorReport> {
   const probes = options.probes ?? {};
+  const gateway = options.gateway ?? {
+    host: DEFAULT_HOST,
+    port: DEFAULT_PORT,
+    pid: null,
+    recordedPort: null,
+  };
+  const probe = await probeGateway(gateway.host, gateway.port);
   const checks: DoctorCheckResult[] = [
     checkRuntime(probes),
     checkPermissions(options.layout),
+    checkGateway(gateway, probe),
+    await checkPort(gateway, probe),
+    await checkConsole(gateway, probe, probes.env ?? process.env),
     await checkProvider(options.layout, Boolean(options.offline), probes),
     checkDocker(probes),
     checkSqlite(options.layout),

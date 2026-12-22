@@ -198,9 +198,12 @@ import {
 import {
   corsHeadersForOrigin,
   evaluateOrigin,
+  isWildcardHost,
+  normalizeOrigin,
   parseAllowedOrigins,
   readOriginHeader,
 } from "./originAllowlist.js";
+import { resolveUiDistDir, serveStaticUi } from "./staticUi.js";
 import {
   DEFAULT_TICKET_TTL_MS,
   SessionTicketStore,
@@ -294,6 +297,11 @@ export interface GatewayOptions {
   channelsPath?: string;
   /** Injectable fetch used by channel adapters (tests). */
   channelFetch?: ChannelFetch;
+  /**
+   * Built Operator Console to serve on the gateway origin. Defaults to
+   * `VANTA_UI_DIST_DIR`, then the workspace's `packages/ui/dist`.
+   */
+  uiDistDir?: string;
 }
 
 export interface GatewayHandle {
@@ -455,6 +463,7 @@ export async function createGateway(
   const audit = new AuditLog(auditDbPath);
   const approvalStore = new ApprovalStore(auditDbPath);
   const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+  const uiDistDir = resolveUiDistDir(options.uiDistDir);
   const tickets = new SessionTicketStore(options.ticketTtlMs ?? DEFAULT_TICKET_TTL_MS);
   const homeDir =
     options.homeDir ??
@@ -1153,6 +1162,9 @@ export async function createGateway(
       return;
     }
 
+    // Gateway routes always win; only unclaimed paths reach the console files.
+    if (serveStaticUi(req, res, uiDistDir)) return;
+
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     res.end("Not found");
   });
@@ -1273,6 +1285,12 @@ export async function createGateway(
   const address = httpServer.address();
   const actualPort =
     typeof address === "object" && address !== null ? address.port : port;
+
+  // The console served from this address must be able to connect back to it.
+  const ownOrigin = normalizeOrigin(
+    `http://${host.includes(":") ? `[${host}]` : host}:${actualPort}`
+  );
+  if (ownOrigin && !isWildcardHost(host)) allowedOrigins.push(ownOrigin);
 
   function send(ws: WebSocket, payload: Record<string, unknown>): void {
     if (ws.readyState === WebSocket.OPEN) {
