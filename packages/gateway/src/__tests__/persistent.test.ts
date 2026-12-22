@@ -93,13 +93,22 @@ async function waitForRun(
   timeoutMs = 4000
 ): Promise<Record<string, unknown>> {
   const deadline = Date.now() + timeoutMs;
+  let last: Record<string, unknown> | undefined;
   while (Date.now() < deadline) {
     const status = await client.rpc("persistent.status", { sessionId });
     const run = status.result as Record<string, unknown> | undefined;
     if (run && predicate(run)) return run;
+    last = run;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error("Timed out waiting for persistent run state");
+  throw new Error(
+    `Timed out waiting for persistent run state: ${JSON.stringify({
+      state: last?.state,
+      pauseReason: last?.pauseReason,
+      compactionCount: last?.compactionCount,
+      roundsCompleted: (last?.usage as { roundsCompleted?: number } | undefined)?.roundsCompleted,
+    })}`
+  );
 }
 
 beforeEach(() => {
@@ -1136,6 +1145,11 @@ describe("persistent gateway driver", () => {
       )
     ).toBe(true);
 
+    const pausedForRollback = await client.rpc("persistent.pause", {
+      sessionId: "sess-phase4",
+    });
+    expect((pausedForRollback.result as { state: string }).state).toBe("paused");
+
     const rolled = await client.rpc("persistent.rollback", {
       sessionId: "sess-phase4",
       round: 1,
@@ -1157,7 +1171,8 @@ describe("persistent gateway driver", () => {
       )
     ).toBe(true);
 
-    await client.rpc("persistent.resume", { sessionId: "sess-phase4" });
+    const resumed = await client.rpc("persistent.resume", { sessionId: "sess-phase4" });
+    expect(resumed.error).toBeUndefined();
     const compacted = await waitForRun(
       client,
       "sess-phase4",

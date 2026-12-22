@@ -471,14 +471,27 @@ function writeCheckpointManifest(dir: string, record: WorkspaceCheckpointRecord)
   fs.chmodSync(filePath, 0o600);
 }
 
+function isLiveDatabaseFile(base: string): boolean {
+  return (
+    base.endsWith(".db") ||
+    base.endsWith(".db-wal") ||
+    base.endsWith(".db-shm") ||
+    base.endsWith(".sqlite") ||
+    base.endsWith(".sqlite-wal") ||
+    base.endsWith(".sqlite-shm")
+  );
+}
+
+function isAuditSidecarFile(base: string): boolean {
+  return base.endsWith(".anchor.json") || base.endsWith(".checkpoint.json");
+}
+
 function shouldSkipCheckpointPath(relPath: string): boolean {
   const parts = relPath.split("/").filter(Boolean);
   if (parts.some((part) => SKIP_DIR_NAMES.has(part))) return true;
   const base = parts[parts.length - 1] ?? "";
   if (SKIP_FILE_NAMES.has(base)) return true;
-  if (base.endsWith(".db") || base.endsWith(".db-wal") || base.endsWith(".db-shm")) {
-    return true;
-  }
+  if (isLiveDatabaseFile(base) || isAuditSidecarFile(base)) return true;
   if (isProtectedControlPath(relPath)) return true;
   return false;
 }
@@ -603,12 +616,17 @@ export async function restoreWorkspaceCheckpoint(
   try {
     const dir = snapshotsDir(options.workspaceRoot);
     for (const file of checkpoint.files) {
-      if (isProtectedControlPath(file.path) || shouldSkipCheckpointPath(file.path)) {
+      if (isProtectedControlPath(file.path)) {
         return refuseCheckpoint(
           options,
           checkpoint,
           `Refusing to restore skipped path '${file.path}'.`
         );
+      }
+      // Live databases and audit anchors stay on the current process state.
+      // Older checkpoints may still list those paths; never rewind them.
+      if (shouldSkipCheckpointPath(file.path)) {
+        continue;
       }
       const blob = blobPath(dir, file.sha256);
       if (!fs.existsSync(blob)) {

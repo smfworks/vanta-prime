@@ -92,6 +92,7 @@ Evidence: `packages/observability/src/allowlist.ts`, `packages/observability/src
 - Each audit entry hash includes the row `id`.
 - After append, the gateway audit log writes an external anchor file (head hash, row count, last checkpoint id) with mode `0600`, plus periodic checkpoints.
 - `verifyChain()` walks forward from the last valid checkpoint and checks the external anchor, so deleting trailing rows or rewriting the SQLite database fails closed.
+- Workspace checkpoints skip live database files and audit anchor/checkpoint sidecars so `persistent.rollback` cannot rewind the hash-chain anchor or restore SQLite WAL files under an open connection.
 
 Evidence: `packages/policy/src/audit.ts`, `packages/gateway/src/integrity.ts`, `packages/gateway/src/__tests__/security-review-1.0.test.ts`.
 
