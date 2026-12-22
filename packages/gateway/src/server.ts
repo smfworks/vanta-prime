@@ -33,6 +33,11 @@ import {
   type VantaSecuritySettings,
   type FetchLike,
 } from "@vanta-prime/policy";
+import {
+  AgentProfileStore,
+  AgentRouter,
+  isAgentError,
+} from "@vanta-prime/agents";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
   SKILL_NAME_REGEX,
@@ -544,6 +549,21 @@ export async function createGateway(
   });
   const artifactStore = new ArtifactStore({ workspaceRoot, audit });
   const channelRuntime: { manager?: ChannelManager } = {};
+  const agentStore = new AgentProfileStore({ workspaceRoot, audit });
+  const agentRouter = new AgentRouter({ store: agentStore, audit });
+
+  function sendAgentError(
+    ws: WebSocket,
+    id: string | number | null | undefined,
+    err: unknown,
+    fallback: string
+  ): void {
+    if (isAgentError(err)) {
+      sendError(ws, id, -32000, `${err.code}: ${err.message}`);
+      return;
+    }
+    sendError(ws, id, -32603, err instanceof Error ? err.message : fallback);
+  }
   const injectedProvider = options.provider;
   let activeResolved = resolvedProvider;
   let providerRegistry: ProviderRegistry = createRegistryFromSettings(settings, {
@@ -2862,6 +2882,81 @@ export async function createGateway(
       }
     },
 
+    "agents.list"(ws, id) {
+      sendResult(ws, id, { agents: agentStore.list() });
+    },
+
+    "agents.get"(ws, id, params) {
+      const agentId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!agentId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, agentStore.require(agentId));
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.get failed.");
+      }
+    },
+
+    "agents.create"(ws, id, params) {
+      try {
+        sendResult(ws, id, agentStore.create(params));
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.create failed.");
+      }
+    },
+
+    "agents.update"(ws, id, params) {
+      const agentId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!agentId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      const patch = { ...params };
+      delete patch.id;
+      try {
+        sendResult(ws, id, agentStore.update(agentId, patch));
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.update failed.");
+      }
+    },
+
+    "agents.delete"(ws, id, params) {
+      const agentId = typeof params.id === "string" ? params.id.trim() : "";
+      if (!agentId) {
+        sendError(ws, id, -32602, "id is required.");
+        return;
+      }
+      try {
+        agentStore.delete(agentId);
+        sendResult(ws, id, { ok: true, id: agentId });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.delete failed.");
+      }
+    },
+
+    "agents.routes.list"(ws, id) {
+      sendResult(ws, id, { rules: agentRouter.listRules() });
+    },
+
+    "agents.routes.set"(ws, id, params) {
+      try {
+        const rules = agentRouter.setRules(params.rules);
+        sendResult(ws, id, { rules });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.routes.set failed.");
+      }
+    },
+
+    "agents.routes.resolve"(ws, id, params) {
+      try {
+        sendResult(ws, id, agentRouter.resolve(params));
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.routes.resolve failed.");
+      }
+    },
+
     "channels.list"(ws, id) {
       sendResult(ws, id, { channels: channelRuntime.manager?.list() ?? [] });
     },
@@ -4992,6 +5087,7 @@ export async function createGateway(
     approvalStore.close();
     tickets.close();
     scheduler.close();
+    agentStore.close();
     skills.close();
     await plugins.shutdownAll();
     await subagents.teardownAll();

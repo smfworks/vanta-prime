@@ -14,6 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@vanta-prime/agents": "workspace:*",
     "@vanta-prime/backends": "workspace:*",
     "@vanta-prime/channels": "workspace:*",
     "@vanta-prime/media": "workspace:*",
