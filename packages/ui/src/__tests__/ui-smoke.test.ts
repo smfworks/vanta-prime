@@ -136,10 +136,10 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     });
     expect(toolOutput).toContain(SAMPLE);
 
-    await page.getByRole("button", { name: /Verify chain/i }).click();
-    const chain = page.getByText(/Audit chain OK/i);
+    const chain = page.locator('[data-audit-chain="verified"]');
     await chain.waitFor({ state: "visible", timeout: 10000 });
-    expect(await chain.innerText()).toMatch(/^AUDIT CHAIN OK — 8 EVENTS VERIFIED\.$/i);
+    await page.getByRole("button", { name: "Re-verify chain" }).click();
+    await expect.poll(() => chain.innerText()).toMatch(/^Verified · 8 events\s+Last checked/);
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#gateway-token").waitFor({ state: "visible", timeout: 10000 });
@@ -847,12 +847,14 @@ Read the notes and write a concise summary with dated headings.
 
     await panel.getByRole("tab", { name: "Proposals" }).click();
     await panel.locator(`[data-candidate-id="${proposed.candidate.candidateId}"]`).click();
-    await panel.getByRole("button", { name: "Approve" }).click();
-    await page.locator("[data-improve-shadow]").waitFor({ state: "visible", timeout: 10000 });
+    await panel.getByRole("button", { name: "Approve", exact: true }).click();
+    await confirmDialog(page, "Approve this improvement?", "Approve");
+    const rollback = panel.getByRole("button", { name: "Roll back", exact: true });
+    await rollback.waitFor({ state: "visible", timeout: 10000 });
     expect(fs.readFileSync(path.join(workspace, "skills", "foo", "SKILL.md"), "utf8")).toBe(
       candidateSkill
     );
-    await page.locator("[data-improve-shadow]").getByRole("button", { name: "Rollback" }).click();
+    await rollback.click();
     await confirmDialog(page, "Roll back this improvement?", "Roll back");
     await expect
       .poll(() => fs.readFileSync(path.join(workspace, "skills", "foo", "SKILL.md"), "utf8"))

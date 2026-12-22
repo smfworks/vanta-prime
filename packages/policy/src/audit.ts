@@ -25,6 +25,79 @@ export interface AuditEventRow extends AuditEventInput {
 
 export interface AuditEntry extends AuditEventRow {}
 
+export const AUDIT_OUTCOMES: readonly AuditOutcome[] = [
+  "allow",
+  "block",
+  "require_approval",
+  "modify",
+];
+
+/** Every filter is optional. Filters that are set must all match (SQL AND). */
+export interface AuditQueryOptions {
+  /** One outcome, or a list of which any may match. An empty list means no filter. */
+  outcome?: AuditOutcome | readonly AuditOutcome[];
+  /** Case-insensitive (ASCII) substring, so a full tool name also finds that tool. */
+  toolName?: string;
+  /** Exact match. */
+  sessionId?: string;
+  /** Exact match. */
+  agentId?: string;
+  /**
+   * Case-insensitive (ASCII) substring of the tool name, reason, code,
+   * session id, agent id or hook id. Matched literally: % and _ are not wildcards.
+   */
+  search?: string;
+  /** Inclusive lower bound, as any timestamp `Date` can parse. */
+  since?: string;
+  /** Inclusive upper bound, as any timestamp `Date` can parse. */
+  until?: string;
+  /** Returns only events with a lower id. Pass the previous page's `nextCursor`. */
+  cursor?: number;
+  /** Clamped to 1..500. Defaults to 50. */
+  limit?: number;
+}
+
+export interface AuditQueryResult {
+  /** Newest first. */
+  events: AuditEventRow[];
+  /** Every event that matches the filters, ignoring `cursor` and `limit`. */
+  total: number;
+  /** The oldest returned id when older matches remain, otherwise null. */
+  nextCursor: number | null;
+  hasMore: boolean;
+}
+
+export type AuditAppendListener = (event: AuditEventRow) => void;
+
+/** Thrown for filters that cannot be applied, so a bad filter never widens the results. */
+export class AuditQueryError extends Error {
+  override readonly name = "AuditQueryError";
+}
+
+const DEFAULT_QUERY_LIMIT = 50;
+const MAX_QUERY_LIMIT = 500;
+const SEARCH_COLUMNS = [
+  "tool_name",
+  "reason",
+  "code",
+  "session_id",
+  "agent_id",
+  "hook_id",
+] as const;
+
+function clampLimit(limit: number): number {
+  return Math.max(1, Math.min(MAX_QUERY_LIMIT, Math.floor(limit)));
+}
+
+/** Stored timestamps are UTC ISO strings, so bounds must have the same form to compare. */
+function isoBound(value: string, name: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new AuditQueryError(`${name} must be a valid timestamp.`);
+  }
+  return date.toISOString();
+}
+
 const GENESIS_HASH = "0".repeat(64);
 const CHECKPOINT_INTERVAL = 10;
 
@@ -170,6 +243,7 @@ export class AuditLog {
   private memoryAnchor: AuditAnchor | undefined;
   private memoryCheckpoint: AuditCheckpoint | undefined;
   private readonly persistFiles: boolean;
+  private readonly appendListeners = new Set<AuditAppendListener>();
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
@@ -356,6 +430,18 @@ export class AuditLog {
     });
   }
 
+  /**
+   * Calls `listener` after each event is committed and anchored. Listeners
+   * observe only: a throwing listener never affects the append. Returns an
+   * unsubscribe function.
+   */
+  onAppend(listener: AuditAppendListener): () => void {
+    this.appendListeners.add(listener);
+    return () => {
+      this.appendListeners.delete(listener);
+    };
+  }
+
   append(event: AuditEventInput): AuditEventRow {
     const appendTxn = this.db.transaction(() => {
       const timestamp = new Date().toISOString();
@@ -433,7 +519,7 @@ export class AuditLog {
       lastCheckpointId: committed.lastCheckpointId,
       legacyWatermarkId: committed.legacyWatermarkId,
     });
-    return {
+    const row: AuditEventRow = {
       id: committed.id,
       timestamp: committed.timestamp,
       sessionId: committed.sessionId,
@@ -447,14 +533,100 @@ export class AuditLog {
       prevHash: committed.prevHash,
       entryHash: committed.entryHash,
     };
+    for (const listener of this.appendListeners) {
+      try {
+        listener({ ...row });
+      } catch {
+        // The event is already recorded; observers cannot undo or block it.
+      }
+    }
+    return row;
   }
 
   tail(limit = 50): AuditEventRow[] {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = clampLimit(limit);
     const rows = this.db
       .prepare("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?")
       .all(safeLimit) as AuditSqlRow[];
     return rows.map(mapAuditRow);
+  }
+
+  /**
+   * Filtered, newest-first page of events. Paging is keyed on the event id, so
+   * events appended between pages cause neither gaps nor duplicates. With no
+   * filters the events are the same as `tail(limit)`.
+   */
+  query(options: AuditQueryOptions = {}): AuditQueryResult {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (options.outcome !== undefined) {
+      const outcomes = [options.outcome].flat() as AuditOutcome[];
+      if (outcomes.some((outcome) => !AUDIT_OUTCOMES.includes(outcome))) {
+        throw new AuditQueryError(`outcome must be one of ${AUDIT_OUTCOMES.join(", ")}.`);
+      }
+      if (outcomes.length > 0) {
+        clauses.push(`outcome IN (${outcomes.map(() => "?").join(", ")})`);
+        params.push(...outcomes);
+      }
+    }
+    if (options.toolName) {
+      clauses.push("instr(lower(tool_name), lower(?)) > 0");
+      params.push(options.toolName);
+    }
+    if (options.sessionId) {
+      clauses.push("session_id = ?");
+      params.push(options.sessionId);
+    }
+    if (options.agentId) {
+      clauses.push("agent_id = ?");
+      params.push(options.agentId);
+    }
+    if (options.search) {
+      const search = options.search;
+      clauses.push(
+        `(${SEARCH_COLUMNS.map((column) => `instr(lower(${column}), lower(?)) > 0`).join(" OR ")})`
+      );
+      params.push(...SEARCH_COLUMNS.map(() => search));
+    }
+    if (options.since) {
+      clauses.push("timestamp >= ?");
+      params.push(isoBound(options.since, "since"));
+    }
+    if (options.until) {
+      clauses.push("timestamp <= ?");
+      params.push(isoBound(options.until, "until"));
+    }
+    if (
+      options.cursor !== undefined &&
+      (!Number.isSafeInteger(options.cursor) || options.cursor < 1)
+    ) {
+      throw new AuditQueryError("cursor must be a positive integer.");
+    }
+
+    const where = (conditions: string[]): string =>
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const limit = clampLimit(options.limit ?? DEFAULT_QUERY_LIMIT);
+    const cursor = options.cursor;
+    // One transaction, so the count and the page describe the same moment.
+    const { total, rows } = this.db.transaction(() => ({
+      total: (
+        this.db
+          .prepare(`SELECT COUNT(*) AS count FROM audit_events ${where(clauses)}`)
+          .get(...params) as { count: number }
+      ).count,
+      // One extra row tells whether older matches remain.
+      rows: this.db
+        .prepare(
+          `SELECT * FROM audit_events ${where(
+            cursor === undefined ? clauses : [...clauses, "id < ?"]
+          )} ORDER BY id DESC LIMIT ?`
+        )
+        .all(...params, ...(cursor === undefined ? [] : [cursor]), limit + 1) as AuditSqlRow[],
+    }))();
+    const hasMore = rows.length > limit;
+    const events = rows.slice(0, limit).map(mapAuditRow);
+    return { events, total, nextCursor: hasMore ? events.at(-1)!.id : null, hasMore };
   }
 
   /** Full chain in insertion order. Used by snapshot restore integrity checks. */

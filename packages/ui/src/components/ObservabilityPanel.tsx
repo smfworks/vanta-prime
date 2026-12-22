@@ -1,30 +1,136 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  formatUsd,
-  spanTone,
-  type Phase7Tone,
+  costLabel,
+  formatDuration,
+  summarizeTraces,
+  type RunTimelineView,
   type TimelineSpanView,
+  type TraceSummary,
   type UsageSummaryView,
 } from "../phase7Ui.js";
+import { SpanStatusBadge, TraceWaterfall } from "./activity/TraceWaterfall.js";
 import { IconBolt, IconRefresh } from "./icons.js";
-import { SectionTitle, StatCard } from "./primitives.js";
-
-const BADGE_TONES: Record<Phase7Tone, string> = {
-  muted: "border-vp-border/80 bg-vp-void/50 text-vp-muted",
-  verified: "border-vp-verified/40 bg-vp-verified/10 text-vp-verified",
-  block: "border-vp-block/40 bg-vp-block/10 text-vp-block",
-  warn: "border-vp-warn/40 bg-vp-warn/10 text-vp-warn",
-};
+import { Button, EmptyState, SectionTitle, StatCard, Timestamp } from "./primitives.js";
+import { DataTable, type DataColumn } from "./ui/DataTable.js";
+import { Select } from "./ui/Select.js";
 
 type ObserveTab = "timeline" | "costs";
 
-function StatusBadge({ status, tone }: { status: string; tone: Phase7Tone }) {
+const TRACE_COLUMNS: ReadonlyArray<DataColumn<TraceSummary>> = [
+  {
+    id: "status",
+    header: "Status",
+    width: "w-24",
+    cell: (trace) => <SpanStatusBadge status={trace.status} />,
+  },
+  {
+    id: "run",
+    header: "Run",
+    cell: (trace) => (
+      <>
+        <span className="block font-mono text-xs text-vp-text">{trace.title}</span>
+        <span className="block text-xs text-vp-muted">
+          {trace.agentId} · {trace.spanCount} step{trace.spanCount === 1 ? "" : "s"}
+        </span>
+      </>
+    ),
+  },
+  {
+    id: "duration",
+    header: "Duration",
+    width: "w-24",
+    cell: (trace) => <span className="font-mono text-xs">{formatDuration(trace.durationMs)}</span>,
+  },
+  {
+    id: "started",
+    header: "Started",
+    width: "w-40",
+    wideOnly: true,
+    cell: (trace) => (
+      <span className="text-xs text-vp-muted">
+        <Timestamp value={trace.startedAt} />
+      </span>
+    ),
+  },
+];
+
+const STATUS_OPTIONS = [
+  { value: "", label: "All runs" },
+  { value: "error", label: "With errors" },
+  { value: "denied", label: "With denied steps" },
+] as const;
+
+function TraceExplorer({
+  spans,
+  onLoadRun,
+}: {
+  spans: TimelineSpanView[];
+  onLoadRun: (runId: string) => Promise<RunTimelineView>;
+}) {
+  const [status, setStatus] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [run, setRun] = useState<RunTimelineView | null>(null);
+  const loadRun = useRef(onLoadRun);
+  loadRun.current = onLoadRun;
+  const traces = useMemo(() => summarizeTraces(spans), [spans]);
+  const shown = traces.filter(
+    (trace) =>
+      !status || spans.some((span) => span.runId === trace.runId && span.status === status)
+  );
+  const selected = shown.find((trace) => trace.runId === selectedId) ?? shown[0];
+  const runId = selected?.runId;
+
+  useEffect(() => {
+    if (!runId) return;
+    let current = true;
+    loadRun
+      .current(runId)
+      .then((next) => current && setRun(next))
+      // The steps are already on screen; only the cost stays unknown.
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [runId, spans]);
+
+  if (traces.length === 0) {
+    return (
+      <EmptyState title="No runs recorded yet">
+        Each agent turn, workflow and delivery appears here with its steps and timing.
+      </EmptyState>
+    );
+  }
+  const loaded = run?.runId === runId ? run : null;
   return (
-    <span
-      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
-    >
-      {status.replaceAll("_", " ")}
-    </span>
+    <div className="space-y-4">
+      <div className="max-w-60">
+        <Select label="Show" value={status} options={STATUS_OPTIONS} onChange={setStatus} />
+      </div>
+      <div className="vp-scroll max-h-80 overflow-y-auto rounded-[10px] border border-vp-border">
+        <DataTable
+          label="Runs"
+          columns={TRACE_COLUMNS}
+          rows={shown}
+          rowKey={(trace) => trace.runId}
+          selectedKey={runId ?? null}
+          onSelect={(trace) => setSelectedId(trace.runId)}
+          compact
+          empty={<EmptyState title="No matching runs" />}
+        />
+      </div>
+      {selected ? (
+        <section aria-label={`Trace of ${selected.title}`} className="space-y-3">
+          <h3 className="text-base font-semibold [overflow-wrap:anywhere]">{selected.title}</h3>
+          <TraceWaterfall
+            runId={selected.runId}
+            spans={
+              loaded?.spans.length ? loaded.spans : spans.filter((span) => span.runId === runId)
+            }
+            run={loaded}
+          />
+        </section>
+      ) : null}
+    </div>
   );
 }
 
@@ -32,17 +138,18 @@ export function ObservabilityPanel({
   spans,
   summary,
   onRefresh,
+  onLoadRun,
 }: {
   spans: TimelineSpanView[];
   summary: UsageSummaryView | null;
   onRefresh: () => void;
+  onLoadRun: (runId: string) => Promise<RunTimelineView>;
 }) {
   const [tab, setTab] = useState<ObserveTab>("timeline");
   const totals = summary?.totals ?? {
     inputTokens: 0,
     outputTokens: 0,
     cachedTokens: 0,
-    estimatedCostUsd: 0,
     records: 0,
   };
 
@@ -51,18 +158,13 @@ export function ObservabilityPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
         <SectionTitle
           icon={<IconBolt />}
-          kicker="Run timeline and ledger"
+          kicker="What each run did, how long it took and what it cost"
           title="Observability"
           meta={`${spans.length} spans · ${totals.records} usage records`}
         />
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-        >
-          <IconRefresh className="h-3.5 w-3.5" />
-          Refresh
-        </button>
+        <Button size="sm" onClick={onRefresh}>
+          <IconRefresh className="h-3.5 w-3.5" /> Refresh
+        </Button>
       </div>
 
       <div className="space-y-4 p-5">
@@ -79,8 +181,8 @@ export function ObservabilityPanel({
           <div data-observe-stat="cost">
             <StatCard
               label="Estimated cost"
-              value={formatUsd(totals.estimatedCostUsd)}
-              tone="verified"
+              value={costLabel(totals)}
+              tone="muted"
             />
           </div>
         </div>
@@ -109,29 +211,7 @@ export function ObservabilityPanel({
           ))}
         </div>
 
-        {tab === "timeline" ? (
-          <div className="space-y-2">
-            {spans.length === 0 ? (
-              <p className="text-xs text-vp-muted">No timeline spans recorded yet.</p>
-            ) : (
-              spans.map((span) => (
-                <article
-                  key={span.spanId}
-                  data-observe-span={span.spanId}
-                  className="rounded-xl border border-vp-border/70 bg-vp-void/40 px-4 py-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-mono text-xs text-vp-text">{span.operation}</div>
-                    <StatusBadge status={span.status} tone={spanTone(span.status)} />
-                  </div>
-                  <div className="mt-2 font-mono text-xs text-vp-muted">
-                    {span.component} · {span.agentId} · {span.durationMs}ms · {span.runId}
-                  </div>
-                </article>
-              ))
-            )}
-          </div>
-        ) : null}
+        {tab === "timeline" ? <TraceExplorer spans={spans} onLoadRun={onLoadRun} /> : null}
 
         {tab === "costs" ? (
           <div className="overflow-x-auto">
@@ -152,7 +232,7 @@ export function ObservabilityPanel({
                     <td className="px-2 py-2 font-mono text-vp-text">{row.key}</td>
                     <td className="px-2 py-2">{row.inputTokens}</td>
                     <td className="px-2 py-2">{row.outputTokens}</td>
-                    <td className="px-2 py-2">{formatUsd(row.estimatedCostUsd)}</td>
+                    <td className="px-2 py-2">{costLabel(row)}</td>
                   </tr>
                 ))}
                 {(summary?.byModel ?? []).map((row) => (
@@ -161,7 +241,7 @@ export function ObservabilityPanel({
                     <td className="px-2 py-2 font-mono text-vp-text">{row.key}</td>
                     <td className="px-2 py-2">{row.inputTokens}</td>
                     <td className="px-2 py-2">{row.outputTokens}</td>
-                    <td className="px-2 py-2">{formatUsd(row.estimatedCostUsd)}</td>
+                    <td className="px-2 py-2">{costLabel(row)}</td>
                   </tr>
                 ))}
               </tbody>

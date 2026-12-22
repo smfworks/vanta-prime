@@ -109,7 +109,7 @@ Hard safety invariants:
 - Approved changes enter shadow/canary mode first. A regression or post-check failure auto-rolls back through `SnapshotStore`.
 - Integrity lockdown blocks probe and promotion writes. The hash-chained audit log records the lifecycle and `verifyChain()` must pass.
 
-Operator Console: open **Improve** to list proposals and active/shadow/promoted/rolled-back promotions, inspect deterministic gate results and a unified diff, and Approve, Reject, or Rollback. Evidence and lessons are labeled untrusted. A lockdown banner blocks probes and promotions; active shadow items expose one-click Rollback.
+Operator Console: open **Activity → Improvements** to follow each proposal through Evidence → Lesson → Candidate → Probe → Your approval → Shadow → Active. Each proposal leads with the problem and the exact diff, and offers one next step; when a step is unavailable, the page shows the gate reasons. Approve, Reject, Activate, and Roll back ask for confirmation and name the item. Evidence and lessons are labeled untrusted. During an integrity lockdown, the banner opens a recovery guide that lists what failed, what is blocked, and only the recovery steps the gateway accepts.
 
 CLI:
 
@@ -254,7 +254,7 @@ Hard safety invariants:
 - Signed index verification fails closed (`INDEX_UNTRUSTED_KEY`, `INDEX_KEY_REVOKED`, `INDEX_SIGNATURE_INVALID`, `INDEX_DIGEST_MISMATCH`). Skill library import rejects path traversal and symlink escapes, writes provenance sidecars, and fails closed on collisions unless overwrite is explicit.
 - Observability spans store sanitized JSON attributes only. Secrets, credential-like keys, raw binary, and image bytes are redacted or omitted before persistence.
 
-Operator Console: open **Multi-Agent Routing & Messaging** to inspect registered profiles, deterministic routing rules, and recent gateway-stamped agent-to-agent messages. Open **Signed Index & Skill Importers** to review trusted Ed25519 keys, the last signed-index verification result, and imported `SKILL.md` skills with provenance digests. Open **Observability** to review chronological run timeline spans and token/cost totals by agent and model.
+Operator Console: open **Multi-Agent Routing & Messaging** to inspect registered profiles, deterministic routing rules, and recent gateway-stamped agent-to-agent messages. Open **Signed Index & Skill Importers** to review trusted Ed25519 keys, the last signed-index verification result, and imported `SKILL.md` skills with provenance digests. Open **Observability** to follow each run as nested steps with timing and errors, and to review token/cost totals by agent and model. A cost that was never recorded shows as "unknown", not zero.
 
 CLI:
 

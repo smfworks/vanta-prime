@@ -2,10 +2,9 @@ import type { ReactNode } from "react";
 import type { ConnectionSnapshot } from "../connectionState.js";
 import { areaById, viewBadge, type NavCounts } from "../consoleNav.js";
 import { formatRoute, type Route } from "../router.js";
-import type { ApprovalRecord, IntegrityLockdownShape } from "../types.js";
+import type { ApprovalRecord } from "../types.js";
 import { ApprovalBanner } from "./ApprovalBanner.js";
 import { ConsoleHeader } from "./ConsoleHeader.js";
-import { IntegrityBanner } from "./IntegrityBanner.js";
 import { BottomBar, LeftRail } from "./LeftRail.js";
 import { viewIcon } from "./navIcons.js";
 import { Badge, Button } from "./primitives.js";
@@ -47,7 +46,7 @@ export function AppShell({
   connection,
   gateway,
   version,
-  lockdown,
+  integrityBanner,
   approvals,
   regulatoryOn,
   regulatoryReady,
@@ -63,7 +62,7 @@ export function AppShell({
   connection: ConnectionSnapshot;
   gateway: string;
   version: string;
-  lockdown: IntegrityLockdownShape;
+  integrityBanner: ReactNode;
   approvals: ApprovalRecord[];
   regulatoryOn: boolean;
   regulatoryReady: boolean;
@@ -88,7 +87,7 @@ export function AppShell({
       <LeftRail active={route.area} sessionId={sessionId} counts={counts} version={version} />
       <div className="flex min-w-0 flex-1 flex-col pb-16 lg:pb-0">
         <div className="sticky top-0 z-30">
-          <IntegrityBanner lockdown={lockdown} />
+          {integrityBanner}
           <ConsoleHeader
             title={area.label}
             phase={connection.phase}

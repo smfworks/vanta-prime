@@ -35,8 +35,13 @@ export interface AuditShape {
   toolName: string;
   hookId: string;
   outcome: string;
+  sessionId: string;
+  agentId: string;
   code?: string;
   reason?: string;
+  evidenceSha256?: string;
+  prevHash: string;
+  entryHash: string;
 }
 
 export interface CronShape {
@@ -214,6 +219,7 @@ export interface IntegrityLockdownShape {
 export interface IntegrityStatusShape {
   ok: boolean;
   lockdown: IntegrityLockdownShape;
+  /** While locked down, these still report the most recent check. */
   auditChainValid: boolean;
   sourcesValid: boolean;
   brokenAtId: number | null;
