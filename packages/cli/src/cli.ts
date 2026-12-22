@@ -905,6 +905,17 @@ export async function runCli(argv: string[]): Promise<number> {
         return await cmdRollback(layout, flags, rest);
       case "skills validate":
         return await cmdSkillsValidate(layout, flags, rest);
+      case "skills import": {
+        const { cmdSkillsImport } = await import("./skillsImport.js");
+        return await cmdSkillsImport(layout, flags, rest);
+      }
+      case "index keygen":
+      case "index keys":
+      case "index sign":
+      case "index verify": {
+        const { cmdIndex } = await import("./indexCmd.js");
+        return await cmdIndex(layout, flags, command[1] ?? "", rest);
+      }
       case "plugins init":
         return await cmdPluginsInit(flags, rest);
       case "plugins list":
@@ -1037,7 +1048,12 @@ export async function runCli(argv: string[]): Promise<number> {
           flags.json
         );
       case "skills":
-        return fail("Usage: vanta skills validate [path]", flags.json);
+        return fail(
+          "Usage: vanta skills validate [path] | vanta skills import <sourceDir> [--target <dir>] [--dry-run] [--strict]",
+          flags.json
+        );
+      case "index":
+        return fail("Usage: vanta index keygen | keys | sign | verify", flags.json);
       case "plugins":
         return fail(
           "Usage: vanta plugins init <dir> | list | inspect <id> | validate <dir> | install <dir> | enable <id> | disable <id> | remove <id> | health [id]",
