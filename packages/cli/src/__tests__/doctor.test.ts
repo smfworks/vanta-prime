@@ -1,23 +1,57 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createGateway, type GatewayHandle } from "@vanta-prime/gateway";
 import { AuditLog } from "@vanta-prime/policy";
 import { layoutFor } from "../home.js";
 import {
-  runDoctorChecks,
+  formatDoctorReport,
+  runDoctorChecks as runChecks,
   type CommandProbeResult,
+  type DoctorCheckResult,
+  type DoctorGateway,
   type DoctorProbes,
 } from "../doctor.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const cliSrc = path.join(repoRoot, "packages/cli/src/bin.ts");
 const homes: string[] = [];
-const servers: http.Server[] = [];
+const servers: net.Server[] = [];
+const gateways: GatewayHandle[] = [];
+/** Reserved per test, so nothing already using the default port matters. */
+let port = 0;
+let uiDist = "";
+
+async function freePort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as net.AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return address.port;
+}
+
+function gatewayAt(overrides: Partial<DoctorGateway> = {}): DoctorGateway {
+  return { host: "127.0.0.1", port, pid: null, recordedPort: null, ...overrides };
+}
+
+function runDoctorChecks(
+  options: Parameters<typeof runChecks>[0]
+): ReturnType<typeof runChecks> {
+  return runChecks({ gateway: gatewayAt(), ...options });
+}
+
+beforeEach(async () => {
+  port = await freePort();
+  uiDist = fs.mkdtempSync(path.join(os.tmpdir(), "vp-doctor-ui-"));
+  homes.push(uiDist);
+  fs.writeFileSync(path.join(uiDist, "index.html"), "<!doctype html><head></head>console");
+});
 
 interface CliResult {
   status: number | null;
@@ -35,6 +69,7 @@ function cliEnv(home: string, extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessE
   return {
     ...process.env,
     VANTA_HOME: home,
+    VANTA_UI_DIST_DIR: uiDist,
     VANTA_LLM_URL: "",
     VANTA_LLM_BASE_URL: "",
     VANTA_LLM_MODEL: "",
@@ -46,7 +81,7 @@ function cliEnv(home: string, extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessE
 function runCli(args: string[], home: string, extraEnv: NodeJS.ProcessEnv = {}): CliResult {
   const result = spawnSync(
     process.execPath,
-    ["--import", "tsx", cliSrc, "--home", home, ...args],
+    ["--import", "tsx", cliSrc, "--home", home, "--port", String(port), ...args],
     {
       cwd: repoRoot,
       encoding: "utf8",
@@ -69,7 +104,7 @@ async function runCliAsync(
   return await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ["--import", "tsx", cliSrc, "--home", home, ...args],
+      ["--import", "tsx", cliSrc, "--home", home, "--port", String(port), ...args],
       {
         cwd: repoRoot,
         env: cliEnv(home, extraEnv),
@@ -176,6 +211,7 @@ function passingProbes(overrides: Partial<DoctorProbes> = {}): DoctorProbes {
       return { ok: false, stdout: "", stderr: "", error: `unexpected command ${command}` };
     },
     env: {
+      VANTA_UI_DIST_DIR: uiDist,
       VANTA_LLM_URL: "",
       VANTA_LLM_BASE_URL: "",
       VANTA_LLM_MODEL: "",
@@ -186,6 +222,7 @@ function passingProbes(overrides: Partial<DoctorProbes> = {}): DoctorProbes {
 }
 
 afterEach(async () => {
+  for (const gateway of gateways.splice(0)) await gateway.close();
   for (const home of homes.splice(0)) {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -214,6 +251,9 @@ describe("vanta doctor diagnostics", () => {
     expect(report.checks.map((check) => check.id)).toEqual([
       "runtime",
       "permissions",
+      "gateway",
+      "port",
+      "ui",
       "provider",
       "docker",
       "sqlite",
@@ -297,11 +337,14 @@ describe("vanta doctor diagnostics", () => {
       checks: Array<{ id: string; name: string; status: string; summary: string }>;
     };
     expect(payload.ok).toBe(true);
-    expect(payload.checks).toHaveLength(6);
+    expect(payload.checks).toHaveLength(9);
     expect(payload.checks.every((check) => check.status !== "fail")).toBe(true);
     expect(payload.checks.map((check) => check.id)).toEqual([
       "runtime",
       "permissions",
+      "gateway",
+      "port",
+      "ui",
       "provider",
       "docker",
       "sqlite",
@@ -467,4 +510,104 @@ describe("vanta doctor diagnostics", () => {
     expect(provider?.status).toBe("warn");
     expect(provider?.summary).toMatch(/offline|skip-network/i);
   }, 15_000);
+});
+
+describe("vanta doctor launch checks", () => {
+  async function launchChecks(
+    gateway: Partial<DoctorGateway> = {},
+    probes: Partial<DoctorProbes> = {}
+  ): Promise<Record<"gateway" | "port" | "ui", DoctorCheckResult>> {
+    const report = await runChecks({
+      layout: layoutFor(makeHome()),
+      gateway: gatewayAt(gateway),
+      probes: passingProbes(probes),
+    });
+    // Every problem needs a fix, in the data and in the printed report.
+    for (const check of report.checks.filter((item) => item.status !== "pass")) {
+      expect(check.remediation, check.id).toBeTruthy();
+      expect(formatDoctorReport(report)).toContain(check.remediation!);
+    }
+    const find = (id: string) => report.checks.find((check) => check.id === id)!;
+    return { gateway: find("gateway"), port: find("port"), ui: find("ui") };
+  }
+
+  async function startGateway(uiDistDir: string): Promise<number> {
+    const gateway = await createGateway({
+      workspaceRoot: makeHome(),
+      token: "doctor-gateway-token-0123456789",
+      port: 0,
+      integrityCheckIntervalMs: 0,
+      skillWatch: false,
+      uiDistDir,
+    });
+    gateways.push(gateway);
+    return gateway.port;
+  }
+
+  it("treats a stopped gateway as a warning and says how to start it", async () => {
+    const checks = await launchChecks();
+    expect(checks.gateway).toMatchObject({ status: "warn" });
+    expect(checks.gateway.remediation).toContain("vanta console");
+    expect(checks.port).toMatchObject({ status: "pass" });
+    expect(checks.port.summary).toContain(`${port} (the default is 18789)`);
+    expect(checks.port.summary).toContain("free");
+    expect(checks.ui).toMatchObject({ status: "pass" });
+  });
+
+  it("passes when the gateway answers and serves the console", async () => {
+    const live = await startGateway(uiDist);
+    const checks = await launchChecks({ port: live, pid: process.pid, recordedPort: live });
+    expect(checks.gateway.status).toBe("pass");
+    expect(checks.gateway.summary).toContain(`http://127.0.0.1:${live}`);
+    expect(checks.port).toMatchObject({ status: "pass" });
+    expect(checks.port.summary).toContain(String(live));
+    expect(checks.ui.status).toBe("pass");
+    expect(checks.ui.summary).toContain(`http://127.0.0.1:${live}/`);
+  });
+
+  it("fails when the running gateway has no console to serve", async () => {
+    const live = await startGateway(path.join(uiDist, "missing"));
+    const checks = await launchChecks({ port: live });
+    expect(checks.gateway.status).toBe("pass");
+    expect(checks.ui.status).toBe("fail");
+    expect(checks.ui.remediation).toContain("pnpm --filter @vanta-prime/ui build");
+  });
+
+  it("fails when the console is not built and the gateway is stopped", async () => {
+    fs.rmSync(path.join(uiDist, "index.html"));
+    const checks = await launchChecks();
+    expect(checks.ui.status).toBe("fail");
+    expect(checks.ui.summary).toContain(path.join(uiDist, "index.html"));
+    expect(checks.ui.remediation).toContain("pnpm --filter @vanta-prime/ui build");
+  });
+
+  it("fails when the process is alive but does not answer", async () => {
+    const checks = await launchChecks({ pid: process.pid, recordedPort: port });
+    expect(checks.gateway.status).toBe("fail");
+    expect(checks.gateway.remediation).toMatch(/vanta stop.*vanta console/);
+  });
+
+  it("reports the port the gateway really uses when it was asked about another", async () => {
+    const live = await startGateway(uiDist);
+    const checks = await launchChecks({ pid: process.pid, recordedPort: live });
+    expect(checks.port.status).toBe("fail");
+    expect(checks.port.summary).toContain("Port mismatch");
+    expect(checks.port.remediation).toContain(`--port ${live}`);
+    expect(checks.gateway.status).toBe("fail");
+  });
+
+  it("fails when another program holds the port, whether or not it speaks HTTP", async () => {
+    const web = http.createServer((_req, res) => res.end('{"ok":true,"status":"live"}'));
+    const silent = net.createServer((socket) => socket.destroy());
+    for (const server of [web, silent]) {
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const taken = (server.address() as net.AddressInfo).port;
+      const checks = await launchChecks({ port: taken });
+      expect(checks.port.status).toBe("fail");
+      expect(checks.port.summary).toContain("not by a working Vanta Prime gateway");
+      expect(checks.port.remediation).toContain("vanta console --port 18789");
+      expect(checks.gateway.status).toBe("warn");
+    }
+  });
 });

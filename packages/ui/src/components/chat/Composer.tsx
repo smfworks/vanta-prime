@@ -197,6 +197,7 @@ export function Composer({
         ) : null}
         <div className="flex items-end gap-2">
           <textarea
+            id="chat-message"
             ref={box}
             rows={1}
             value={draft.text}

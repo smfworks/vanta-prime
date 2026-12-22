@@ -82,7 +82,7 @@ Phase 0 established the loopback gateway, default-off capabilities, and the hash
 - `@vanta-prime/persistent` — durable run records, budget profiles, progress fingerprints, a side-effect ledger keyed on proposal argument hashes, an atomic on-disk store under `<workspace>/persistent/`, bounded interruptible waits, a read-only specialist team with slot-aware concurrency, append-only transcript compaction checkpoints, a durable task ledger with plan/steps and evidence links, per-round workspace checkpoints via `SnapshotStore`, and generalized subagent records under `<workspace>/subagents/` with narrowing-only capability subsets, bounded budgets, and boot recovery that marks interrupted children killed.
 - `@vanta-prime/workflows` — declarative `*.vanta.yaml` workflows (`vanta.workflows/v1`) with typed inputs, deny-by-default capabilities, bounded `local`/`frontier` budgets, deterministic step interpolation, JSON-Schema output checks, and a `WorkflowRunner` that persists content-addressed receipts. Pre-execution validation rejects invalid YAML, unknown fields, cyclic or unresolved step references, invalid JSON Schemas, missing inputs, undeclared capabilities, and budget violations before any step runs. Step and workflow outputs pass only after Phase 1 `Verifier` gates (`VERIFY_PASS` / `VERIFY_FAIL`). Integrity lockdown blocks new runs. Optional `worktree: true` executes the run inside an isolated git worktree and tears that worktree down afterwards. Lifecycle events (`WORKFLOW_RUN_START`, `WORKFLOW_STEP_DONE`, `WORKFLOW_GATE_PASS`/`FAIL`, `WORKFLOW_RUN_COMPLETE`/`FAIL`) append to the hash-chained audit log. Gateway RPCs `workflows.discover|validate|run|status|listRuns|cancel` and `vanta workflow list|validate|run|runs|status` expose the same path.
 - `@vanta-prime/vcs` — git worktree-per-run isolation under `.vanta/worktrees/<runId>` on branch `vanta/run-<runId>`. Local operations require `vcs.local`. Remote push requires `vcs.remotePush`, a diff-first preview, and explicit `ApprovalBroker` approval bound to `argsSha256`. Integrity lockdown blocks mutating VCS operations and pushes. Lifecycle events (`VCS_WORKTREE_CREATED`, `VCS_COMMIT`, `VCS_PUSH_BLOCKED`, `VCS_PUSH_APPROVED`, `VCS_PUSH_DONE`, `VCS_WORKTREE_REMOVED`) append to the hash-chained audit log. Gateway RPCs `vcs.worktree.create|list|diff|commit|remove` and `vcs.remotePush`, plus `vanta vcs worktrees list|diff|remove` and `vanta vcs push`, expose the same path.
-- `@vanta-prime/ui` — React/Vite/Tailwind Operator Console with five hash-routed areas: **Chat** (sessions, transcript search, live streaming), **Activity** (an approvals inbox with diffs and live expiry, audit trail with chain verification, improvements, observability, snapshots), **Automate** (schedules and history, workflows and worktrees, persistent runs, subagents), **Library** (sources, skills and signed indexes, plugins, agents) and **Settings** (posture presets, Off / Ask me / Allow permissions and a policy tester, providers and media, channels, connection). A connection screen checks the gateway address and token before the console opens, and the console reconnects by itself if the gateway restarts. A first-run setup wizard covers provider, posture and an optional first source.
+- `@vanta-prime/ui` — React/Vite/Tailwind Operator Console with five hash-routed areas: **Chat** (sessions, transcript search, live streaming), **Activity** (an approvals inbox with diffs and live expiry, audit trail with chain verification, improvements, observability, snapshots), **Automate** (schedules and history, workflows and worktrees, persistent runs, subagents), **Library** (sources, skills and signed indexes, plugins, agents) and **Settings** (posture presets, Off / Ask me / Allow permissions and a policy tester, providers and media, channels, connection). A connection screen checks the gateway address and token before the console opens, and the console reconnects by itself if the gateway restarts. A first-run setup wizard covers provider, posture and an optional first source, works by keyboard, can be skipped and resumed, and ends with a suggested first task. The gateway serves the built console on its own address, and `vanta console` opens it signed in.
 
 Phase 4 adds Persistent Mode: a human-started run continues across rounds until its completion contract is met, paused, or stopped. The model can call `persistent_wait` for a bounded interruptible pause, consult read-only specialists, and spawn general subagents with capability subsets and a kill switch. `persistent_plan_update` keeps a durable task ledger of plan, steps, and evidence links. Before each round the gateway captures a `SnapshotStore` workspace checkpoint so an operator can roll back to the pre-round state with `persistent.rollback`.
 
@@ -286,19 +286,22 @@ The frozen 1.0 contracts are documented in [docs/api-stability-1.0.md](docs/api-
 
 Requires Node.js 22+ and pnpm 9+.
 
-From a fresh machine with this repository checked out, five commands take you from install to a working chat:
+From a fresh machine with this repository checked out, three commands take you from install to a working chat:
 
 ```bash
 ./install.sh
 vanta init
-vanta doctor
-vanta start
-pnpm --filter @vanta-prime/ui preview
+vanta console
 ```
 
-Then open the Operator Console at `http://127.0.0.1:4111`, paste the gateway token from `~/.vanta-prime/gateway.token` (or `$VANTA_HOME/gateway.token`), and send a prompt. The gateway and the console both default to `127.0.0.1:18789`. If you start the gateway with `--port` or `VANTA_PORT`, enter the matching address on the connection screen; the console remembers it.
+`vanta console` starts the gateway on `127.0.0.1:18789` if it is not running yet and opens the Operator Console in your browser, already signed in. The gateway serves the console itself, so there is no second server and no token to paste. A short setup wizard then connects a model, sets what the agent may do, and ends with a first task.
 
-`vanta doctor` runs the Phase 2 diagnostics: Node.js and pnpm, token and secret-file permissions, model-provider reachability, Docker availability, SQLite integrity, and the audit hash chain. Use `vanta doctor --json` for machine-readable output, or `vanta doctor --offline` to skip the live provider probe. Warnings (for example, Docker not installed) still exit `0`; any failed check exits `1`.
+- `vanta console --no-open` prints the console address and the path of the token file instead of opening a browser. Use it over SSH or in scripts, with `--json` for machine-readable output. The token itself is never printed.
+- `vanta console --port <n>` uses another port, for example when a different program already uses 18789. Later `vanta console` and `vanta doctor` runs find a gateway started on a custom port by themselves.
+- The browser receives the token in the URL fragment, which is never sent over the network. The console stores it for that tab only and removes it from the address bar at once. The operating system may briefly show the launch command to other users of the same computer; on a shared machine, prefer `--no-open` and paste the token.
+- To sign in by hand, open the address and paste the token from `~/.vanta-prime/gateway.token` (or `$VANTA_HOME/gateway.token`).
+
+`vanta doctor` checks Node.js and pnpm, token and secret-file permissions, whether the gateway answers, its port, whether the console is built and served, model-provider reachability, Docker availability, SQLite integrity, and the audit hash chain. Use `vanta doctor --json` for machine-readable output, or `vanta doctor --offline` to skip the live provider probe. Warnings (for example, Docker not installed or the gateway not running) still exit `0`; any failed check exits `1`. Every problem comes with a command or instruction that fixes it.
 
 Optional follow-up commands:
 
@@ -352,7 +355,7 @@ pnpm -r build
 pnpm test
 ```
 
-Run the optional browser smoke test (builds the UI, starts a temporary gateway on an ephemeral loopback port and a static server, and drives the setup wizard, approvals, every console area, sign-out, and connection failure and recovery in headless Chromium):
+Run the optional browser smoke test (builds the UI, starts temporary gateways on ephemeral loopback ports, and drives the console both as served by the gateway and from a static server: launch links, the setup wizard, sandboxed plugin panels, approvals, every console area, sign-out, and connection failure and recovery in headless Chromium):
 
 ```bash
 pnpm test:ui-smoke
@@ -380,7 +383,9 @@ pnpm dev:gateway
 
 If `VANTA_GATEWAY_TOKEN` is unset, an ephemeral token is generated and written to `<workspace>/.gateway-token` (mode `0600`). CLI and ACP clients authenticate with `Authorization: Bearer <token>`. Legacy `?token=<token>` query authentication is still accepted for those clients and is deprecated. The Operator Console never puts the long-lived token on the WebSocket URL: it exchanges the token at `POST /auth/ticket` for a short-lived single-use ticket and connects with `?ticket=...`.
 
-Open the Operator Console (dev server on port 4111, or `pnpm --filter @vanta-prime/ui preview` for the built bundle) and enter the gateway token:
+The gateway serves the built Operator Console on its own address, `http://127.0.0.1:18789/` by default. It looks in `packages/ui/dist`; set `VANTA_UI_DIST_DIR` to serve a build from elsewhere. If the console is not built, that page explains how to build it. Console pages are sent with a restrictive Content-Security-Policy. Plugin panels run in a sandboxed frame with a separate policy that allows their inline scripts and styles but no network access, so a panel must contain everything it needs.
+
+To work on the console itself, start the Vite dev server on port 4111 and enter the gateway token:
 
 ```bash
 pnpm dev:ui

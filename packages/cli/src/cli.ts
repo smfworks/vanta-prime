@@ -32,6 +32,7 @@ import {
   cmdPluginsInit,
   cmdPluginsValidate,
 } from "./plugins.js";
+import { cmdConsole, type ConsoleDeps, type StartResult } from "./console.js";
 import { fetchHealth, waitForHealth } from "./health.js";
 import {
   DEFAULT_PORT,
@@ -66,11 +67,13 @@ import { verifyAuditDb, verifySourcesDb } from "./integrity.js";
 import { fail, printError, printJson, printLine } from "./output.js";
 import {
   isPidAlive,
+  readEndpointFile,
   readPidFile,
   removePidFile,
   resolveBuiltOrSource,
   sleep,
   waitForExit,
+  writeEndpointFile,
   writePidFile,
 } from "./proc.js";
 
@@ -118,6 +121,22 @@ function livePid(layout: HomeLayout): number | null {
   return null;
 }
 
+/**
+ * The address a command should talk to. Without --port, a gateway this home is
+ * already running wins over the default, whatever port it was started on.
+ */
+function resolveEndpoint(
+  layout: HomeLayout,
+  flags: CliFlags
+): { host: string; port: number; pid: number | null; recorded: { host: string; port: number } | null } {
+  const pid = livePid(layout);
+  const recorded = pid === null ? null : readEndpointFile(layout.endpointPath, pid);
+  if (flags.port === undefined && recorded) {
+    return { host: recorded.host, port: recorded.port, pid, recorded };
+  }
+  return { host: flags.host, port: flags.port ?? DEFAULT_PORT, pid, recorded };
+}
+
 async function cmdInit(layout: HomeLayout, flags: CliFlags): Promise<number> {
   ensureDir(layout.home, HOME_DIR_MODE);
   ensureDir(layout.workspace, HOME_DIR_MODE);
@@ -150,8 +169,7 @@ async function cmdInit(layout: HomeLayout, flags: CliFlags): Promise<number> {
     createdToken: true,
     ...(flags.showToken ? { token } : {}),
     nextSteps: [
-      "vanta start",
-      "vanta status",
+      "vanta console",
       "vanta doctor",
     ],
   };
@@ -168,9 +186,8 @@ async function cmdInit(layout: HomeLayout, flags: CliFlags): Promise<number> {
     printLine(`Gateway token stored at ${layout.tokenPath}`);
   }
   printLine("Next steps:");
-  printLine("  vanta start");
-  printLine("  vanta status");
-  printLine("  vanta doctor");
+  printLine("  vanta console   Start the gateway and open the Operator Console");
+  printLine("  vanta doctor    Check that everything is ready");
   return 0;
 }
 
@@ -180,6 +197,11 @@ async function startForeground(
   token: string
 ): Promise<number> {
   writePidFile(layout.pidPath, process.pid);
+  writeEndpointFile(layout.endpointPath, {
+    pid: process.pid,
+    host: flags.host,
+    port: flags.port ?? DEFAULT_PORT,
+  });
   const gateway = resolveBuiltOrSource(
     "packages/gateway/dist/index.js",
     "packages/gateway/src/index.ts"
@@ -221,12 +243,37 @@ async function cmdStart(layout: HomeLayout, flags: CliFlags): Promise<number> {
   }
 
   const token = readToken(layout.tokenPath);
-  const port = flags.port ?? DEFAULT_PORT;
 
   if (flags.foreground) {
     return startForeground(layout, flags, token);
   }
 
+  const started = await startDetached(layout, flags, token);
+  if (!started.ok) return fail(started.message, flags.json);
+
+  const payload = {
+    ok: true,
+    pid: started.pid,
+    url: bindUrl(flags.host, flags.port ?? DEFAULT_PORT),
+    home: layout.home,
+    logPath: layout.logPath,
+  };
+  if (flags.json) {
+    printJson(payload);
+  } else {
+    printLine(`Gateway started at ${payload.url} (PID ${payload.pid})`);
+    printLine(`Logs: ${layout.logPath}`);
+  }
+  return 0;
+}
+
+/** Starts the background gateway and waits until it answers. Prints nothing. */
+async function startDetached(
+  layout: HomeLayout,
+  flags: CliFlags,
+  token: string
+): Promise<StartResult> {
+  const port = flags.port ?? DEFAULT_PORT;
   const cli = resolveBuiltOrSource(
     "packages/cli/dist/bin.js",
     "packages/cli/src/bin.ts"
@@ -256,14 +303,18 @@ async function cmdStart(layout: HomeLayout, flags: CliFlags): Promise<number> {
   });
   fs.closeSync(logFd);
   if (!child.pid) {
-    return fail("Failed to spawn the gateway process.", flags.json);
+    return { ok: false, message: "Failed to spawn the gateway process." };
   }
+  let exited = false;
+  child.once("exit", () => {
+    exited = true;
+  });
   child.unref();
   writePidFile(layout.pidPath, child.pid);
 
   try {
-    await waitForHealth(flags.host, port);
-    if (!isPidAlive(child.pid)) {
+    await waitForHealth(flags.host, port, undefined, () => !exited);
+    if (exited || !isPidAlive(child.pid)) {
       throw new Error(
         `Gateway process exited before becoming ready. See ${layout.logPath}.`
       );
@@ -280,23 +331,13 @@ async function cmdStart(layout: HomeLayout, flags: CliFlags): Promise<number> {
       : "";
     const message =
       err instanceof Error ? err.message : "Gateway failed to become ready.";
-    return fail(logTail ? `${message}\n${logTail}` : message, flags.json);
+    return {
+      ok: false,
+      message: (logTail ? `${message}\n${logTail}` : message).replaceAll(token, "[redacted]"),
+    };
   }
 
-  const payload = {
-    ok: true,
-    pid: child.pid,
-    url: bindUrl(flags.host, port),
-    home: layout.home,
-    logPath: layout.logPath,
-  };
-  if (flags.json) {
-    printJson(payload);
-  } else {
-    printLine(`Gateway started at ${payload.url} (PID ${payload.pid})`);
-    printLine(`Logs: ${layout.logPath}`);
-  }
-  return 0;
+  return { ok: true, pid: child.pid };
 }
 
 async function cmdStop(layout: HomeLayout, flags: CliFlags): Promise<number> {
@@ -407,8 +448,10 @@ async function cmdStatus(layout: HomeLayout, flags: CliFlags): Promise<number> {
 }
 
 async function cmdDoctor(layout: HomeLayout, flags: CliFlags): Promise<number> {
+  const { host, port, pid, recorded } = resolveEndpoint(layout, flags);
   const report = await runDoctorChecks({
     layout,
+    gateway: { host, port, pid, recordedPort: recorded?.port ?? null },
     offline: flags.offline,
   });
   if (flags.json) {
@@ -859,7 +902,12 @@ async function cmdSkillsValidate(
   return ok ? 0 : 1;
 }
 
-export async function runCli(argv: string[]): Promise<number> {
+export interface CliDeps {
+  /** Replaces the operating system's browser opener (tests). */
+  openBrowser?: ConsoleDeps["openBrowser"];
+}
+
+export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number> {
   let parsed;
   try {
     parsed = parseArgs(argv);
@@ -881,6 +929,15 @@ export async function runCli(argv: string[]): Promise<number> {
     switch (key) {
       case "init":
         return await cmdInit(layout, flags);
+      case "console": {
+        const uninitialized = requireInitialized(layout, flags.json);
+        if (uninitialized !== null) return uninitialized;
+        return await cmdConsole(layout, flags, resolveEndpoint(layout, flags), {
+          startGateway: (host, port, token) =>
+            startDetached(layout, { ...flags, host, port }, token),
+          ...deps,
+        });
+      }
       case "start":
         return await cmdStart(layout, flags);
       case "stop":

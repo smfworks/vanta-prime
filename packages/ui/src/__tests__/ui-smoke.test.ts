@@ -171,15 +171,15 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await page.locator("#wizard-provider-model").fill("wizard-mock-model");
     await page.locator("#wizard-provider-api-key-ref").fill("none");
     await page.getByRole("button", { name: "Test connection" }).click();
-    await page.getByText(/PASS ·/).waitFor({ state: "visible", timeout: 10000 });
+    await page.locator('[data-provider-test="ok"]').waitFor({ state: "attached", timeout: 10000 });
     await page.getByRole("button", { name: "Save and continue" }).click();
 
-    const observer = page.getByRole("button", { name: /Observer/ });
-    await observer.click();
-    await observer.getByText("filesystem.readWorkspace: ON (ask)").waitFor({
-      state: "visible",
-      timeout: 5000,
-    });
+    await page.getByRole("radio", { name: "Observer" }).check();
+    const observer = page.locator('[data-wizard-preset="observer"]');
+    expect(await observer.innerText()).toContain(
+      "Asks you first: The agent can read files in your workspace folder."
+    );
+    expect(await observer.innerText()).toContain("Read workspace files: Off → Ask me");
     await page.getByRole("button", { name: "Apply and continue" }).click();
 
     await page.getByRole("button", { name: "Skip for now" }).waitFor({
@@ -189,7 +189,8 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await page.getByRole("button", { name: "Skip for now" }).click();
     await wizard.waitFor({ state: "hidden", timeout: 10000 });
 
-    await expect.poll(() => page.getByText("Setup complete.").count()).toBe(0);
+    await page.getByText("Setup skipped for now", { exact: false }).waitFor({ state: "visible" });
+    expect(await page.getByText("Setup is complete", { exact: false }).count()).toBe(0);
 
     await gotoRoute(page, "settings/capabilities");
     const readMode = page.locator('[data-capability="filesystem.readWorkspace"]');

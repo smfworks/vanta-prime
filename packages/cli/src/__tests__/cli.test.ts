@@ -252,7 +252,7 @@ describe("vanta CLI", () => {
     expect(fs.readFileSync(target, "utf8")).toBe("changed");
   });
 
-  it("passes doctor on an initialized home and flags world-readable token permissions", () => {
+  it("passes doctor on an initialized home and flags world-readable token permissions", async () => {
     const home = makeHome();
     expect(runCli(["init"], home).status).toBe(0);
     const settingsPath = path.join(home, "settings.json");
@@ -271,12 +271,16 @@ describe("vanta CLI", () => {
     };
     fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 
-    const healthy = runCli(["doctor"], home);
+    // A console build and a free port, so only this home decides the result.
+    fs.writeFileSync(path.join(home, "index.html"), "console");
+    const env = { VANTA_UI_DIST_DIR: home };
+    const doctor = ["doctor", "--port", String(await freePort())];
+    const healthy = runCli(doctor, home, env);
     expect(healthy.status, healthy.stderr + healthy.stdout).toBe(0);
     expect(healthy.stdout).toContain("PASS");
 
     fs.chmodSync(path.join(home, "gateway.token"), 0o644);
-    const bad = runCli(["doctor"], home);
+    const bad = runCli(doctor, home, env);
     expect(bad.status).not.toBe(0);
     expect(`${bad.stdout}${bad.stderr}`).toMatch(/0600|0644|token/i);
   });

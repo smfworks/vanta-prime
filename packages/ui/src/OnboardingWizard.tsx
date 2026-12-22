@@ -1,12 +1,23 @@
-import { ApprovalCard } from "./components/approvals/ApprovalCard.js";
-import type { ApprovalRecord } from "./types.js";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import {
+  MODE_LABELS,
+  capabilityHelp,
+  capabilityMode,
+  matchingPreset,
+  postureChanges,
+} from "./capabilityGroups.js";
+import { ApprovalCard } from "./components/approvals/ApprovalCard.js";
+import { keepTabInside, useModalDialog } from "./components/ui/useModalDialog.js";
+import { firstTasksFor } from "./firstTasks.js";
 import type { GatewayClient } from "./gateway.js";
+import type { ApprovalRecord, CapMeta } from "./types.js";
 import { buildProviderUpdate, type StoredProviders } from "./wizardProviders.js";
 import {
+  explainProviderFailure,
   formatWizardError,
   looksLikeRawSecret,
+  type WizardStep,
 } from "./wizardStorage.js";
 
 export interface WizardCapState {
@@ -27,6 +38,7 @@ export interface WizardProviderEntry {
   baseUrl: string;
   model: string;
   apiKeyRef?: string;
+  secretRef?: string;
   secretStatus?: string;
 }
 
@@ -65,7 +77,11 @@ const STEPS = [
   { id: 1, label: "Provider" },
   { id: 2, label: "Posture" },
   { id: 3, label: "Source" },
+  { id: 4, label: "First task" },
 ] as const;
+
+/** Radio value for leaving custom permissions alone. */
+const KEEP_CURRENT = "";
 
 function emptyProvider(): WizardProviderEntry {
   return {
@@ -78,68 +94,72 @@ function emptyProvider(): WizardProviderEntry {
   };
 }
 
-function matchingPresetId(
-  presets: WizardPreset[],
-  settings: WizardSettings | null
-): string {
-  if (!settings) return presets[0]?.id ?? "locked-down";
-  for (const preset of presets) {
-    const capabilitiesMatch = Object.entries(preset.capabilities).every(
-      ([key, state]) => {
-        const current = settings.capabilities[key];
-        if (!current || current.enabled !== state.enabled) return false;
-        if (state.enabled && current.approval !== "ask") return false;
-        return true;
-      }
-    );
-    if (
-      capabilitiesMatch &&
-      !!settings.regulatory.enabled === preset.regulatoryEnabled
-    ) {
-      return preset.id;
-    }
-  }
-  return presets[0]?.id ?? "locked-down";
+/** The editable part of a listed provider. */
+function toForm(entry: WizardProviderEntry): WizardProviderEntry {
+  return {
+    id: entry.id,
+    label: entry.label,
+    kind: entry.kind,
+    baseUrl: entry.baseUrl,
+    model: entry.model,
+    // Some entries only carry secretRef. Showing "none" would erase it on save.
+    apiKeyRef: entry.apiKeyRef ?? entry.secretRef ?? "none",
+  };
 }
 
-function capabilityDiff(
-  preset: WizardPreset,
-  current: WizardSettings | null
-): string[] {
-  const lines: string[] = [];
-  const keys = Object.keys(preset.capabilities);
-  for (const key of keys) {
-    const next = preset.capabilities[key];
-    const prev = current?.capabilities[key];
-    if (!next) continue;
-    if (!prev || prev.enabled !== next.enabled || (next.enabled && prev.approval !== next.approval)) {
-      if (next.enabled) {
-        lines.push(`${key}: ON (${next.approval})`);
-      } else if (prev?.enabled) {
-        lines.push(`${key}: OFF`);
-      }
-    }
-  }
-  const currentRegulatory = !!current?.regulatory.enabled;
-  if (currentRegulatory !== preset.regulatoryEnabled) {
-    lines.push(
-      `regulatory.enabled: ${preset.regulatoryEnabled ? "on" : "off"}`
-    );
-  }
-  if (lines.length === 0) {
-    const enabled = keys.filter((key) => preset.capabilities[key]?.enabled);
-    if (enabled.length === 0) {
-      lines.push("All capabilities stay OFF. Regulatory Mode stays off.");
-    } else {
-      for (const key of enabled) {
-        lines.push(`${key}: ON (ask)`);
-      }
-      lines.push(
-        `regulatory.enabled: ${preset.regulatoryEnabled ? "on" : "off"}`
-      );
-    }
-  }
-  return lines;
+function PresetDetails({
+  preset,
+  settings,
+  meta,
+}: {
+  preset: WizardPreset;
+  settings: WizardSettings | null;
+  meta: CapMeta[];
+}) {
+  const allowed = Object.entries(preset.capabilities).filter(([, state]) => state.enabled);
+  const changes = settings ? postureChanges(settings, preset) : null;
+  return (
+    <>
+      {allowed.length === 0 ? (
+        <span className="mt-2 block text-xs leading-5 text-vp-muted">
+          You can chat, but the agent cannot open files, run commands or use the network.
+        </span>
+      ) : (
+        <span className="mt-2 block text-xs leading-5 text-vp-muted">
+          {allowed.map(([key, state]) => (
+            <span key={key} className="block">
+              <strong className="font-semibold text-vp-text">
+                {capabilityMode(key, state) === "allow" ? "Without asking:" : "Asks you first:"}
+              </strong>{" "}
+              {
+                capabilityHelp({
+                  key,
+                  description: meta.find((cap) => cap.key === key)?.description ?? key,
+                }).summary
+              }
+            </span>
+          ))}
+          <span className="block">Everything else stays off.</span>
+        </span>
+      )}
+      {preset.regulatoryEnabled ? (
+        <span className="mt-1 block text-xs leading-5 text-vp-muted">
+          Answers may only use validated sources, so add at least one in the next step.
+        </span>
+      ) : null}
+      {changes && changes.capabilities.length > 0 ? (
+        <span className="mt-2 block text-xs text-vp-muted">
+          Changes:{" "}
+          {changes.capabilities
+            .map(
+              ({ key, from, to }) =>
+                `${meta.find((cap) => cap.key === key)?.label ?? key}: ${MODE_LABELS[from]} → ${MODE_LABELS[to]}`
+            )
+            .join(", ")}
+        </span>
+      ) : null}
+    </>
+  );
 }
 
 export function OnboardingWizard({
@@ -147,25 +167,51 @@ export function OnboardingWizard({
   settings,
   providers,
   presets,
+  meta,
+  sourceCount,
+  initialStep,
   approvals,
   responding,
   onSettings,
   onSources,
   onApproval,
+  onComplete,
+  onStartTask,
   onClose,
 }: {
   client: GatewayClient | null;
   settings: WizardSettings | null;
   providers: { activeId: string; entries: WizardProviderEntry[] } | null;
   presets: WizardPreset[];
+  meta: CapMeta[];
+  sourceCount: number;
+  /** Where to resume. */
+  initialStep: WizardStep;
   approvals: ApprovalRecord[];
   responding: ReadonlySet<string>;
   onSettings: (settings: WizardSettings) => void;
   onSources: (sources: WizardSource[]) => void;
   onApproval: (id: string, approved: boolean) => void;
-  onClose: (completed: boolean) => void;
+  /** Setup is finished, although the wizard still offers a first task. */
+  onComplete: () => void;
+  /** Leaves the wizard for Chat with this prompt ready to send. */
+  onStartTask: (prompt: string) => void;
+  /** `completed` is false whenever the operator leaves before finishing. */
+  onClose: (completed: boolean, step: WizardStep) => void;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  useModalDialog(dialogRef);
+  const [step, setStep] = useState<WizardStep>(initialStep);
+  // Focus the new step's heading, so keyboard and screen reader users start there.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, [step]);
+  const close = (): void => onClose(step === 4, step);
+  /** Edits must survive a background refresh of the provider list. */
+  const formTouched = useRef(false);
+  /** Identifies the latest test, so an outdated answer is ignored. */
+  const testRun = useRef(0);
   const [selectedProviderId, setSelectedProviderId] = useState<string>("");
   const [form, setForm] = useState<WizardProviderEntry>(emptyProvider);
   const [providerError, setProviderError] = useState("");
@@ -174,11 +220,10 @@ export function OnboardingWizard({
   const [savingProvider, setSavingProvider] = useState(false);
   const [providerSaved, setProviderSaved] = useState(false);
 
-  const [selectedPresetId, setSelectedPresetId] = useState("locked-down");
+  const [selectedPresetId, setSelectedPresetId] = useState(KEEP_CURRENT);
   const [presetSelectionReady, setPresetSelectionReady] = useState(false);
   const [applyingPreset, setApplyingPreset] = useState(false);
   const [presetError, setPresetError] = useState("");
-  const [presetApplied, setPresetApplied] = useState(false);
 
   const [srcTitle, setSrcTitle] = useState("");
   const [srcVersion, setSrcVersion] = useState("1");
@@ -189,37 +234,38 @@ export function OnboardingWizard({
   const [ingested, setIngested] = useState<WizardSource | null>(null);
 
   useEffect(() => {
+    if (formTouched.current) return;
     const active =
       providers?.entries.find((entry) => entry.id === providers.activeId) ??
       providers?.entries[0];
     if (!active) return;
     setSelectedProviderId(active.id);
-    setForm({
-      id: active.id,
-      label: active.label,
-      kind: active.kind,
-      baseUrl: active.baseUrl,
-      model: active.model,
-      apiKeyRef: active.apiKeyRef ?? "none",
-    });
+    setForm(toForm(active));
   }, [providers]);
 
   useEffect(() => {
-    if (presetSelectionReady || presets.length === 0) return;
-    setSelectedPresetId(matchingPresetId(presets, settings));
+    if (presetSelectionReady || presets.length === 0 || !settings) return;
+    setSelectedPresetId(matchingPreset(settings, presets)?.id ?? KEEP_CURRENT);
     setPresetSelectionReady(true);
   }, [presetSelectionReady, presets, settings]);
 
-  const selectedPreset = useMemo(
-    () => presets.find((item) => item.id === selectedPresetId) ?? presets[0],
-    [presets, selectedPresetId]
-  );
+  const currentPreset = settings ? matchingPreset(settings, presets) : undefined;
+  const selectedPreset = presets.find((item) => item.id === selectedPresetId);
+  const tasks = useMemo(() => firstTasksFor(settings?.capabilities), [settings]);
+  const otherProviders = (providers?.entries ?? []).filter((entry) => entry.id !== form.id.trim());
 
-  function updateForm(patch: Partial<WizardProviderEntry>): void {
-    setForm((prev) => ({ ...prev, ...patch }));
+  function replaceForm(next: WizardProviderEntry): void {
+    formTouched.current = true;
+    testRun.current += 1;
+    setForm(next);
+    setTesting(false);
     setTestResult(null);
     setProviderSaved(false);
     setProviderError("");
+  }
+
+  function updateForm(patch: Partial<WizardProviderEntry>): void {
+    replaceForm({ ...form, ...patch });
   }
 
   async function testConnection(): Promise<void> {
@@ -232,7 +278,9 @@ export function OnboardingWizard({
       setTestResult(null);
       return;
     }
+    const run = ++testRun.current;
     setTesting(true);
+    setTestResult(null);
     setProviderError("");
     try {
       const result = await client.request<ProviderTestResult>("providers.test", {
@@ -241,15 +289,15 @@ export function OnboardingWizard({
         model: form.model,
         apiKeyRef,
       });
+      if (run !== testRun.current) return;
       setTestResult(result);
       if (!result.ok) {
-        setProviderError(
-          formatWizardError(result.error ?? "Provider test failed.")
-        );
+        setProviderError(explainProviderFailure(result.error ?? "Provider test failed."));
       }
     } catch (err: unknown) {
+      if (run !== testRun.current) return;
       const message = err instanceof Error ? err.message : "Provider test failed.";
-      setProviderError(formatWizardError(message));
+      setProviderError(explainProviderFailure(message));
       setTestResult({
         ok: false,
         latencyMs: 0,
@@ -257,7 +305,7 @@ export function OnboardingWizard({
         error: message,
       });
     } finally {
-      setTesting(false);
+      if (run === testRun.current) setTesting(false);
     }
   }
 
@@ -309,8 +357,14 @@ export function OnboardingWizard({
     if (saved) setStep(2);
   }
 
-  async function applyPreset(): Promise<boolean> {
-    if (!client || !selectedPreset) return false;
+  /** Saves the chosen preset, or continues when nothing would change. */
+  async function continueFromPosture(): Promise<void> {
+    if (!client || !settings) return;
+    const changes = selectedPreset ? postureChanges(settings, selectedPreset) : null;
+    if (!selectedPreset || (changes?.capabilities.length === 0 && !changes.regulatory)) {
+      setStep(3);
+      return;
+    }
     setApplyingPreset(true);
     setPresetError("");
     try {
@@ -319,21 +373,19 @@ export function OnboardingWizard({
         regulatory: { enabled: selectedPreset.regulatoryEnabled },
       });
       onSettings(next);
-      setPresetApplied(true);
-      return true;
+      setStep(3);
     } catch (err: unknown) {
       setPresetError(
         err instanceof Error ? err.message : "Unable to apply posture preset."
       );
-      return false;
     } finally {
       setApplyingPreset(false);
     }
   }
 
-  async function continueFromPosture(): Promise<void> {
-    const applied = presetApplied || (await applyPreset());
-    if (applied) setStep(3);
+  function completeSetup(): void {
+    onComplete();
+    setStep(4);
   }
 
   async function ingestSource(e: FormEvent): Promise<void> {
@@ -372,13 +424,26 @@ export function OnboardingWizard({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-vp-void/75 p-3 sm:items-center sm:p-6">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Setup Wizard"
-        className="vp-panel relative flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl"
-      >
+    <dialog
+      ref={dialogRef}
+      aria-label="Setup Wizard"
+      onKeyDown={(event) => {
+        keepTabInside(event);
+        // The page behind the wizard also listens for Escape.
+        if (event.key === "Escape") event.stopPropagation();
+      }}
+      onCancel={(event) => {
+        // Closing the file picker sends a cancel event through here as well.
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        close();
+      }}
+      onClose={() => {
+        // Browsers may force a modal shut on repeated Escape.
+        if (!dialogRef.current?.open) close();
+      }}
+      className="m-auto max-h-[92vh] w-[min(48rem,calc(100vw-1.5rem))] max-w-none flex-col overflow-hidden rounded-3xl border border-vp-border bg-vp-surface p-0 text-vp-text backdrop:bg-black/60 open:flex"
+    >
         <div className="flex items-start justify-between gap-3 border-b border-vp-border/70 px-5 py-4 sm:px-6">
           <div>
             <div className="text-xs font-semibold text-vp-electric">
@@ -388,17 +453,17 @@ export function OnboardingWizard({
               Setup Wizard
             </h2>
             <p className="mt-1 text-xs leading-5 text-vp-muted">
-              Connect a model, choose a posture, and optionally register a first
-              validated source. You can reopen this wizard anytime.
+              Connect a model, choose what the agent may do, and start a first task. You
+              can leave at any point and resume later.
             </p>
           </div>
           <button
             type="button"
             aria-label="Dismiss setup wizard"
-            onClick={() => onClose(false)}
+            onClick={close}
             className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs"
           >
-            Dismiss
+            Close
           </button>
         </div>
 
@@ -406,6 +471,7 @@ export function OnboardingWizard({
           {STEPS.map((item) => (
             <li
               key={item.id}
+              aria-current={step === item.id ? "step" : undefined}
               className={`flex-1 rounded-full border px-3 py-1.5 text-center text-xs ${
                 step === item.id
                   ? "border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
@@ -427,7 +493,9 @@ export function OnboardingWizard({
               onSubmit={(e) => void continueFromProvider(e)}
             >
               <div>
-                <h3 className="text-sm font-semibold">Connect a model provider</h3>
+                <h3 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+                  Connect a model provider
+                </h3>
                 <p className="mt-1 text-xs leading-5 text-vp-muted">
                   Choose an existing provider or add a new one. API keys are never
                   stored in settings.json. Use{" "}
@@ -444,23 +512,13 @@ export function OnboardingWizard({
                   </span>
                   <select
                     value={selectedProviderId}
+                    id="wizard-provider-existing"
                     onChange={(e) => {
                       const next = providers.entries.find(
                         (entry) => entry.id === e.target.value
                       );
                       setSelectedProviderId(e.target.value);
-                      if (next) {
-                        setForm({
-                          id: next.id,
-                          label: next.label,
-                          kind: next.kind,
-                          baseUrl: next.baseUrl,
-                          model: next.model,
-                          apiKeyRef: next.apiKeyRef ?? "none",
-                        });
-                        setTestResult(null);
-                        setProviderSaved(false);
-                      }
+                      replaceForm(next ? toForm(next) : { ...emptyProvider(), id: "", label: "" });
                     }}
                     className="vp-control w-full rounded-lg px-3 py-2 text-xs"
                   >
@@ -469,7 +527,16 @@ export function OnboardingWizard({
                         {entry.label} ({entry.id})
                       </option>
                     ))}
+                    <option value="">Add a new provider…</option>
                   </select>
+                  {otherProviders.length > 0 ? (
+                    <span className="mt-1 block text-xs leading-5 text-vp-muted">
+                      Saving changes only this provider.{" "}
+                      {otherProviders.length === 1
+                        ? "The other one stays as it is."
+                        : `The other ${otherProviders.length} stay as they are.`}
+                    </span>
+                  ) : null}
                 </label>
               ) : null}
 
@@ -562,24 +629,36 @@ export function OnboardingWizard({
                 <button
                   type="button"
                   onClick={() => void testConnection()}
-                  disabled={testing || !form.model.trim()}
+                  disabled={testing || !form.id.trim() || !form.model.trim()}
                   className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed"
                 >
                   {testing ? "Testing…" : "Test connection"}
                 </button>
-                {testResult ? (
-                  <span
-                    className={`rounded-full border px-2.5 py-1 text-xs ${
-                      testResult.ok
-                        ? "border-vp-verified/40 bg-vp-verified/[0.07] text-vp-verified"
-                        : "border-vp-block/40 bg-vp-block/[0.07] text-vp-block"
-                    }`}
-                  >
-                    {testResult.ok ? "PASS" : "FAIL"} · {testResult.latencyMs} ms ·{" "}
-                    {testResult.model}
-                  </span>
-                ) : null}
+                <span role="status" data-provider-test={testResult ? (testResult.ok ? "ok" : "failed") : ""}>
+                  {testResult ? (
+                    <span
+                      className={`rounded-full border px-2.5 py-1 text-xs ${
+                        testResult.ok
+                          ? "border-vp-verified/40 bg-vp-verified/[0.07] text-vp-verified"
+                          : "border-vp-block/40 bg-vp-block/[0.07] text-vp-block"
+                      }`}
+                    >
+                      {!testResult.ok
+                        ? "Not connected"
+                        : form.kind === "mock"
+                          ? "Ready · nothing to connect to"
+                          : `Connected · answered in ${testResult.latencyMs} ms`}
+                    </span>
+                  ) : null}
+                </span>
               </div>
+              {testResult?.ok ? (
+                <p className="text-xs leading-5 text-vp-muted">
+                  {form.kind === "mock"
+                    ? "The mock provider returns canned replies. Use it to explore the console, then connect a real model."
+                    : `The provider answered. If “${testResult.model}” is not a model it offers, your first message will say so.`}
+                </p>
+              ) : null}
 
               {providerError ? (
                 <p role="alert" className="text-xs leading-5 text-vp-block">
@@ -592,49 +671,59 @@ export function OnboardingWizard({
           {step === 2 ? (
             <div className="space-y-4">
               <div>
-                <h3 className="text-sm font-semibold">Choose a security posture</h3>
+                <h3 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+                  Choose what the agent may do
+                </h3>
                 <p className="mt-1 text-xs leading-5 text-vp-muted">
-                  Each preset is a named set of existing capability toggles.
-                  Enabled capabilities stay in ask mode, and high-risk selectors
-                  remain off.
+                  “Asks you first” means that nothing happens until you approve that single
+                  action. You can change every permission later in Settings.
                 </p>
               </div>
-              <div className="grid grid-cols-1 gap-3">
-                {presets.map((preset) => {
-                  const selected = preset.id === selectedPreset?.id;
-                  const diff = capabilityDiff(preset, settings);
+              <fieldset className="grid grid-cols-1 gap-3">
+                <legend className="sr-only">Security posture</legend>
+                {(currentPreset ? presets : [null, ...presets]).map((preset) => {
+                  const id = preset?.id ?? KEEP_CURRENT;
+                  const selected = id === selectedPresetId;
                   return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPresetId(preset.id);
-                        setPresetApplied(false);
-                      }}
-                      className={`rounded-xl border p-4 text-left transition ${
+                    <label
+                      key={id || "keep-current"}
+                      data-wizard-preset={id || "keep-current"}
+                      className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 text-left transition focus-within:ring-2 focus-within:ring-vp-electric/60 ${
                         selected
                           ? "border-vp-electric/45 bg-vp-electric/[0.07]"
                           : "border-vp-border/80 bg-vp-void/35 hover:border-vp-electric/25"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-semibold">{preset.label}</div>
-                        <span className="text-xs text-vp-muted">
-                          {preset.id}
+                      <input
+                        type="radio"
+                        name="wizard-posture"
+                        className="mt-1 shrink-0"
+                        checked={selected}
+                        aria-label={preset?.label ?? "Keep my current permissions"}
+                        aria-describedby={`wizard-posture-${id || "keep"}`}
+                        onChange={() => setSelectedPresetId(id)}
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold">
+                          {preset?.label ?? "Keep my current permissions"}
+                          {preset && preset === currentPreset ? (
+                            <span className="ml-2 text-xs font-normal text-vp-muted">In use</span>
+                          ) : null}
                         </span>
-                      </div>
-                      <p className="mt-1 text-xs leading-5 text-vp-muted">
-                        {preset.summary}
-                      </p>
-                      <ul className="mt-3 space-y-1 font-mono text-xs text-vp-muted">
-                        {diff.map((line) => (
-                          <li key={line}>{line}</li>
-                        ))}
-                      </ul>
-                    </button>
+                        <span id={`wizard-posture-${id || "keep"}`} className="block">
+                          {preset ? (
+                            <PresetDetails preset={preset} settings={settings} meta={meta} />
+                          ) : (
+                            <span className="mt-2 block text-xs leading-5 text-vp-muted">
+                              Your permissions match no preset. Choosing one below replaces them.
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </label>
                   );
                 })}
-              </div>
+              </fieldset>
               {presetError ? (
                 <p role="alert" className="text-xs leading-5 text-vp-block">
                   {presetError}
@@ -646,13 +735,12 @@ export function OnboardingWizard({
           {step === 3 ? (
             <div className="space-y-4">
               <div>
-                <h3 className="text-sm font-semibold">
-                  Optional first validated source
+                <h3 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+                  Add a first validated source (optional)
                 </h3>
                 <p className="mt-1 text-xs leading-5 text-vp-muted">
-                  Paste or load a text, Markdown, or JSON source. Ingest writes
-                  through the policy gate and records SHA-256 provenance. You can
-                  skip this step.
+                  A validated source is a document the agent can quote with proof of where it
+                  came from. Regulatory Mode needs one. Otherwise, complete setup without it.
                 </p>
               </div>
 
@@ -758,14 +846,71 @@ export function OnboardingWizard({
               )}
             </div>
           ) : null}
+
+          {step === 4 ? (
+            <div className="space-y-4">
+              <div>
+                <h3 ref={headingRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+                  Setup is complete. Try a first task
+                </h3>
+                <p className="mt-1 text-xs leading-5 text-vp-muted">
+                  Choose one to open Chat with the message filled in. Nothing is sent until
+                  you press Send.
+                </p>
+              </div>
+              {settings?.regulatory.enabled && sourceCount === 0 ? (
+                <p className="text-xs leading-5 text-vp-warn">
+                  Regulatory Mode is on, but there are no validated sources to cite. Go back and
+                  add one first, or answers will be blocked.
+                </p>
+              ) : null}
+              <ul className="grid grid-cols-1 gap-3">
+                {tasks.map((task) => (
+                  <li key={task.id}>
+                    <button
+                      type="button"
+                      data-first-task={task.id}
+                      disabled={!task.ready}
+                      onClick={() => onStartTask(task.prompt)}
+                      className="w-full cursor-pointer rounded-xl border border-vp-border/80 bg-vp-void/35 p-4 text-left transition enabled:hover:border-vp-electric/45 disabled:cursor-not-allowed"
+                    >
+                      <span className="block text-sm font-semibold">{task.title}</span>
+                      <span className="mt-1 block text-xs leading-5 text-vp-muted">
+                        {task.ready
+                          ? task.description
+                          : `Needs “${task.capability?.label}”, which is off. Turn it on in the Posture step or in Settings.`}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-vp-border/70 bg-vp-void/40 px-5 py-3 sm:px-6">
           {step === 1 ? (
-            <>
-              <span className="text-xs text-vp-muted">
-                Test the provider before saving.
-              </span>
+            <span className="text-xs text-vp-muted">Test the provider before saving.</span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setStep((step - 1) as WizardStep)}
+              className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
+            >
+              Back
+            </button>
+          )}
+          <div className="flex gap-2">
+            {step < 4 ? (
+              <button
+                type="button"
+                onClick={() => onClose(false, step)}
+                className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
+              >
+                Skip for now
+              </button>
+            ) : null}
+            {step === 1 ? (
               <button
                 type="submit"
                 form="wizard-provider-form"
@@ -774,56 +919,37 @@ export function OnboardingWizard({
               >
                 {savingProvider ? "Saving…" : "Save and continue"}
               </button>
-            </>
-          ) : null}
-          {step === 2 ? (
-            <>
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
-              >
-                Back
-              </button>
+            ) : null}
+            {step === 2 ? (
               <button
                 type="button"
                 onClick={() => void continueFromPosture()}
-                disabled={applyingPreset || !selectedPreset}
+                disabled={applyingPreset || !presetSelectionReady}
                 className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
               >
                 {applyingPreset ? "Applying…" : "Apply and continue"}
               </button>
-            </>
-          ) : null}
-          {step === 3 ? (
-            <>
+            ) : null}
+            {step === 3 ? (
               <button
                 type="button"
-                onClick={() => setStep(2)}
-                className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
+                onClick={completeSetup}
+                className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold"
               >
-                Back
+                Complete setup
               </button>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => onClose(false)}
-                  className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
-                >
-                  Skip for now
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onClose(true)}
-                  className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold"
-                >
-                  Complete setup
-                </button>
-              </div>
-            </>
-          ) : null}
+            ) : null}
+            {step === 4 ? (
+              <button
+                type="button"
+                onClick={() => onClose(true, step)}
+                className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold"
+              >
+                Finish
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
-    </div>
+    </dialog>
   );
 }

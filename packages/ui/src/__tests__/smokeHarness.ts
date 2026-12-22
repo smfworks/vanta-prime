@@ -106,18 +106,39 @@ export class SmokeRun {
     return handle;
   }
 
-  /** Opens the built console with the given gateway port as its default address. */
-  async page(gatewayPort: number, hash = ""): Promise<Page> {
+  private async newPage(): Promise<Page> {
     expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
     expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(true);
-    const server = await startStaticServer();
-    this.servers.push(server);
     this.browser ??= await chromium.launch({
       executablePath: CHROMIUM!,
       headless: true,
       args: ["--no-sandbox", "--disable-dev-shm-usage"],
     });
-    const page = await this.browser.newPage({ viewport: { width: 1440, height: 900 } });
+    return this.browser.newPage({ viewport: { width: 1440, height: 900 } });
+  }
+
+  /**
+   * Opens the console that the gateway itself serves, the way `vanta console`
+   * does. `prepare` runs before the first navigation.
+   */
+  async servedPage(
+    gatewayPort: number,
+    fragment = `#token=${encodeURIComponent(TOKEN)}`,
+    prepare?: (page: Page) => Promise<void> | void
+  ): Promise<Page> {
+    const page = await this.newPage();
+    await prepare?.(page);
+    await page.goto(`http://127.0.0.1:${gatewayPort}/${fragment}`, {
+      waitUntil: "domcontentloaded",
+    });
+    return page;
+  }
+
+  /** Opens the built console with the given gateway port as its default address. */
+  async page(gatewayPort: number, hash = ""): Promise<Page> {
+    const server = await startStaticServer();
+    this.servers.push(server);
+    const page = await this.newPage();
     await page.addInitScript((port: number) => {
       (
         window as typeof window & { __VANTA_GATEWAY_PORT__?: number }

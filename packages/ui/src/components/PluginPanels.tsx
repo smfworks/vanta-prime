@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GatewayClient } from "../gateway.js";
 import {
+  PLUGIN_FRAME_FILE,
+  PLUGIN_FRAME_LOAD,
   PLUGIN_UI_BRIDGE_TYPE,
   isAllowedPluginBridgeSource,
   isPluginBridgeMessage,
+  isPluginFrameReady,
   pluginPanelSandbox,
   type PluginUiPanelContentShape,
   type PluginUiPanelShape,
@@ -20,6 +23,19 @@ function SandboxedPluginFrame({
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [height, setHeight] = useState(280);
+
+  // A layout effect listens before the frame can load and announce itself.
+  useLayoutEffect(() => {
+    function onReady(event: MessageEvent): void {
+      const iframeWindow = iframeRef.current?.contentWindow;
+      if (!isAllowedPluginBridgeSource(event, iframeWindow)) return;
+      if (!isPluginFrameReady(event.data)) return;
+      // The frame has an opaque origin, so no narrower target can be named.
+      iframeWindow?.postMessage({ type: PLUGIN_FRAME_LOAD, html: panel.html }, "*");
+    }
+    window.addEventListener("message", onReady);
+    return () => window.removeEventListener("message", onReady);
+  }, [panel.html]);
 
   useEffect(() => {
     function onMessage(event: MessageEvent): void {
@@ -76,11 +92,13 @@ function SandboxedPluginFrame({
 
   return (
     <iframe
+      // New panel HTML needs a fresh frame.
+      key={panel.html}
       ref={iframeRef}
       title={panel.title}
       data-plugin-panel={`${panel.pluginId}:${panel.id}`}
       sandbox={pluginPanelSandbox()}
-      srcDoc={panel.html}
+      src={`${import.meta.env.BASE_URL}${PLUGIN_FRAME_FILE}`}
       className="w-full rounded-2xl border border-vp-border/70 bg-vp-void"
       style={{ height }}
     />

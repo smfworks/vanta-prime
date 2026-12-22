@@ -2,6 +2,23 @@ export const PLUGIN_PANEL_SANDBOX = "allow-scripts";
 
 export const PLUGIN_UI_BRIDGE_TYPE = "vanta.plugin.ui";
 
+/**
+ * Panels load through this page (packages/ui/public) instead of srcdoc. A
+ * srcdoc frame inherits the console's Content-Security-Policy, which would
+ * block the panel's own inline scripts.
+ */
+export const PLUGIN_FRAME_FILE = "plugin-frame.html";
+export const PLUGIN_FRAME_READY = "vanta.plugin.frame.ready";
+export const PLUGIN_FRAME_LOAD = "vanta.plugin.frame.load";
+
+export function isPluginFrameReady(data: unknown): boolean {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    (data as { type?: unknown }).type === PLUGIN_FRAME_READY
+  );
+}
+
 export interface PluginUiPanelShape {
   pluginId: string;
   id: string;
@@ -43,6 +60,6 @@ export function isAllowedPluginBridgeSource(
   iframeWindow: unknown
 ): boolean {
   if (event.source !== iframeWindow) return false;
-  // Sandboxed srcdoc frames report origin "null".
+  // Sandboxed frames report origin "null".
   return event.origin === "null" || event.origin === "";
 }

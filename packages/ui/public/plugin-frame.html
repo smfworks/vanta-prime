@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Plugin panel</title>
+    <script>
+      // Runs in a sandboxed, opaque origin. The console sends the panel HTML,
+      // which then replaces this page and keeps this page's security policy.
+      addEventListener("message", (event) => {
+        if (event.source !== parent) return;
+        const data = event.data;
+        if (!data || data.type !== "vanta.plugin.frame.load" || typeof data.html !== "string") return;
+        document.open();
+        document.write(data.html);
+        document.close();
+      });
+      parent.postMessage({ type: "vanta.plugin.frame.ready" }, "*");
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -9,7 +9,7 @@ This run exercised the complete operator loop: a real model requested a capabili
 ## Setup
 
 - Built all packages with `pnpm -r build`.
-- Started the gateway on loopback `127.0.0.1:4110` against a throwaway workspace containing one file, `notes.txt`:
+- Started the gateway on loopback `127.0.0.1:4110` (the default port at the time; it is now `18789`) against a throwaway workspace containing one file, `notes.txt`:
 
   ```text
   VANTA E2E SAMPLE: alpha-4471

@@ -46,6 +46,11 @@ export function normalizeOrigin(value: string): string | undefined {
   }
 }
 
+/** Wildcard binds have no origin of their own. */
+export function isWildcardHost(host: string): boolean {
+  return host === "" || host === "0.0.0.0" || host === "::";
+}
+
 export function isLoopbackOrigin(origin: string): boolean {
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
