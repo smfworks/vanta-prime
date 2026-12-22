@@ -62,7 +62,7 @@ export function createPluginManifest(
   return parsePluginManifest({
     id: input.id,
     version: input.version ?? "0.1.0",
-    vantaApi: input.vantaApi ?? "^0.2",
+    vantaApi: input.vantaApi ?? "^1.0.0",
     entry,
     runtime: input.runtime ?? "process",
     contributes: input.contributes,

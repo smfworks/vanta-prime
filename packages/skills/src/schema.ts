@@ -1,7 +1,12 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 
+/** Frozen SKILL.md / provenance schema version for the 1.0 contract. */
+export const SKILL_SCHEMA_VERSION = "1.0";
+
 export const SKILL_NAME_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+const BLOCKED_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export type SkillMetadataValue =
   | string
@@ -41,6 +46,7 @@ export const SkillFrontmatterSchema = z
     compatibility: z.string().max(512).optional(),
     "allowed-tools": z.union([z.string(), z.array(z.string())]).optional(),
     metadata: z.record(SkillMetadataValueSchema).optional(),
+    schemaVersion: z.union([z.literal(SKILL_SCHEMA_VERSION), z.literal(1)]).optional(),
   })
   .passthrough();
 
@@ -165,7 +171,7 @@ export function parseSkillMarkdown(raw: string): {
     throw new Error("Invalid SKILL.md: missing YAML frontmatter delimited by ---");
   }
 
-  const parsedYaml: unknown = parseYaml(match[1]);
+  const parsedYaml: unknown = parseSkillYaml(match[1]);
   const frontmatter = SkillFrontmatterSchema.parse(parsedYaml);
   const body = match[2].trim();
 
@@ -194,6 +200,83 @@ export function validateSkillContent(raw: string): string[] {
     return [];
   } catch (err: unknown) {
     return [err instanceof Error ? err.message : "Invalid skill content"];
+  }
+}
+
+export function parseSkillYaml(source: string): unknown {
+  const parsed: unknown = parseYaml(source);
+  assertNoPrototypeKeys(parsed);
+  return parsed;
+}
+
+export function assertNoPrototypeKeys(value: unknown, depth = 0): void {
+  if (depth > 8 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoPrototypeKeys(item, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (BLOCKED_OBJECT_KEYS.has(key)) {
+      throw new Error(`Invalid SKILL.md: forbidden key '${key}'.`);
+    }
+    assertNoPrototypeKeys((value as Record<string, unknown>)[key], depth + 1);
+  }
+}
+
+export const SkillProvenanceSidecarSchema = z
+  .object({
+    importedAt: z.string().min(1),
+    sourcePath: z.string().min(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/i),
+    declaredCapabilities: z.array(z.string()),
+    importerVersion: z.string().min(1),
+    schemaVersion: z.union([z.literal(SKILL_SCHEMA_VERSION), z.literal(1)]).optional(),
+  })
+  .passthrough();
+
+export type SkillProvenanceSidecarV1 = z.infer<typeof SkillProvenanceSidecarSchema>;
+
+export function parseSkillProvenanceSidecar(raw: unknown): SkillProvenanceSidecarV1 {
+  assertNoPrototypeKeys(raw);
+  return SkillProvenanceSidecarSchema.parse(raw);
+}
+
+export interface SkillSchemaValidationSuccess {
+  ok: true;
+  schemaVersion: typeof SKILL_SCHEMA_VERSION;
+  frontmatter: SkillFrontmatter;
+  body: string;
+}
+
+export interface SkillSchemaValidationFailure {
+  ok: false;
+  schemaVersion: typeof SKILL_SCHEMA_VERSION;
+  errors: string[];
+}
+
+export type SkillSchemaValidationResult =
+  | SkillSchemaValidationSuccess
+  | SkillSchemaValidationFailure;
+
+/**
+ * Validate a SKILL.md document against the frozen 1.0 schema.
+ * Unknown frontmatter fields are additive and retained.
+ */
+export function validateSkillSchemaV1(raw: string): SkillSchemaValidationResult {
+  try {
+    const parsed = parseSkillMarkdown(raw);
+    return {
+      ok: true,
+      schemaVersion: SKILL_SCHEMA_VERSION,
+      frontmatter: parsed.frontmatter,
+      body: parsed.body,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      schemaVersion: SKILL_SCHEMA_VERSION,
+      errors: [err instanceof Error ? err.message : "Invalid skill content"],
+    };
   }
 }
 

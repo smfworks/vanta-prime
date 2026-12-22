@@ -331,7 +331,7 @@ export function scaffoldPlugin(options: ScaffoldPluginOptions): ScaffoldPluginRe
         {
           id,
           version: "0.1.0",
-          vantaApi: "^0.2",
+          vantaApi: "^1.0.0",
           entry,
           runtime: "process",
           contributes,

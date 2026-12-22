@@ -42,12 +42,15 @@ function sanitizeValue(value: unknown, depth: number): unknown {
     return value.slice(0, MAX_ATTRIBUTE_KEYS).map((item) => sanitizeValue(item, depth + 1));
   }
   if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     const entries = Object.entries(value as Record<string, unknown>).slice(
       0,
       MAX_ATTRIBUTE_KEYS
     );
     for (const [key, nested] of entries) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        continue;
+      }
       if (SECRET_KEY.test(key) || BINARY_KEY.test(key)) {
         out[key] = "[redacted]";
         continue;

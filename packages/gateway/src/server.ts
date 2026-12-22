@@ -39,6 +39,10 @@ import {
   AgentMessageStore,
   AgentProfileStore,
   AgentRouter,
+  assertAgentSkill,
+  assertAgentWorkspacePath,
+  evaluateAgentCapability,
+  evaluateAgentRelayedCapability,
   isAgentError,
   type AgentMessageStatus,
 } from "@vanta-prime/agents";
@@ -68,6 +72,11 @@ import {
   type SkillSummary,
 } from "@vanta-prime/skills";
 import { listImportedSkills } from "./importedSkills.js";
+import {
+  gatewayApiVersionInfo,
+  lookupRpcHandler,
+  sanitizeRpcParams,
+} from "./api.js";
 import {
   PluginManager,
   handleUiBridgeMessage,
@@ -197,6 +206,15 @@ import {
 
 export const GATEWAY_VERSION = "0.1.0";
 export const DEFAULT_WS_MAX_PAYLOAD = 2 * 1024 * 1024;
+export {
+  FROZEN_RPC_METHODS_V1,
+  PLUGIN_SDK_API_VERSION,
+  RPC_API_VERSION,
+  gatewayApiVersionInfo,
+  type FrozenRpcMethodV1,
+  type GatewayApiVersionInfo,
+} from "./api.js";
+export { SKILL_SCHEMA_VERSION } from "@vanta-prime/skills";
 
 export interface GatewayOptions {
   workspaceRoot: string;
@@ -585,6 +603,7 @@ export async function createGateway(
     audit,
   });
   const observability = new ObservabilityStore({ workspaceRoot });
+  const runParentSpans = new Map<string, string>();
   const rpcTrace = new AsyncLocalStorage<{
     spanId: string;
     status: SpanStatus;
@@ -2493,6 +2512,14 @@ export async function createGateway(
       });
     },
 
+    "system.version"(ws, id) {
+      sendResult(ws, id, gatewayApiVersionInfo());
+    },
+
+    "gateway.apiVersion"(ws, id) {
+      sendResult(ws, id, gatewayApiVersionInfo());
+    },
+
     ping(_ws, id) {
       sendResult(_ws, id, { pong: true, timestamp: new Date().toISOString() });
     },
@@ -3089,6 +3116,116 @@ export async function createGateway(
         );
       } catch (err: unknown) {
         sendAgentError(ws, id, err, "agents.messages.ack failed.");
+      }
+    },
+
+    "agents.capability.evaluate"(ws, id, params) {
+      const agentId = typeof params.agentId === "string" ? params.agentId.trim() : "";
+      const capability = params.capability;
+      if (!agentId) {
+        sendError(ws, id, -32602, "agentId is required.");
+        return;
+      }
+      if (!isCapabilityKey(capability)) {
+        sendError(ws, id, -32602, "capability is required.");
+        return;
+      }
+      try {
+        const profile = agentStore.require(agentId);
+        const args =
+          params.args && typeof params.args === "object" && !Array.isArray(params.args)
+            ? (params.args as Record<string, unknown>)
+            : {};
+        const verdict = evaluateAgentCapability(settings, profile, capability, args, {
+          audit,
+          sessionId: "gateway",
+          origin: typeof params.origin === "string" ? params.origin : undefined,
+        });
+        sendResult(ws, id, verdict);
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.capability.evaluate failed.");
+      }
+    },
+
+    "agents.workspace.assert"(ws, id, params) {
+      const agentId = typeof params.agentId === "string" ? params.agentId.trim() : "";
+      const targetPath = typeof params.path === "string" ? params.path : "";
+      if (!agentId || !targetPath) {
+        sendError(ws, id, -32602, "agentId and path are required.");
+        return;
+      }
+      try {
+        const profile = agentStore.require(agentId);
+        const peerWorkspaceRoots = agentStore
+          .list()
+          .filter((item) => item.id !== agentId)
+          .map((item) => item.workspaceRoot);
+        const resolved = assertAgentWorkspacePath(profile, targetPath, {
+          audit,
+          sessionId: "gateway",
+          peerWorkspaceRoots,
+        });
+        sendResult(ws, id, { ok: true, path: resolved });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.workspace.assert failed.");
+      }
+    },
+
+    "agents.skill.assert"(ws, id, params) {
+      const agentId = typeof params.agentId === "string" ? params.agentId.trim() : "";
+      const skillId =
+        typeof params.skillId === "string"
+          ? params.skillId.trim()
+          : typeof params.name === "string"
+            ? params.name.trim()
+            : "";
+      if (!agentId || !skillId) {
+        sendError(ws, id, -32602, "agentId and skillId are required.");
+        return;
+      }
+      try {
+        const profile = agentStore.require(agentId);
+        sendResult(ws, id, {
+          ok: true,
+          skillId: assertAgentSkill(profile, skillId, {
+            audit,
+            sessionId: "gateway",
+          }),
+        });
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.skill.assert failed.");
+      }
+    },
+
+    "agents.relay.evaluate"(ws, id, params) {
+      const agentId = typeof params.agentId === "string" ? params.agentId.trim() : "";
+      const origin = typeof params.origin === "string" ? params.origin.trim() : "";
+      const capability = params.capability;
+      if (!agentId || !origin) {
+        sendError(ws, id, -32602, "agentId and origin are required.");
+        return;
+      }
+      if (!isCapabilityKey(capability)) {
+        sendError(ws, id, -32602, "capability is required.");
+        return;
+      }
+      try {
+        const profile = agentStore.require(agentId);
+        const args =
+          params.args && typeof params.args === "object" && !Array.isArray(params.args)
+            ? (params.args as Record<string, unknown>)
+            : {};
+        const verdict = evaluateAgentRelayedCapability(
+          settings,
+          profile,
+          origin,
+          capability,
+          args,
+          { audit, sessionId: "gateway" }
+        );
+        sendResult(ws, id, verdict);
+      } catch (err: unknown) {
+        sendAgentError(ws, id, err, "agents.relay.evaluate failed.");
       }
     },
 
@@ -4470,11 +4607,29 @@ export async function createGateway(
         typeof params.targetDir === "string" && params.targetDir.trim()
           ? path.resolve(params.targetDir.trim())
           : path.join(workspaceRoot, "skills");
-      const workspaceReal = path.resolve(workspaceRoot);
-      const targetResolved = path.resolve(targetDir);
+      let workspaceReal: string;
+      let targetResolved: string;
+      try {
+        workspaceReal = fs.realpathSync(workspaceRoot);
+        if (params.dryRun !== true) {
+          fs.mkdirSync(targetDir, { recursive: true });
+        }
+        if (fs.existsSync(targetDir)) {
+          targetResolved = fs.realpathSync(targetDir);
+        } else {
+          const parentReal = fs.realpathSync(path.dirname(targetDir));
+          targetResolved = path.join(parentReal, path.basename(targetDir));
+        }
+      } catch {
+        sendError(ws, id, -32602, "targetDir must stay inside the workspace.");
+        return;
+      }
+      const relativeTarget = path.relative(workspaceReal, targetResolved);
       if (
         targetResolved !== workspaceReal &&
-        !targetResolved.startsWith(workspaceReal + path.sep)
+        (relativeTarget === ".." ||
+          relativeTarget.startsWith(`..${path.sep}`) ||
+          path.isAbsolute(relativeTarget))
       ) {
         sendError(ws, id, -32602, "targetDir must stay inside the workspace.");
         return;
@@ -5313,6 +5468,7 @@ export async function createGateway(
       });
     },
   };
+  Object.setPrototypeOf(handlers, null);
 
   wss.on("connection", (ws, req) => {
     if (!authorizedUpgrades.has(req)) {
@@ -5353,12 +5509,9 @@ export async function createGateway(
         return;
       }
 
-      const params =
-        request.params && typeof request.params === "object"
-          ? (request.params as Record<string, unknown>)
-          : {};
+      const params = sanitizeRpcParams(request.params);
 
-      const handler = handlers[request.method];
+      const handler = lookupRpcHandler(handlers, request.method);
       if (!handler) {
         sendError(ws, request.id, -32601, `Method not found: ${request.method}`);
         return;
@@ -5386,13 +5539,30 @@ export async function createGateway(
       let started: { spanId: string; runId: string; startedAt: string } | null = null;
       if (instrument) {
         try {
+          const runId = runIdFromRpcParams(request.method, params, fallbackRunId);
+          const agentId = agentIdFromRpcParams(params, originFor(ws));
+          let parentSpanId = runParentSpans.get(runId);
+          if (!parentSpanId) {
+            const parent = observability.recordSpan({
+              runId,
+              agentId,
+              component: "gateway",
+              operation: "run",
+              status: "ok",
+              attributes: { kind: "run-root" },
+            });
+            parentSpanId = parent.spanId;
+            runParentSpans.set(runId, parentSpanId);
+          }
           started = observability.startSpan({
-            runId: runIdFromRpcParams(request.method, params, fallbackRunId),
-            agentId: agentIdFromRpcParams(params, originFor(ws)),
+            runId,
+            parentSpanId,
+            agentId,
             component: componentForRpc(request.method),
             operation: request.method,
             attributes: {
               method: request.method,
+              params,
             },
           });
         } catch {
@@ -5478,6 +5648,7 @@ export async function createGateway(
     scheduler.close();
     agentMessages.close();
     agentStore.close();
+    runParentSpans.clear();
     observability.close();
     skills.close();
     await plugins.shutdownAll();

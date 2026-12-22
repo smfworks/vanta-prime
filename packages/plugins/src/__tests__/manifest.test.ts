@@ -37,7 +37,7 @@ describe("plugin manifest validation", () => {
       parsePluginManifest({
         id: "Bad ID",
         version: "1.0.0",
-        vantaApi: "^0.2",
+        vantaApi: "^1.0.0",
         entry: "index.js",
         integrity: { sha256: "a".repeat(64) },
       })
@@ -47,7 +47,7 @@ describe("plugin manifest validation", () => {
       parsePluginManifest({
         id: "example.web-search",
         version: "1.0",
-        vantaApi: "^0.2",
+        vantaApi: "^1.0.0",
         entry: "index.js",
         integrity: { sha256: "a".repeat(64) },
       })
@@ -55,16 +55,17 @@ describe("plugin manifest validation", () => {
   });
 
   it("rejects an incompatible vantaApi range", () => {
-    const pluginDir = writePluginFixture(dir, { vantaApi: "^1.0.0" });
+    const pluginDir = writePluginFixture(dir, { vantaApi: "^2.0.0" });
     const result = validatePluginDir(pluginDir);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe("PLUGIN_API_INCOMPATIBLE");
       expect(result.errors.join(" ")).toMatch(/incompatible/i);
     }
+    expect(checkVantaApiRange("^1.0.0").ok).toBe(true);
+    expect(checkVantaApiRange(">=1.0.0 <2.0.0").ok).toBe(true);
     expect(checkVantaApiRange("^0.2").ok).toBe(true);
-    expect(checkVantaApiRange(">=0.2.0 <0.3.0").ok).toBe(true);
-    expect(checkVantaApiRange("^1.0.0").ok).toBe(false);
+    expect(checkVantaApiRange("^2.0.0").ok).toBe(false);
   });
 
   it("rejects path traversal and absolute entry paths", () => {
@@ -72,7 +73,7 @@ describe("plugin manifest validation", () => {
       parsePluginManifest({
         id: "example.web-search",
         version: "1.0.0",
-        vantaApi: "^0.2",
+        vantaApi: "^1.0.0",
         entry: "../escape.js",
         integrity: { sha256: "a".repeat(64) },
       })
@@ -106,7 +107,7 @@ describe("plugin manifest validation", () => {
       parsePluginManifest({
         id: "example.web-search",
         version: "1.0.0",
-        vantaApi: "^0.2",
+        vantaApi: "^1.0.0",
         entry: "index.js",
         permissions: { capabilities: ["not.a.capability"] },
         integrity: { sha256: sha256Hex("x") },

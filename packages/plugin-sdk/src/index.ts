@@ -1,4 +1,7 @@
-export { VANTA_PLUGIN_API_VERSION } from "@vanta-prime/plugins";
+export {
+  VANTA_API_VERSION,
+  VANTA_PLUGIN_API_VERSION,
+} from "@vanta-prime/plugins";
 export { definePlugin } from "./definePlugin.js";
 export {
   defineChannelContract,

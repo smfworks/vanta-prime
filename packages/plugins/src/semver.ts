@@ -1,6 +1,10 @@
 import { PluginError } from "./errors.js";
 
-export const VANTA_PLUGIN_API_VERSION = "0.2.0";
+export const VANTA_PLUGIN_API_VERSION = "1.0.0";
+/** Author-facing alias for the frozen 1.0 plugin SDK contract. */
+export const VANTA_API_VERSION = VANTA_PLUGIN_API_VERSION;
+/** Last 0.x plugin API still accepted by the 1.0 host for bundled/legacy plugins. */
+export const VANTA_PLUGIN_API_COMPAT_0X = "0.2.0";
 
 export interface SemVer {
   major: number;
@@ -274,6 +278,20 @@ export interface VantaApiRangeResult {
 /**
  * Checks whether the current plugin API version satisfies a plugin's vantaApi range.
  */
+function hostSatisfiesPluginRange(current: string, range: string): boolean {
+  if (satisfiesSemVerRange(current, range)) return true;
+  const parsed = parseSemVer(current);
+  // 1.x hosts keep a compatibility window for plugins written against 0.2.x.
+  if (
+    parsed &&
+    parsed.major === 1 &&
+    satisfiesSemVerRange(VANTA_PLUGIN_API_COMPAT_0X, range)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function checkVantaApiRange(
   range: string,
   current: string = VANTA_PLUGIN_API_VERSION
@@ -288,7 +306,7 @@ export function checkVantaApiRange(
     };
   }
   try {
-    const ok = satisfiesSemVerRange(current, trimmed);
+    const ok = hostSatisfiesPluginRange(current, trimmed);
     if (ok) return { ok: true, current, range: trimmed };
     return {
       ok: false,
