@@ -43,12 +43,17 @@ import {
 } from "@vanta-prime/agents";
 import { ValidatedSourceRegistry } from "@vanta-prime/sources";
 import {
+  IndexTrustStore,
   SKILL_NAME_REGEX,
   SkillRegistry,
+  defaultIndexTrustStorePath,
+  importSkillLibrary,
   isSkillLayer,
   parseSkillMarkdown,
   resolveLayeredSkillRoots,
   validateSkillMarkdown,
+  verifySignedIndex,
+  type IndexArtifactInput,
 } from "@vanta-prime/skills";
 import {
   PluginManager,
@@ -554,6 +559,12 @@ export async function createGateway(
   const channelRuntime: { manager?: ChannelManager } = {};
   const agentStore = new AgentProfileStore({ workspaceRoot, audit });
   const agentRouter = new AgentRouter({ store: agentStore, audit });
+  const indexTrust = new IndexTrustStore({
+    storePath: defaultIndexTrustStorePath(workspaceRoot),
+    audit,
+    sessionId: "gateway",
+    agentId: "operator",
+  });
   const agentMessages = new AgentMessageStore({ workspaceRoot, audit });
   const agentBus = new AgentMessageBus({
     profiles: agentStore,
@@ -4373,6 +4384,108 @@ export async function createGateway(
 
     async "skills.save"(ws, id, params) {
       await saveOperatorSkill(ws, id, params);
+    },
+
+    async "skills.import"(ws, id, params) {
+      const sourceDir =
+        typeof params.sourceDir === "string" ? params.sourceDir.trim() : "";
+      if (!sourceDir) {
+        sendError(ws, id, -32602, "sourceDir is required.");
+        return;
+      }
+      const targetDir =
+        typeof params.targetDir === "string" && params.targetDir.trim()
+          ? path.resolve(params.targetDir.trim())
+          : path.join(workspaceRoot, "skills");
+      const workspaceReal = path.resolve(workspaceRoot);
+      const targetResolved = path.resolve(targetDir);
+      if (
+        targetResolved !== workspaceReal &&
+        !targetResolved.startsWith(workspaceReal + path.sep)
+      ) {
+        sendError(ws, id, -32602, "targetDir must stay inside the workspace.");
+        return;
+      }
+      try {
+        const report = await importSkillLibrary(path.resolve(sourceDir), targetResolved, {
+          dryRun: params.dryRun === true,
+          overwrite: params.overwrite === true,
+          strict: params.strict === true,
+          audit,
+          sessionId: "gateway",
+          agentId: originFor(ws),
+        });
+        if (!report.dryRun && report.imported.length > 0) {
+          await skills.reloadIndex();
+        }
+        sendResult(ws, id, report);
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32603,
+          err instanceof Error ? err.message : "skills.import failed."
+        );
+      }
+    },
+
+    "index.keys.list"(ws, id) {
+      sendResult(ws, id, { ok: true, keys: indexTrust.listKeys() });
+    },
+
+    "index.keys.add"(ws, id, params) {
+      const keyId = typeof params.keyId === "string" ? params.keyId.trim() : "";
+      const publicKeyPem =
+        typeof params.publicKeyPem === "string" ? params.publicKeyPem : "";
+      if (!keyId || !publicKeyPem) {
+        sendError(ws, id, -32602, "keyId and publicKeyPem are required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, { ok: true, key: indexTrust.addKey(keyId, publicKeyPem) });
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "index.keys.add failed."
+        );
+      }
+    },
+
+    "index.keys.revoke"(ws, id, params) {
+      const keyId = typeof params.keyId === "string" ? params.keyId.trim() : "";
+      if (!keyId) {
+        sendError(ws, id, -32602, "keyId is required.");
+        return;
+      }
+      try {
+        sendResult(ws, id, { ok: true, key: indexTrust.revokeKey(keyId) });
+      } catch (err: unknown) {
+        sendError(
+          ws,
+          id,
+          -32602,
+          err instanceof Error ? err.message : "index.keys.revoke failed."
+        );
+      }
+    },
+
+    "index.verify"(ws, id, params) {
+      const envelope = params.envelope ?? params;
+      const artifacts = Array.isArray(params.artifacts)
+        ? (params.artifacts as IndexArtifactInput[])
+        : undefined;
+      const result = verifySignedIndex(envelope, indexTrust, {
+        requireSigned: params.requireSigned === true,
+        artifacts,
+        artifactRoot:
+          typeof params.artifactRoot === "string" ? params.artifactRoot : undefined,
+        audit,
+        sessionId: "gateway",
+        agentId: originFor(ws),
+      });
+      sendResult(ws, id, result);
     },
 
     async skill_write(ws, id, params) {

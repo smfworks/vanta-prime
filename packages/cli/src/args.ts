@@ -33,6 +33,16 @@ export interface CliFlags {
   limit?: number;
   reconcile: boolean;
   receipt?: string;
+  target?: string;
+  dryRun: boolean;
+  strict: boolean;
+  overwrite: boolean;
+  keyId?: string;
+  key?: string;
+  publicKey?: string;
+  out?: string;
+  requireSigned: boolean;
+  artifact: string[];
 }
 
 export interface ParsedArgs {
@@ -67,6 +77,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
     withUi: false,
     inputs: [],
     reconcile: false,
+    dryRun: false,
+    strict: false,
+    overwrite: false,
+    requireSigned: false,
+    artifact: [],
   };
   const positional: string[] = [];
 
@@ -322,6 +337,76 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.receipt = arg.slice("--receipt=".length);
       continue;
     }
+    if (arg === "--target") {
+      flags.target = takeValue(argv, i, "--target");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--target=")) {
+      flags.target = arg.slice("--target=".length);
+      continue;
+    }
+    if (arg === "--dry-run") {
+      flags.dryRun = true;
+      continue;
+    }
+    if (arg === "--strict") {
+      flags.strict = true;
+      continue;
+    }
+    if (arg === "--overwrite") {
+      flags.overwrite = true;
+      continue;
+    }
+    if (arg === "--key-id") {
+      flags.keyId = takeValue(argv, i, "--key-id");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--key-id=")) {
+      flags.keyId = arg.slice("--key-id=".length);
+      continue;
+    }
+    if (arg === "--key") {
+      flags.key = takeValue(argv, i, "--key");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--key=")) {
+      flags.key = arg.slice("--key=".length);
+      continue;
+    }
+    if (arg === "--public-key") {
+      flags.publicKey = takeValue(argv, i, "--public-key");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--public-key=")) {
+      flags.publicKey = arg.slice("--public-key=".length);
+      continue;
+    }
+    if (arg === "--out") {
+      flags.out = takeValue(argv, i, "--out");
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--out=")) {
+      flags.out = arg.slice("--out=".length);
+      continue;
+    }
+    if (arg === "--require-signed") {
+      flags.requireSigned = true;
+      continue;
+    }
+    if (arg === "--artifact") {
+      flags.artifact.push(takeValue(argv, i, "--artifact"));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--artifact=")) {
+      flags.artifact.push(arg.slice("--artifact=".length));
+      continue;
+    }
     if (arg.startsWith("-")) {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -334,6 +419,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "audit" && positional[1]) command.push(positional[1]);
   if (positional[0] === "providers" && positional[1]) command.push(positional[1]);
   if (positional[0] === "skills" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "index" && positional[1]) command.push(positional[1]);
   if (positional[0] === "plugins" && positional[1]) command.push(positional[1]);
   if (positional[0] === "persistent" && positional[1]) command.push(positional[1]);
   if (positional[0] === "subagents" && positional[1]) command.push(positional[1]);
@@ -425,6 +511,12 @@ Commands:
   rollback <id>        Restore a snapshot after integrity verification
   skills validate [path]
                        Validate SKILL.md files in layered roots or a given path
+  skills import <sourceDir>
+                       Import a SKILL.md library into the workspace skills root
+  index keygen         Generate an Ed25519 index signing key and trust it
+  index keys           List, add, or revoke trusted index public keys
+  index sign <file>    Sign a skill/plugin index payload
+  index verify <file>  Verify a signed skill/plugin index
   plugins init <dir>   Scaffold a new plugin directory
   plugins list         List installed plugins
   plugins inspect <id> Inspect an installed plugin
