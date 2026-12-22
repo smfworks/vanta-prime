@@ -101,7 +101,7 @@ export function TraceWaterfall({
                   </span>
                 </div>
                 <div className="flex min-w-0 items-center gap-3">
-                  <div aria-hidden="true" className="relative h-2 min-w-0 flex-1 rounded bg-vp-elevated">
+                  <div aria-hidden="true" className="relative h-2 min-w-0 flex-1 rounded bg-vp-fill">
                     <div
                       data-span-bar
                       className={`absolute inset-y-0 min-w-0.5 rounded ${barColour(span)}`}

@@ -37,6 +37,7 @@ export type ViewId =
   | "subagents"
   | "sources"
   | "skills"
+  | "indexes"
   | "plugins"
   | "agents"
   | "capabilities"
@@ -70,8 +71,8 @@ export const CONSOLE_AREAS: readonly ConsoleArea[] = [
       { id: "approvals", label: "Approvals", panels: ["approvals"] },
       { id: "audit", label: "Audit", panels: ["audit"] },
       { id: "improve", label: "Improvements", panels: ["improve"] },
-      { id: "observability", label: "Observability", panels: ["observe"] },
-      { id: "snapshots", label: "Snapshots", panels: ["snapshots"] },
+      { id: "observability", label: "Traces", panels: ["observe"] },
+      { id: "snapshots", label: "Recovery", panels: ["snapshots"] },
     ],
   },
   {
@@ -89,17 +90,18 @@ export const CONSOLE_AREAS: readonly ConsoleArea[] = [
     label: "Library",
     views: [
       { id: "sources", label: "Sources", panels: ["sources"] },
-      { id: "skills", label: "Skills", panels: ["skills", "indexes"] },
+      { id: "skills", label: "Skills", panels: ["skills"] },
+      { id: "indexes", label: "Signed index", panels: ["indexes"] },
       { id: "plugins", label: "Plugins", panels: ["plugins"] },
-      { id: "agents", label: "Agents", panels: ["agents"] },
     ],
   },
   {
     id: "settings",
     label: "Settings",
     views: [
-      { id: "capabilities", label: "Capabilities", panels: ["capabilities"] },
+      { id: "capabilities", label: "Permissions", panels: ["capabilities"] },
       { id: "providers", label: "Providers & media", panels: ["providers"] },
+      { id: "agents", label: "Agents & routing", panels: ["agents"] },
       { id: "channels", label: "Channels", panels: ["channels"] },
       { id: "connection", label: "Connection", panels: ["connection"] },
     ],

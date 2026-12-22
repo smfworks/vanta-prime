@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App.js";
 import { isServedByGateway, saveGatewayAddress } from "./gateway.js";
+import { themeController } from "./theme.js";
 import { browserTokenStorage, takeFragmentToken } from "./tokenStorage.js";
 import "./index.css";
 
@@ -19,6 +20,8 @@ function acceptLaunchToken(): boolean {
   return accepted;
 }
 
+// Follows system and other-tab changes from the start, even on the sign-in screen.
+themeController();
 // This must run before the first render, because rendering starts the router.
 acceptLaunchToken();
 // Opening a launch link in a tab that already shows the console only changes the hash.

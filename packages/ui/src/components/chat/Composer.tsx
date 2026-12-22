@@ -170,7 +170,7 @@ export function Composer({
                   onClick={() =>
                     onDraft({ images: draft.images.filter((item) => item.id !== image.id) })
                   }
-                  className="absolute -top-1.5 -right-1.5 cursor-pointer rounded-full border border-vp-border bg-vp-elevated p-1"
+                  className="absolute -top-1.5 -right-1.5 cursor-pointer rounded-full border border-vp-border bg-vp-fill p-1"
                 >
                   <IconX className="h-3 w-3" />
                 </button>

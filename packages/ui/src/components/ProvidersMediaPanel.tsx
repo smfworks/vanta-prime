@@ -10,31 +10,18 @@ import {
   shortHash,
   type ArtifactDetail,
   type ArtifactListItem,
-  type Phase6Tone,
   type ProviderCatalog,
   type ProviderHealthShape,
 } from "../phase6Ui.js";
-import { IconRefresh, IconServer } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
+import { IconRefresh } from "./icons.js";
+import { Button, Card, EmptyState, StatusBadge, Tabs } from "./primitives.js";
 
-const BADGE_TONES: Record<Phase6Tone, string> = {
-  muted: "border-vp-border/80 bg-vp-void/50 text-vp-muted",
-  verified: "border-vp-verified/40 bg-vp-verified/10 text-vp-verified",
-  block: "border-vp-block/40 bg-vp-block/10 text-vp-block",
-  warn: "border-vp-warn/40 bg-vp-warn/10 text-vp-warn",
-};
+const TABS = [
+  { id: "providers", label: "Providers" },
+  { id: "artifacts", label: "Media artifacts" },
+] as const;
 
-type ProvidersMediaTab = "providers" | "artifacts";
-
-function StatusBadge({ status, tone }: { status: string; tone: Phase6Tone }) {
-  return (
-    <span
-      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
-    >
-      {status.replaceAll("_", " ")}
-    </span>
-  );
-}
+type ProvidersMediaTab = (typeof TABS)[number]["id"];
 
 export function ProvidersMediaPanel({
   catalog,
@@ -60,215 +47,170 @@ export function ProvidersMediaPanel({
   const healthMap = healthById(health);
 
   return (
-    <section id="providers" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
-        <SectionTitle
-          icon={<IconServer />}
-          kicker="Registry and content-addressed media"
-          title="Providers & media"
-          meta={`${entries.length} providers · ${artifacts.length} artifacts`}
-        />
+    <Card
+      id="providers"
+      title="Providers & media"
+      description="The models your agents use, in fallback order, and the media they made."
+      actions={
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={onCheckHealth}
-            disabled={busy}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Check health
-          </button>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-          >
-            <IconRefresh className="h-3.5 w-3.5" />
-            Refresh
-          </button>
+          <Button size="sm" onClick={onCheckHealth} disabled={busy}>
+            {busy ? "Checking…" : "Check health"}
+          </Button>
+          <Button size="sm" onClick={onRefresh}>
+            <IconRefresh className="h-3.5 w-3.5" /> Refresh
+          </Button>
         </div>
-      </div>
-
-      <div className="space-y-4 p-5">
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Providers and media views">
-          {(
-            [
-              ["providers", "Providers"],
-              ["artifacts", "Media artifacts"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
-                tab === id
-                  ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
-                  : "vp-button-ghost"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {tab === "providers" ? (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold text-vp-muted">
-                Fallback chains
-              </h3>
-              <ul className="space-y-2">
-                {PROVIDER_ROLES.map((role) => {
-                  const chain = roleChain(catalog, role);
-                  const declared = providersForRole(catalog, role);
-                  return (
-                    <li
-                      key={role}
-                      data-provider-role={role}
-                      className="rounded-xl border border-vp-border/70 bg-vp-void/40 px-3 py-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono text-xs text-vp-text">{role}</span>
-                        <span className="font-mono text-xs text-vp-muted">
-                          {declared.length} declared
-                        </span>
-                      </div>
-                      <div
-                        data-provider-chain={role}
-                        className="mt-1 font-mono text-xs text-vp-muted"
-                      >
-                        {chain.length > 0 ? chain.join(" → ") : "(none)"}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold text-vp-muted">
-                Configured providers
-              </h3>
-              {entries.length === 0 ? (
-                <p className="text-xs text-vp-muted">No providers configured.</p>
-              ) : (
+      }
+    >
+      <div className="space-y-4">
+        <Tabs label="Providers and media views" value={tab} tabs={TABS} onChange={setTab}>
+          {tab === "providers" ? (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold">Fallback chains</h3>
                 <ul className="space-y-2">
-                  {entries.map((entry) => {
-                    const result = healthMap.get(entry.id);
+                  {PROVIDER_ROLES.map((role) => {
+                    const chain = roleChain(catalog, role);
+                    const declared = providersForRole(catalog, role);
                     return (
                       <li
-                        key={entry.id}
-                        data-provider-id={entry.id}
-                        className="rounded-xl border border-vp-border/70 bg-vp-void/40 px-3 py-2"
+                        key={role}
+                        data-provider-role={role}
+                        className="rounded-[10px] border border-vp-border px-3 py-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-xs text-vp-text">
-                            {entry.label || entry.id}
+                          <span className="font-mono text-xs text-vp-text">{role}</span>
+                          <span className="font-mono text-xs text-vp-muted">
+                            {declared.length} declared
                           </span>
-                          <StatusBadge
-                            status={healthLabel(result)}
-                            tone={healthTone(result)}
-                          />
-                        </div>
-                        <div className="mt-1 font-mono text-xs text-vp-muted">
-                          {entry.id}
-                          {catalog?.activeId === entry.id ? " · active" : ""}
-                          {` · ${entry.kind}`}
-                        </div>
-                        <div className="mt-1 text-xs text-vp-muted">
-                          roles {entry.roles.join(", ") || "(none)"}
-                        </div>
-                        <div data-provider-host={entry.id} className="mt-1 font-mono text-xs text-vp-muted">
-                          hosts {entry.declaredHosts.join(", ") || "(none)"}
                         </div>
                         <div
-                          data-provider-health={entry.id}
+                          data-provider-chain={role}
                           className="mt-1 font-mono text-xs text-vp-muted"
                         >
-                          secret {entry.secretRef} · {entry.secretStatus}
-                          {result ? ` · ${result.latencyMs} ms` : ""}
+                          {chain.length > 0 ? chain.join(" → ") : "(none)"}
                         </div>
                       </li>
                     );
                   })}
                 </ul>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold text-vp-muted">
-                Content-addressed artifacts
-              </h3>
-              {artifacts.length === 0 ? (
-                <p className="text-xs text-vp-muted">No media artifacts stored.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {artifacts.map((artifact) => (
-                    <li key={artifact.artifactId}>
-                      <button
-                        type="button"
-                        data-artifact-id={artifact.artifactId}
-                        onClick={() => onSelectArtifact(artifact.artifactId)}
-                        className={`w-full cursor-pointer rounded-xl border px-3 py-2 text-left ${
-                          selectedArtifact?.artifactId === artifact.artifactId
-                            ? "border-vp-electric/40 bg-vp-electric/10"
-                            : "border-vp-border/70 bg-vp-void/40"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-xs text-vp-text">
-                            {artifact.artifactId}
-                          </span>
-                          <StatusBadge status={artifact.kind} tone="muted" />
-                        </div>
-                        <div
-                          data-artifact-sha={artifact.artifactId}
-                          className="mt-1 font-mono text-xs text-vp-muted"
-                        >
-                          sha256 {shortHash(artifact.artifactSha256)} · {artifact.mimeType} ·{" "}
-                          {formatBytes(artifact.byteLength)}
-                        </div>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+              </div>
 
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold text-vp-muted">
-                Provenance
-              </h3>
-              {selectedArtifact ? (
-                <div
-                  data-artifact-detail={selectedArtifact.artifactId}
-                  className="space-y-2 rounded-xl border border-vp-border/70 bg-vp-void/40 p-3 font-mono text-xs text-vp-muted"
-                >
-                  <div>provider {selectedArtifact.provenance.providerId}</div>
-                  <div>model {selectedArtifact.provenance.model}</div>
-                  <div>prompt {shortHash(selectedArtifact.provenance.promptSha256)}</div>
-                  <div>sidecar {shortHash(selectedArtifact.sidecarSha256)}</div>
-                  <div data-artifact-audit={selectedArtifact.artifactId}>
-                    audit {shortHash(selectedArtifact.provenance.auditEntryHash)} · seq{" "}
-                    {selectedArtifact.provenance.auditSeq}
-                  </div>
-                  <div className="break-all text-vp-text">
-                    {selectedArtifact.artifactSha256}
-                  </div>
-                </div>
-              ) : (
-                <p className="text-xs text-vp-muted">
-                  Select an artifact to inspect its provenance sidecar and audit binding.
-                </p>
-              )}
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold">Configured providers</h3>
+                {entries.length === 0 ? (
+                  <EmptyState title="No providers configured" />
+                ) : (
+                  <ul className="space-y-2">
+                    {entries.map((entry) => {
+                      const result = healthMap.get(entry.id);
+                      return (
+                        <li
+                          key={entry.id}
+                          data-provider-id={entry.id}
+                          className="rounded-[10px] border border-vp-border px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-xs text-vp-text">
+                              {entry.label || entry.id}
+                            </span>
+                            <StatusBadge status={healthLabel(result)} tone={healthTone(result)} />
+                          </div>
+                          <div className="mt-1 font-mono text-xs text-vp-muted">
+                            {entry.id}
+                            {catalog?.activeId === entry.id ? " · active" : ""}
+                            {` · ${entry.kind}`}
+                          </div>
+                          <div className="mt-1 text-xs text-vp-muted">
+                            roles {entry.roles.join(", ") || "(none)"}
+                          </div>
+                          <div
+                            data-provider-host={entry.id}
+                            className="mt-1 font-mono text-xs text-vp-muted"
+                          >
+                            hosts {entry.declaredHosts.join(", ") || "(none)"}
+                          </div>
+                          <div
+                            data-provider-health={entry.id}
+                            className="mt-1 font-mono text-xs text-vp-muted"
+                          >
+                            secret {entry.secretRef} · {entry.secretStatus}
+                            {result ? ` · ${result.latencyMs} ms` : ""}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold">Content-addressed artifacts</h3>
+                {artifacts.length === 0 ? (
+                  <EmptyState title="No media artifacts stored" />
+                ) : (
+                  <ul className="space-y-2">
+                    {artifacts.map((artifact) => (
+                      <li key={artifact.artifactId}>
+                        <button
+                          type="button"
+                          data-artifact-id={artifact.artifactId}
+                          onClick={() => onSelectArtifact(artifact.artifactId)}
+                          className={`block w-full cursor-pointer rounded-[10px] border p-3.5 text-left [overflow-wrap:anywhere] ${
+                            selectedArtifact?.artifactId === artifact.artifactId
+                              ? "border-vp-electric/40 bg-vp-electric/10"
+                              : "border-vp-border"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-xs text-vp-text">
+                              {artifact.artifactId}
+                            </span>
+                            <StatusBadge status={artifact.kind} tone="muted" />
+                          </div>
+                          <div
+                            data-artifact-sha={artifact.artifactId}
+                            className="mt-1 font-mono text-xs text-vp-muted"
+                          >
+                            sha256 {shortHash(artifact.artifactSha256)} · {artifact.mimeType} ·{" "}
+                            {formatBytes(artifact.byteLength)}
+                          </div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold">Provenance</h3>
+                {selectedArtifact ? (
+                  <div
+                    data-artifact-detail={selectedArtifact.artifactId}
+                    className="space-y-2 rounded-[10px] border border-vp-border p-3 font-mono text-xs text-vp-muted"
+                  >
+                    <div>provider {selectedArtifact.provenance.providerId}</div>
+                    <div>model {selectedArtifact.provenance.model}</div>
+                    <div>prompt {shortHash(selectedArtifact.provenance.promptSha256)}</div>
+                    <div>sidecar {shortHash(selectedArtifact.sidecarSha256)}</div>
+                    <div data-artifact-audit={selectedArtifact.artifactId}>
+                      audit {shortHash(selectedArtifact.provenance.auditEntryHash)} · seq{" "}
+                      {selectedArtifact.provenance.auditSeq}
+                    </div>
+                    <div className="break-all text-vp-text">{selectedArtifact.artifactSha256}</div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-vp-muted">
+                    Select an artifact to inspect its provenance sidecar and audit binding.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </Tabs>
       </div>
-    </section>
+    </Card>
   );
 }

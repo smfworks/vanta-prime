@@ -7,29 +7,17 @@ import {
   type ChannelView,
   type Phase6Tone,
 } from "../phase6Ui.js";
-import { IconRefresh, IconSend } from "./icons.js";
+import { IconRefresh } from "./icons.js";
 import type { ApprovalRecord } from "../types.js";
 import { ApprovalCard } from "./approvals/ApprovalCard.js";
-import { SectionTitle } from "./primitives.js";
+import { Button, Card, EmptyState, StatusBadge, Tabs, listItemClass } from "./primitives.js";
 
-const BADGE_TONES: Record<Phase6Tone, string> = {
-  muted: "border-vp-border/80 bg-vp-void/50 text-vp-muted",
-  verified: "border-vp-verified/40 bg-vp-verified/10 text-vp-verified",
-  block: "border-vp-block/40 bg-vp-block/10 text-vp-block",
-  warn: "border-vp-warn/40 bg-vp-warn/10 text-vp-warn",
-};
+const TABS = [
+  { id: "channels", label: "Channels" },
+  { id: "receipts", label: "Delivery receipts" },
+] as const;
 
-type ChannelsTab = "channels" | "receipts";
-
-function StatusBadge({ status, tone }: { status: string; tone: Phase6Tone }) {
-  return (
-    <span
-      className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[tone]}`}
-    >
-      {status.replaceAll("_", " ")}
-    </span>
-  );
-}
+type ChannelsTab = (typeof TABS)[number]["id"];
 
 function receiptTone(outcome: string): Phase6Tone {
   if (outcome === "ok") return "verified";
@@ -58,37 +46,24 @@ export function ExternalChannelsPanel({
   const pending = pendingChannelApprovals(approvals);
 
   return (
-    <section id="channels" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
-        <SectionTitle
-          icon={<IconSend />}
-          kicker="Allowlists and origin grants"
-          title="Channels"
-          meta={`${channels.length} channels · ${pending.length} pending`}
-        />
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-        >
-          <IconRefresh className="h-3.5 w-3.5" />
-          Refresh
-        </button>
-      </div>
-
-      <div className="space-y-4 p-5">
-        <p
-          data-channel-isolation="notice"
-          className="rounded-xl border border-vp-electric/30 bg-vp-electric/10 px-3 py-2 text-xs leading-5 text-vp-text"
-        >
+    <Card
+      id="channels"
+      title="Channels"
+      description="Outside services your agents can send messages to."
+      actions={
+        <Button size="sm" onClick={onRefresh} disabled={busy}>
+          <IconRefresh className="h-3.5 w-3.5" /> Refresh
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <p data-channel-isolation="notice" className="text-sm text-vp-muted">
           {CHANNEL_ISOLATION_NOTICE}
         </p>
 
         {pending.length > 0 ? (
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-vp-warn">
-              Pending channel send approvals
-            </h3>
+            <h3 className="text-sm font-semibold text-vp-warn">Pending channel send approvals</h3>
             {pending.map((approval) => (
               <div key={approval.id} data-channel-approval={approval.id}>
                 <ApprovalCard
@@ -105,96 +80,72 @@ export function ExternalChannelsPanel({
           </p>
         )}
 
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="External channel views">
-          {(
-            [
-              ["channels", "Channels"],
-              ["receipts", "Delivery receipts"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
-                tab === id
-                  ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
-                  : "vp-button-ghost"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {tab === "channels" ? (
-          channels.length === 0 ? (
-            <p className="text-xs text-vp-muted">No external channels configured.</p>
+        <Tabs label="External channel views" value={tab} tabs={TABS} onChange={setTab}>
+          {tab === "channels" ? (
+            channels.length === 0 ? (
+              <EmptyState title="No external channels configured" />
+            ) : (
+              <ul className="space-y-2">
+                {channels.map((channel) => (
+                  <li key={channel.id} data-channel-id={channel.id} className={listItemClass()}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-vp-text">{channel.id}</span>
+                      <StatusBadge
+                        status={channel.enabled ? channel.adapter : "disabled"}
+                        tone={channel.enabled ? "verified" : "muted"}
+                      />
+                    </div>
+                    <div
+                      data-channel-origin={channel.id}
+                      className="mt-1 font-mono text-xs text-vp-muted"
+                    >
+                      Origin {channel.origin}
+                    </div>
+                    <div
+                      data-channel-host={channel.id}
+                      className="mt-1 font-mono text-xs text-vp-muted"
+                    >
+                      Hosts {channel.declaredHosts.join(", ") || "(none)"} · outbound{" "}
+                      {channel.outboundHost || "—"}
+                    </div>
+                    <div
+                      data-channel-allowlist={channel.id}
+                      className="mt-1 font-mono text-xs text-vp-muted"
+                    >
+                      Can send to {channel.recipientAllowlist.join(", ") || "nobody"}
+                    </div>
+                    <div data-channel-grant={channel.id} className="mt-1 text-xs text-vp-muted">
+                      Permissions{" "}
+                      {channel.allowedCapabilities.length > 0
+                        ? channel.allowedCapabilities.join(", ")
+                        : "none"}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : receipts.length === 0 ? (
+            <EmptyState title="No channel delivery receipts" />
           ) : (
             <ul className="space-y-2">
-              {channels.map((channel) => (
-                <li
-                  key={channel.id}
-                  data-channel-id={channel.id}
-                  className="rounded-xl border border-vp-border/70 bg-vp-void/40 px-3 py-2"
-                >
+              {receipts.map((receipt) => (
+                <li key={receipt.id} data-channel-receipt={receipt.id} className={listItemClass()}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs text-vp-text">{channel.id}</span>
-                    <StatusBadge
-                      status={channel.enabled ? channel.adapter : "disabled"}
-                      tone={channel.enabled ? "verified" : "muted"}
-                    />
+                    <span className="font-mono text-xs text-vp-text">
+                      {receipt.channelId} · {receipt.recipient}
+                    </span>
+                    <StatusBadge status={receipt.outcome} tone={receiptTone(receipt.outcome)} />
                   </div>
-                  <div data-channel-origin={channel.id} className="mt-1 font-mono text-xs text-vp-muted">
-                    origin {channel.origin}
-                  </div>
-                  <div data-channel-host={channel.id} className="mt-1 font-mono text-xs text-vp-muted">
-                    hosts {channel.declaredHosts.join(", ") || "(none)"} · outbound{" "}
-                    {channel.outboundHost || "—"}
-                  </div>
-                  <div
-                    data-channel-allowlist={channel.id}
-                    className="mt-1 font-mono text-xs text-vp-muted"
-                  >
-                    allowlist {channel.recipientAllowlist.join(", ") || "(empty)"}
-                  </div>
-                  <div data-channel-grant={channel.id} className="mt-1 text-xs text-vp-muted">
-                    grants{" "}
-                    {channel.allowedCapabilities.length > 0
-                      ? channel.allowedCapabilities.join(", ")
-                      : "(empty intersection)"}
+                  <div className="mt-1 font-mono text-xs text-vp-muted">
+                    {receipt.code} · sha256 {shortHash(receipt.messageSha256)}
+                    {receipt.httpStatus ? ` · HTTP ${receipt.httpStatus}` : ""}
                   </div>
                 </li>
               ))}
             </ul>
-          )
-        ) : receipts.length === 0 ? (
-          <p className="text-xs text-vp-muted">No channel delivery receipts.</p>
-        ) : (
-          <ul className="space-y-2">
-            {receipts.map((receipt) => (
-              <li
-                key={receipt.id}
-                data-channel-receipt={receipt.id}
-                className="rounded-xl border border-vp-border/70 bg-vp-void/40 px-3 py-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-xs text-vp-text">
-                    {receipt.channelId} · {receipt.recipient}
-                  </span>
-                  <StatusBadge status={receipt.outcome} tone={receiptTone(receipt.outcome)} />
-                </div>
-                <div className="mt-1 font-mono text-xs text-vp-muted">
-                  {receipt.code} · sha256 {shortHash(receipt.messageSha256)}
-                  {receipt.httpStatus ? ` · HTTP ${receipt.httpStatus}` : ""}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+          )}
+        </Tabs>
       </div>
-    </section>
+    </Card>
   );
 }

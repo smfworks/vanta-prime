@@ -9,6 +9,7 @@
   --vp-bg: #08090c;
   --vp-surface: #0f1219;
   --vp-raised: #171c27;
+  --vp-fill: #171c27;
   --vp-border: #252d3d;
   --vp-text: #f0f4f8;
   --vp-text-secondary: #a3b0c6;
@@ -20,25 +21,33 @@
   --vp-success: #00e5a0;
   --vp-attention: #ffb020;
   --vp-danger: #ff6b8a;
+  --vp-shadow-card: none;
+  --vp-shadow-raised: 0 12px 32px rgb(0 0 0 / 0.5);
 }
 
-/* Defined now so panels can be checked against it; not yet selectable. */
+/*
+ * public/theme-init.js sets data-theme before the first paint. White cards on
+ * white dialogs have no contrast here, so selected and hovered items use fill.
+ */
 :root[data-theme="light"] {
   color-scheme: light;
   --vp-bg: #f7f8fa;
   --vp-surface: #ffffff;
   --vp-raised: #ffffff;
+  --vp-fill: #edf0f6;
   --vp-border: #d9dee7;
   --vp-text: #12161f;
   --vp-text-secondary: #4b566a;
-  --vp-accent: #0062d6;
+  --vp-accent: #0059c4;
   --vp-accent-strong: #004fae;
   --vp-on-accent: #ffffff;
   --vp-neutral: #4b566a;
-  --vp-active: #0062d6;
+  --vp-active: #0059c4;
   --vp-success: #0a6b43;
   --vp-attention: #855000;
-  --vp-danger: #b8183b;
+  --vp-danger: #b01537;
+  --vp-shadow-card: 0 1px 2px rgb(18 22 31 / 0.06), 0 1px 3px rgb(18 22 31 / 0.05);
+  --vp-shadow-raised: 0 12px 32px rgb(18 22 31 / 0.18);
 }
 
 /* Tailwind utility names used across panels, mapped to the semantic tokens. */
@@ -46,6 +55,7 @@
   --color-vp-void: var(--vp-bg);
   --color-vp-surface: var(--vp-surface);
   --color-vp-elevated: var(--vp-raised);
+  --color-vp-fill: var(--vp-fill);
   --color-vp-border: var(--vp-border);
   --color-vp-electric: var(--vp-accent);
   --color-vp-deep: var(--vp-accent-strong);
@@ -55,6 +65,7 @@
   --color-vp-verified: var(--vp-success);
   --color-vp-warn: var(--vp-attention);
   --color-vp-block: var(--vp-danger);
+  --shadow-vp-raised: var(--vp-shadow-raised);
 }
 
 html {
@@ -95,12 +106,18 @@ textarea::placeholder {
   outline-offset: 2px;
 }
 
+/* For a page title focused by script, or an input whose row shows the focus. */
+.vp-focus-quiet:focus-visible {
+  outline: none;
+}
+
 /* Surfaces ------------------------------------------------------------- */
 
 .vp-panel {
   position: relative;
   background: var(--vp-surface);
   border: 1px solid var(--vp-border);
+  box-shadow: var(--vp-shadow-card);
 }
 
 .vp-panel-warn {
@@ -131,14 +148,14 @@ textarea::placeholder {
 }
 
 .vp-button-primary:disabled {
-  background: var(--vp-raised);
+  background: var(--vp-fill);
   color: var(--vp-text-secondary);
 }
 
 .vp-button-ghost {
   background: transparent;
   border: 1px solid var(--vp-border);
-  color: var(--vp-text-secondary);
+  color: var(--vp-text);
   transition:
     border-color 160ms ease,
     color 160ms ease,
@@ -147,8 +164,13 @@ textarea::placeholder {
 
 .vp-button-ghost:not(:disabled):hover {
   border-color: color-mix(in srgb, var(--vp-accent) 40%, var(--vp-border));
-  color: var(--vp-text);
-  background: var(--vp-raised);
+  background: var(--vp-fill);
+}
+
+/* Dimming with opacity would make the label unreadable. */
+.vp-button-ghost:disabled {
+  border-style: dashed;
+  color: var(--vp-text-secondary);
 }
 
 /* Brand mark. The glow is reserved for the connection screen. ---------- */
@@ -255,6 +277,6 @@ textarea::placeholder {
 }
 
 .vp-markdown th {
-  background: var(--vp-raised);
+  background: var(--vp-fill);
   font-weight: 600;
 }

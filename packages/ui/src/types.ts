@@ -58,6 +58,8 @@ export interface CronShape {
   enabled: boolean;
   lastRunAt?: string;
   lastStatus?: string;
+  /** Absent when the schedule is paused, or the gateway does not report it. */
+  nextRunAt?: string;
 }
 
 export type VerdictChip = "PASS" | "REPAIRED" | "FAIL" | "POST-CHECK FAIL";

@@ -66,7 +66,7 @@ export function PipelineStages({
             className={`h-full w-full cursor-pointer rounded-[10px] border px-3 py-2 text-left ${
               selected === stage.id
                 ? "border-vp-electric bg-vp-electric/10"
-                : "border-vp-border hover:bg-vp-elevated"
+                : "border-vp-border hover:bg-vp-fill"
             }`}
           >
             <span className="flex items-baseline justify-between gap-2">
@@ -160,8 +160,8 @@ export function ImprovementPipeline({
                 onClick={() => setSelectedId(item.id)}
                 className={`w-full cursor-pointer space-y-1.5 rounded-[10px] border px-4 py-3 text-left ${
                   item.id === selectedId
-                    ? "border-vp-electric bg-vp-elevated"
-                    : "border-vp-border hover:bg-vp-elevated/60"
+                    ? "border-vp-electric bg-vp-fill"
+                    : "border-vp-border hover:bg-vp-fill/60"
                 }`}
               >
                 <Badge tone={STAGE_TONES[item.stage]}>{stageLabel(item.stage)}</Badge>

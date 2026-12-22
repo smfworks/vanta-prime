@@ -29,10 +29,12 @@ export function useToasts(): {
   const notify = useCallback(
     (kind: ToastKind, text: string) => {
       const id = nextId.current++;
-      setToasts((prev) => [
-        ...prev.filter((toast) => toast.kind !== kind || toast.text !== text),
-        { id, kind, text },
-      ].slice(-MAX_TOASTS));
+      setToasts((prev) =>
+        [
+          ...prev.filter((toast) => toast.kind !== kind || toast.text !== text),
+          { id, kind, text },
+        ].slice(-MAX_TOASTS)
+      );
       if (kind === "success") {
         const timer = setTimeout(() => {
           timers.current.delete(timer);
@@ -69,11 +71,13 @@ export function ToastRegion({
           key={toast.id}
           role={toast.kind === "error" ? "alert" : "status"}
           data-toast={toast.kind}
-          className={`pointer-events-auto flex items-start gap-3 rounded-[10px] border bg-vp-elevated px-4 py-3 text-sm shadow-lg ${
+          className={`pointer-events-auto flex items-start gap-3 rounded-[10px] border bg-vp-elevated px-4 py-3 text-sm shadow-vp-raised ${
             toast.kind === "error" ? "border-vp-block/50" : "border-vp-border"
           }`}
         >
-          <span className={`mt-0.5 ${toast.kind === "error" ? "text-vp-block" : "text-vp-verified"}`}>
+          <span
+            className={`mt-0.5 ${toast.kind === "error" ? "text-vp-block" : "text-vp-verified"}`}
+          >
             {toast.kind === "error" ? <IconAlert /> : <IconCheck />}
           </span>
           <p className="max-h-40 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words">

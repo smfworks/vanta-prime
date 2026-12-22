@@ -62,6 +62,8 @@ export interface CronJobRecord {
   lastScheduledAt?: string;
   lastRunAt?: string;
   lastStatus?: string;
+  /** Only on listed jobs, while their timer is armed. */
+  nextRunAt?: string;
 }
 
 export interface SchedulerRunRecord {
@@ -444,7 +446,10 @@ export class CronScheduler {
     const rows = this.db
       .prepare("SELECT * FROM cron_jobs ORDER BY id ASC")
       .all() as CronRow[];
-    return rows.map(rowToJob);
+    return rows.map((row) => {
+      const next = this.timers.get(row.id)?.nextRun();
+      return { ...rowToJob(row), ...(next ? { nextRunAt: next.toISOString() } : {}) };
+    });
   }
 
   getJob(id: string): CronJobRecord | undefined {

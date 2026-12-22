@@ -17,12 +17,12 @@ export function SnapshotsPanel({
   onRestore: (id: string) => void;
 }) {
   return (
-    <section id="snapshots" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
+    <section id="snapshots" className="vp-panel overflow-hidden rounded-[10px]">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border px-5 py-4">
         <SectionTitle
           icon={<IconFolder />}
           kicker="Each file's content from before the agent changed it"
-          title="Snapshots"
+          title="Recovery snapshots"
           meta={`${snapshots.length} recorded`}
         />
         <Button size="sm" onClick={onRefresh}>

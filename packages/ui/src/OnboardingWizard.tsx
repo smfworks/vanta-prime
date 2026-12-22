@@ -442,9 +442,9 @@ export function OnboardingWizard({
         // Browsers may force a modal shut on repeated Escape.
         if (!dialogRef.current?.open) close();
       }}
-      className="m-auto max-h-[92vh] w-[min(48rem,calc(100vw-1.5rem))] max-w-none flex-col overflow-hidden rounded-3xl border border-vp-border bg-vp-surface p-0 text-vp-text backdrop:bg-black/60 open:flex"
+      className="m-auto max-h-[92vh] w-[min(48rem,calc(100vw-1.5rem))] max-w-none flex-col overflow-hidden rounded-[14px] border border-vp-border bg-vp-surface p-0 text-vp-text backdrop:bg-black/60 open:flex"
     >
-        <div className="flex items-start justify-between gap-3 border-b border-vp-border/70 px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-3 border-b border-vp-border px-5 py-4 sm:px-6">
           <div>
             <div className="text-xs font-semibold text-vp-electric">
               First-run setup
@@ -461,13 +461,13 @@ export function OnboardingWizard({
             type="button"
             aria-label="Dismiss setup wizard"
             onClick={close}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs"
+            className="vp-button-ghost cursor-pointer rounded-md px-3 py-1.5 text-xs"
           >
-            Close
+            Dismiss
           </button>
         </div>
 
-        <ol className="flex gap-2 border-b border-vp-border/60 px-5 py-3 sm:px-6">
+        <ol className="flex gap-2 border-b border-vp-border px-5 py-3 sm:px-6">
           {STEPS.map((item) => (
             <li
               key={item.id}
@@ -476,8 +476,8 @@ export function OnboardingWizard({
                 step === item.id
                   ? "border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
                   : step > item.id
-                    ? "border-vp-verified/30 bg-vp-verified/[0.07] text-vp-verified"
-                    : "border-vp-border/80 text-vp-muted"
+                    ? "border-vp-verified/40 bg-vp-verified/10 text-vp-verified"
+                    : "border-vp-border text-vp-muted"
               }`}
             >
               {item.id}. {item.label}
@@ -520,7 +520,7 @@ export function OnboardingWizard({
                       setSelectedProviderId(e.target.value);
                       replaceForm(next ? toForm(next) : { ...emptyProvider(), id: "", label: "" });
                     }}
-                    className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 text-xs"
                   >
                     {providers.entries.map((entry) => (
                       <option key={entry.id} value={entry.id}>
@@ -549,7 +549,7 @@ export function OnboardingWizard({
                     id="wizard-provider-id"
                     value={form.id}
                     onChange={(e) => updateForm({ id: e.target.value })}
-                    className="vp-control w-full rounded-lg px-3 py-2 font-mono text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 font-mono text-xs"
                   />
                 </label>
                 <label className="block">
@@ -560,7 +560,7 @@ export function OnboardingWizard({
                     id="wizard-provider-label"
                     value={form.label}
                     onChange={(e) => updateForm({ label: e.target.value })}
-                    className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 text-xs"
                   />
                 </label>
                 <label className="block">
@@ -575,7 +575,7 @@ export function OnboardingWizard({
                         kind: e.target.value,
                       })
                     }
-                    className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 text-xs"
                   >
                     <option value="openai-compatible">openai-compatible</option>
                     <option value="mock">mock</option>
@@ -592,7 +592,7 @@ export function OnboardingWizard({
                     id="wizard-provider-model"
                     value={form.model}
                     onChange={(e) => updateForm({ model: e.target.value })}
-                    className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 text-xs"
                   />
                 </label>
                 <label className="block sm:col-span-2">
@@ -604,7 +604,7 @@ export function OnboardingWizard({
                     value={form.baseUrl}
                     onChange={(e) => updateForm({ baseUrl: e.target.value })}
                     placeholder="http://127.0.0.1:11434/v1"
-                    className="vp-control w-full rounded-lg px-3 py-2 font-mono text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 font-mono text-xs"
                   />
                 </label>
                 <label className="block sm:col-span-2">
@@ -616,7 +616,7 @@ export function OnboardingWizard({
                     value={form.apiKeyRef ?? "none"}
                     onChange={(e) => updateForm({ apiKeyRef: e.target.value })}
                     placeholder="env:NAME, file:PATH, or none"
-                    className="vp-control w-full rounded-lg px-3 py-2 font-mono text-xs"
+                    className="vp-control w-full rounded-md px-3 py-2 font-mono text-xs"
                   />
                   <span className="mt-1 block text-xs leading-5 text-vp-muted">
                     Example: env:VANTA_LLM_API_KEY or file:~/.config/vanta/provider.key.
@@ -630,7 +630,7 @@ export function OnboardingWizard({
                   type="button"
                   onClick={() => void testConnection()}
                   disabled={testing || !form.id.trim() || !form.model.trim()}
-                  className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed"
+                  className="vp-button-ghost cursor-pointer rounded-md px-3 py-2 text-xs font-medium disabled:cursor-not-allowed"
                 >
                   {testing ? "Testing…" : "Test connection"}
                 </button>
@@ -639,8 +639,8 @@ export function OnboardingWizard({
                     <span
                       className={`rounded-full border px-2.5 py-1 text-xs ${
                         testResult.ok
-                          ? "border-vp-verified/40 bg-vp-verified/[0.07] text-vp-verified"
-                          : "border-vp-block/40 bg-vp-block/[0.07] text-vp-block"
+                          ? "border-vp-verified/40 bg-vp-verified/10 text-vp-verified"
+                          : "border-vp-block/40 bg-vp-block/10 text-vp-block"
                       }`}
                     >
                       {!testResult.ok
@@ -688,10 +688,10 @@ export function OnboardingWizard({
                     <label
                       key={id || "keep-current"}
                       data-wizard-preset={id || "keep-current"}
-                      className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 text-left transition focus-within:ring-2 focus-within:ring-vp-electric/60 ${
+                      className={`flex cursor-pointer items-start gap-3 rounded-[10px] border p-4 text-left transition focus-within:ring-2 focus-within:ring-vp-electric/60 ${
                         selected
-                          ? "border-vp-electric/45 bg-vp-electric/[0.07]"
-                          : "border-vp-border/80 bg-vp-void/35 hover:border-vp-electric/25"
+                          ? "border-vp-electric/40 bg-vp-electric/10"
+                          : "border-vp-border hover:border-vp-electric/40"
                       }`}
                     >
                       <input
@@ -745,7 +745,7 @@ export function OnboardingWizard({
               </div>
 
               {ingested ? (
-                <div className="rounded-xl border border-vp-verified/30 bg-vp-verified/[0.06] p-4">
+                <div className="rounded-[10px] border border-vp-verified/40 bg-vp-verified/10 p-4">
                   <div className="text-xs font-semibold text-vp-verified">
                     Source ingested
                   </div>
@@ -764,7 +764,7 @@ export function OnboardingWizard({
                         id="wizard-source-title"
                         value={srcTitle}
                         onChange={(e) => setSrcTitle(e.target.value)}
-                        className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                        className="vp-control w-full rounded-md px-3 py-2 text-xs"
                       />
                     </label>
                     <label className="block">
@@ -775,7 +775,7 @@ export function OnboardingWizard({
                         id="wizard-source-version"
                         value={srcVersion}
                         onChange={(e) => setSrcVersion(e.target.value)}
-                        className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                        className="vp-control w-full rounded-md px-3 py-2 text-xs"
                       />
                     </label>
                     <label className="block sm:col-span-2">
@@ -787,7 +787,7 @@ export function OnboardingWizard({
                         value={srcUri}
                         onChange={(e) => setSrcUri(e.target.value)}
                         placeholder="Optional URI or filename"
-                        className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                        className="vp-control w-full rounded-md px-3 py-2 text-xs"
                       />
                     </label>
                     <label className="block sm:col-span-2">
@@ -799,7 +799,7 @@ export function OnboardingWizard({
                         type="file"
                         accept=".txt,.md,.markdown,.json,text/plain,text/markdown,application/json"
                         onChange={(e) => void loadSourceFile(e.target.files?.[0])}
-                        className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                        className="vp-control w-full rounded-md px-3 py-2 text-xs"
                       />
                     </label>
                     <label className="block sm:col-span-2">
@@ -811,7 +811,7 @@ export function OnboardingWizard({
                         value={srcText}
                         onChange={(e) => setSrcText(e.target.value)}
                         rows={5}
-                        className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                        className="vp-control w-full rounded-md px-3 py-2 text-xs"
                       />
                     </label>
                   </div>
@@ -821,7 +821,7 @@ export function OnboardingWizard({
                     </p>
                   ) : null}
                   {approvals.length > 0 ? (
-                    <div className="space-y-2 rounded-xl border border-vp-warn/30 bg-vp-warn/[0.05] p-3">
+                    <div className="space-y-2 rounded-[10px] border border-vp-warn/40 bg-vp-warn/10 p-3">
                       <div className="text-xs font-semibold text-vp-warn">
                         Approval needed to ingest
                       </div>
@@ -838,7 +838,7 @@ export function OnboardingWizard({
                   <button
                     type="submit"
                     disabled={ingesting || !srcTitle.trim() || !srcText.trim()}
-                    className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed"
+                    className="vp-button-ghost cursor-pointer rounded-md px-3 py-2 text-xs font-medium disabled:cursor-not-allowed"
                   >
                     {ingesting ? "Ingesting…" : "Ingest source"}
                   </button>
@@ -872,7 +872,7 @@ export function OnboardingWizard({
                       data-first-task={task.id}
                       disabled={!task.ready}
                       onClick={() => onStartTask(task.prompt)}
-                      className="w-full cursor-pointer rounded-xl border border-vp-border/80 bg-vp-void/35 p-4 text-left transition enabled:hover:border-vp-electric/45 disabled:cursor-not-allowed"
+                      className="w-full cursor-pointer rounded-[10px] border border-vp-border p-4 text-left transition enabled:hover:border-vp-electric/40 disabled:cursor-not-allowed"
                     >
                       <span className="block text-sm font-semibold">{task.title}</span>
                       <span className="mt-1 block text-xs leading-5 text-vp-muted">
@@ -888,14 +888,14 @@ export function OnboardingWizard({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-vp-border/70 bg-vp-void/40 px-5 py-3 sm:px-6">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-vp-border px-5 py-3 sm:px-6">
           {step === 1 ? (
             <span className="text-xs text-vp-muted">Test the provider before saving.</span>
           ) : (
             <button
               type="button"
               onClick={() => setStep((step - 1) as WizardStep)}
-              className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
+              className="vp-button-ghost cursor-pointer rounded-md px-3 py-2 text-xs"
             >
               Back
             </button>
@@ -905,7 +905,7 @@ export function OnboardingWizard({
               <button
                 type="button"
                 onClick={() => onClose(false, step)}
-                className="vp-button-ghost cursor-pointer rounded-lg px-3 py-2 text-xs"
+                className="vp-button-ghost cursor-pointer rounded-md px-3 py-2 text-xs"
               >
                 Skip for now
               </button>
@@ -915,7 +915,7 @@ export function OnboardingWizard({
                 type="submit"
                 form="wizard-provider-form"
                 disabled={savingProvider || !testResult?.ok}
-                className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
+                className="vp-button-primary cursor-pointer rounded-md px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
               >
                 {savingProvider ? "Saving…" : "Save and continue"}
               </button>
@@ -925,7 +925,7 @@ export function OnboardingWizard({
                 type="button"
                 onClick={() => void continueFromPosture()}
                 disabled={applyingPreset || !presetSelectionReady}
-                className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
+                className="vp-button-primary cursor-pointer rounded-md px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
               >
                 {applyingPreset ? "Applying…" : "Apply and continue"}
               </button>
@@ -934,7 +934,7 @@ export function OnboardingWizard({
               <button
                 type="button"
                 onClick={completeSetup}
-                className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold"
+                className="vp-button-primary cursor-pointer rounded-md px-4 py-2 text-xs font-semibold"
               >
                 Complete setup
               </button>
@@ -943,7 +943,7 @@ export function OnboardingWizard({
               <button
                 type="button"
                 onClick={() => onClose(true, step)}
-                className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold"
+                className="vp-button-primary cursor-pointer rounded-md px-4 py-2 text-xs font-semibold"
               >
                 Finish
               </button>

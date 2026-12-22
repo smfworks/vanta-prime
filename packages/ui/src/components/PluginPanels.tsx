@@ -11,8 +11,8 @@ import {
   type PluginUiPanelContentShape,
   type PluginUiPanelShape,
 } from "../pluginUi.js";
-import { IconPlug, IconRefresh } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
+import { IconRefresh } from "./icons.js";
+import { Button, Card, EmptyState } from "./primitives.js";
 
 function SandboxedPluginFrame({
   panel,
@@ -99,7 +99,7 @@ function SandboxedPluginFrame({
       data-plugin-panel={`${panel.pluginId}:${panel.id}`}
       sandbox={pluginPanelSandbox()}
       src={`${import.meta.env.BASE_URL}${PLUGIN_FRAME_FILE}`}
-      className="w-full rounded-2xl border border-vp-border/70 bg-vp-void"
+      className="w-full rounded-[10px] border border-vp-border bg-vp-void"
       style={{ height }}
     />
   );
@@ -115,44 +115,37 @@ export function PluginPanels({
   onRefresh: () => void;
 }) {
   return (
-    <section id="plugins" className="vp-panel rounded-3xl p-5">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <SectionTitle
-          icon={<IconPlug />}
-          kicker="Extensions"
-          title="Plugins"
-          meta="Sandboxed frames, no gateway token"
-        />
-        <button
-          type="button"
-          className="vp-button-ghost inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs"
-          onClick={onRefresh}
-        >
-          <IconRefresh />
-          Refresh
-        </button>
-      </div>
+    <Card
+      id="plugins"
+      title="Plugins"
+      description="Panels added by installed plugins. Each runs in a sandbox and never sees your gateway token."
+      actions={
+        <Button size="sm" onClick={onRefresh}>
+          <IconRefresh className="h-3.5 w-3.5" /> Refresh
+        </Button>
+      }
+    >
       {panels.length === 0 ? (
-        <p className="text-sm text-vp-muted">No active plugin UI panels.</p>
+        <EmptyState title="No plugin panels">
+          Installed plugins that have their own panel show it here.
+        </EmptyState>
       ) : (
         <div className="space-y-4">
           {panels.map((panel) => (
             <article
               key={`${panel.pluginId}:${panel.id}`}
-              className="rounded-2xl border border-vp-border/60 p-4"
+              className="rounded-[10px] border border-vp-border p-4"
             >
               <div className="mb-3 flex items-baseline justify-between gap-3">
                 <h3 className="text-sm font-semibold text-vp-text">{panel.title}</h3>
-                <span className="text-xs text-vp-muted">
-                  {panel.pluginId}
-                </span>
+                <span className="text-xs text-vp-muted">{panel.pluginId}</span>
               </div>
               <SandboxedPluginFrame panel={panel} client={client} />
             </article>
           ))}
         </div>
       )}
-    </section>
+    </Card>
   );
 }
 

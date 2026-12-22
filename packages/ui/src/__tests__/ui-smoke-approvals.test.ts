@@ -261,7 +261,7 @@ describe.skipIf(!SMOKE_ENABLED)("Approvals and permissions", () => {
     await current.getByText("Current: Locked down").waitFor();
 
     // Every control has a name that says what it governs.
-    const groups = page.getByRole("radiogroup");
+    const groups = page.locator("#capabilities").getByRole("radiogroup");
     expect(await groups.count()).toBe(17);
     for (const group of await groups.all()) {
       expect(await group.getAttribute("aria-label")).toMatch(/^Permission for \S/);
@@ -409,10 +409,10 @@ describe.skipIf(!SMOKE_ENABLED)("Approvals and permissions", () => {
     });
     await signIn(page);
 
-    await page.locator("#subagents").getByRole("button", { name: "Kill", exact: true }).click();
+    await page.locator("#subagents").getByRole("button", { name: "Stop Reviewer", exact: true }).click();
     await confirmDialog(page, "Stop this subagent?", "Cancel");
     expect(sent).not.toContain("subagent.kill");
-    await page.locator("#subagents").getByRole("button", { name: "Kill", exact: true }).click();
+    await page.locator("#subagents").getByRole("button", { name: "Stop Reviewer", exact: true }).click();
     await confirmDialog(page, "Stop this subagent?", "Stop subagent");
     await expect.poll(() => sent).toContain("subagent.kill");
 

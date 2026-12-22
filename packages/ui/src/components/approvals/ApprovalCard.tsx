@@ -12,6 +12,7 @@ import {
 import { closedLabel } from "../../approvalQueue.js";
 import { areaHref, isRoutableSessionId } from "../../router.js";
 import type { ApprovalRecord } from "../../types.js";
+import { IconAlert } from "../icons.js";
 import { Badge, Button } from "../primitives.js";
 import { DiffView } from "../ui/DiffView.js";
 
@@ -110,6 +111,8 @@ export function ApprovalCard({
 
   return (
     <article
+      // J and K move focus here. Answering still takes a separate button press.
+      tabIndex={-1}
       data-approval={approval.id}
       data-approval-state={state}
       aria-labelledby={titleId}
@@ -126,7 +129,10 @@ export function ApprovalCard({
         .
       </h3>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge tone={approval.riskLevel === "high" ? "danger" : "attention"}>
+        <Badge
+          tone={approval.riskLevel === "high" ? "danger" : "attention"}
+          icon={<IconAlert className="h-3 w-3 shrink-0" />}
+        >
           {approval.riskLevel === "high" ? "High risk" : "Medium risk"}
         </Badge>
         <span className="font-mono text-xs break-all text-vp-muted">
@@ -172,8 +178,7 @@ export function ApprovalCard({
         </p>
         <Button
           disabled={locked}
-          className="disabled:opacity-50"
-          aria-describedby={titleId}
+                    aria-describedby={titleId}
           onClick={() => onRespond(approval.id, false)}
         >
           Deny

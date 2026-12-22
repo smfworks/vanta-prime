@@ -1,13 +1,42 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { ConnectionSnapshot } from "../connectionState.js";
-import { areaById, viewBadge, type NavCounts } from "../consoleNav.js";
+import { isModalOpen } from "../commands.js";
+import { areaById, viewBadge, viewById, type NavCounts } from "../consoleNav.js";
 import { formatRoute, type Route } from "../router.js";
 import type { ApprovalRecord } from "../types.js";
 import { ApprovalBanner } from "./ApprovalBanner.js";
-import { ConsoleHeader } from "./ConsoleHeader.js";
+import { ConsoleHeader, PAGE_TITLE_ID } from "./ConsoleHeader.js";
 import { BottomBar, LeftRail } from "./LeftRail.js";
 import { viewIcon } from "./navIcons.js";
 import { Badge, Button } from "./primitives.js";
+import { nextTabIndex } from "./ui/Tabs.js";
+
+/** These are links, so arrow keys only move focus and Enter opens the view. */
+function moveAlongLinks(event: KeyboardEvent<HTMLElement>): void {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const links = [...event.currentTarget.querySelectorAll<HTMLElement>("a")];
+  const next = nextTabIndex(
+    event.key,
+    links.indexOf(document.activeElement as HTMLElement),
+    links.length
+  );
+  if (next === null) return;
+  event.preventDefault();
+  links[next]?.focus();
+}
+
+/** Moves focus to the page title after a route change, but not on the first page. */
+function useTitleFocus(route: Route): void {
+  const page = `${route.area}/${route.view}`;
+  const shown = useRef(page);
+  useLayoutEffect(() => {
+    if (shown.current === page) return;
+    shown.current = page;
+    // A link to one permission focuses that control instead.
+    if (route.capability || isModalOpen(document)) return;
+    document.getElementById(PAGE_TITLE_ID)?.focus({ preventScroll: true });
+  }, [page, route.capability]);
+}
 
 function ReconnectingBar({
   gateway,
@@ -46,12 +75,15 @@ export function AppShell({
   connection,
   gateway,
   version,
+  modifier,
   integrityBanner,
   approvals,
   regulatoryOn,
   regulatoryReady,
   onToggleRegulatory,
   onOpenWizard,
+  onOpenPalette,
+  onOpenHelp,
   onSignOut,
   onRetryConnection,
   children,
@@ -62,17 +94,22 @@ export function AppShell({
   connection: ConnectionSnapshot;
   gateway: string;
   version: string;
+  /** "Ctrl" or "⌘", depending on the keyboard. */
+  modifier: string;
   integrityBanner: ReactNode;
   approvals: ApprovalRecord[];
   regulatoryOn: boolean;
   regulatoryReady: boolean;
   onToggleRegulatory: () => void;
   onOpenWizard: () => void;
+  onOpenPalette: () => void;
+  onOpenHelp: () => void;
   onSignOut: () => void;
   onRetryConnection: () => void;
   children: ReactNode;
 }) {
   const area = areaById(route.area)!;
+  useTitleFocus(route);
   // Chat and Approvals show the full approval card, so they skip the banner.
   const showsApprovalCard = route.area === "chat" || route.view === "approvals";
 
@@ -84,17 +121,26 @@ export function AppShell({
           ? `${counts.approvals} approval${counts.approvals === 1 ? "" : "s"} waiting`
           : ""}
       </p>
-      <LeftRail active={route.area} sessionId={sessionId} counts={counts} version={version} />
+      <LeftRail
+        active={route.area}
+        sessionId={sessionId}
+        counts={counts}
+        version={version}
+        onOpenHelp={onOpenHelp}
+      />
       <div className="flex min-w-0 flex-1 flex-col pb-16 lg:pb-0">
         <div className="sticky top-0 z-30">
           {integrityBanner}
           <ConsoleHeader
             title={area.label}
+            view={area.views.length > 1 ? (viewById(area.id, route.view)?.label ?? null) : null}
+            modifier={modifier}
             phase={connection.phase}
             regulatoryOn={regulatoryOn}
             regulatoryReady={regulatoryReady}
             onToggleRegulatory={onToggleRegulatory}
             onOpenWizard={onOpenWizard}
+            onOpenPalette={onOpenPalette}
             onSignOut={onSignOut}
           />
           {/* Opaque backing, so content never shows through the tinted bars. */}
@@ -113,6 +159,7 @@ export function AppShell({
         {area.views.length > 1 ? (
           <nav
             aria-label={`${area.label} views`}
+            onKeyDown={moveAlongLinks}
             className="border-b border-vp-border px-4 sm:px-6"
           >
             <div className="vp-scroll mx-auto flex max-w-[1352px] gap-1 overflow-x-auto py-2">
@@ -126,15 +173,13 @@ export function AppShell({
                     aria-current={selected ? "page" : undefined}
                     data-view-link={view.id}
                     className={`inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium ${
-                      selected
-                        ? "bg-vp-elevated text-vp-text"
-                        : "text-vp-muted hover:text-vp-text"
+                      selected ? "bg-vp-fill text-vp-text" : "text-vp-muted hover:text-vp-text"
                     }`}
                   >
                     {viewIcon(view.id)}
                     {view.label}
                     {badge ? (
-                      <Badge tone={badge.tone} title={badge.label}>
+                      <Badge tone={badge.tone} title={badge.label} icon={null}>
                         <span aria-hidden="true">{badge.count}</span>
                         <span className="sr-only">{badge.label}</span>
                       </Badge>

@@ -109,7 +109,7 @@ export const MessageTurn = memo(function MessageTurn({
       {turn.user ? (
         <article
           data-message-role="user"
-          className="rounded-[10px] border border-vp-border bg-vp-elevated px-4 py-3"
+          className="rounded-[10px] border border-vp-border bg-vp-fill px-4 py-3"
         >
           <div className="flex items-center gap-2 text-xs text-vp-muted">
             <span className="font-semibold text-vp-text">You</span>

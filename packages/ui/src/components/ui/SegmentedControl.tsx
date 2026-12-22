@@ -52,7 +52,7 @@ export function SegmentedControl<T extends string>({
             }}
             className={`cursor-pointer rounded px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed ${
               selected
-                ? "bg-vp-elevated text-vp-text shadow-[inset_0_0_0_1px_var(--vp-accent)]"
+                ? "bg-vp-fill text-vp-text shadow-[inset_0_0_0_1px_var(--vp-accent)]"
                 : "text-vp-muted hover:text-vp-text"
             }`}
           >

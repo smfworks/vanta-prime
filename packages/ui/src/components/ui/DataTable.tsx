@@ -45,7 +45,7 @@ export function DataTable<Row>({
     return (
       <div role="status" aria-label={`Loading ${label}`} className="space-y-2 p-4">
         {[0, 1, 2, 3].map((index) => (
-          <div key={index} className="vp-pulse h-9 rounded-md bg-vp-elevated" />
+          <div key={index} className="vp-pulse h-9 rounded-md bg-vp-fill" />
         ))}
       </div>
     );
@@ -112,7 +112,7 @@ export function DataTable<Row>({
               onKeyDown={(event) => onKeyDown(event, row, index)}
               onClick={() => onSelect(row)}
               className={`cursor-pointer scroll-mt-9 border-b border-vp-border/60 align-top focus-visible:outline-offset-[-2px] ${
-                key === selectedKey ? "bg-vp-elevated" : "hover:bg-vp-elevated/60"
+                key === selectedKey ? "bg-vp-fill" : "hover:bg-vp-fill/60"
               }`}
             >
               {columns.map((column) => (
