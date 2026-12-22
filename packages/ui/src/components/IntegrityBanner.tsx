@@ -1,31 +1,36 @@
-import type { IntegrityLockdownShape } from "../types.js";
+import { useState } from "react";
+import { RecoveryGuide, type RecoveryProps } from "./activity/RecoveryGuide.js";
+import { IconAlert } from "./icons.js";
+import { Button } from "./primitives.js";
 
-export function IntegrityBanner({ lockdown }: { lockdown: IntegrityLockdownShape }) {
+/** Shown in every area while the gateway is locked down. */
+export function IntegrityBanner(props: RecoveryProps) {
+  const [open, setOpen] = useState(false);
+  const { lockdown } = props;
   if (!lockdown.active) return null;
+  const reason = lockdown.reason.replace(/\.$/, "") || "An integrity check failed";
   return (
-    <div
-      role="alert"
-      className="border-b-4 border-vp-block bg-vp-block px-4 py-3 text-vp-void"
-    >
-      <div className="mx-auto flex max-w-[1640px] flex-col gap-1 sm:px-2">
-        <p className="font-mono text-sm font-black">
-          INTEGRITY LOCKDOWN
-        </p>
-        <p className="text-sm font-semibold">
-          {lockdown.reason || "Audit or validated-source integrity verification failed."}
-        </p>
-        <p className="text-xs">
-          {lockdown.detectedAt
-            ? `Detected ${lockdown.detectedAt}`
-            : "Detection time unavailable"}
-          {typeof lockdown.auditBrokenAtId === "number"
-            ? ` · Broken audit id ${lockdown.auditBrokenAtId}`
-            : ""}
-          {lockdown.badSourceIds && lockdown.badSourceIds.length > 0
-            ? ` · Bad source ids ${lockdown.badSourceIds.join(", ")}`
-            : ""}
-        </p>
+    // Opaque backing, because the bar is sticky and content scrolls under it.
+    <div className="bg-vp-void">
+      <div role="alert" className="border-b-2 border-vp-block bg-vp-block/10 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-[1352px] flex-wrap items-center justify-between gap-3 text-sm">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <span className="mt-1 text-vp-block">
+              <IconAlert />
+            </span>
+            <div className="min-w-0">
+              <p className="font-semibold text-vp-block">Integrity lockdown</p>
+              <p className="break-words">
+                {reason}. The agent is paused and changes are blocked.
+              </p>
+            </div>
+          </div>
+          <Button size="sm" onClick={() => setOpen(true)}>
+            Recovery steps
+          </Button>
+        </div>
       </div>
+      {open ? <RecoveryGuide {...props} onClose={() => setOpen(false)} /> : null}
     </div>
   );
 }

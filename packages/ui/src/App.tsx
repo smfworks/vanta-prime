@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { GatewayClient } from "./rpcClient.js";
 import {
@@ -86,6 +86,12 @@ import { CapabilitiesPanel } from "./components/CapabilitiesPanel.js";
 import { ConnectionGate } from "./components/ConnectionGate.js";
 import { ConnectionPanel } from "./components/ConnectionPanel.js";
 import { CronPanel } from "./components/CronPanel.js";
+import type { AuditSource } from "./components/activity/AuditExplorer.js";
+import { NamedItem, restoreRequest } from "./components/activity/confirmations.js";
+import type { PipelineActions } from "./components/activity/ImprovementPipeline.js";
+import { IntegrityBanner } from "./components/IntegrityBanner.js";
+import type { AuditCheck, AuditPage } from "./auditUi.js";
+import { RECOVERY_METHODS, restoreBlockedReason } from "./recoveryUi.js";
 import { ImproveBanner } from "./components/ImproveBanner.js";
 import { ImprovePanel } from "./components/ImprovePanel.js";
 import { WorkflowsVcsPanel } from "./components/WorkflowsVcsPanel.js";
@@ -129,7 +135,7 @@ import type {
   ImproveEvidenceRow,
   ImproveLessonRecord,
   ImprovePromotionRecord,
-  ImprovePromotionView,
+  ImproveProbeRecord,
 } from "./improveUi.js";
 import {
   parseWorkflowInputs,
@@ -149,12 +155,14 @@ import type {
   SchedulerReceiptView,
   SchedulerRunView,
 } from "./phase6Ui.js";
+import { loadTimeline } from "./phase7Ui.js";
 import type {
   AgentMessageView,
   AgentProfileView,
   ImportedSkillView,
   IndexVerificationView,
   RoutingRuleView,
+  RunTimelineView,
   TimelineSpanView,
   TrustedIndexKeyView,
   UsageSummaryView,
@@ -229,7 +237,6 @@ export function App() {
   const [meta, setMeta] = useState<CapMeta[]>([]);
   const [settings, setSettings] = useState<SettingsShape | null>(null);
   const [sources, setSources] = useState<SourceShape[]>([]);
-  const [audit, setAudit] = useState<AuditShape[]>([]);
   const [jobs, setJobs] = useState<CronShape[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotShape[]>([]);
   const [subagents, setSubagents] = useState<SubagentShape[]>([]);
@@ -244,8 +251,11 @@ export function App() {
     reason: "",
     detectedAt: "",
   });
+  const [integrityStatus, setIntegrityStatus] = useState<IntegrityStatusShape | null>(null);
+  /** Counts connections, so views with live data know when to catch up. */
+  const [connectionEpoch, setConnectionEpoch] = useState(0);
+  const auditListeners = useRef(new Set<(event: AuditShape) => void>());
   const [chat, dispatchChat] = useReducer(chatReducer, EMPTY_CHAT);
-  const [auditCheck, setAuditCheck] = useState<string>("");
   const [sessionId, setSessionId] = useState<string>(
     () => parseRoute(window.location.hash).sessionId ?? readStoredSessionId()
   );
@@ -286,7 +296,6 @@ export function App() {
   const [improveCandidates, setImproveCandidates] = useState<ImproveCandidateRecord[]>([]);
   const [improvePromotions, setImprovePromotions] = useState<ImprovePromotionRecord[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState<ImproveCandidateView | null>(null);
-  const [selectedPromotion, setSelectedPromotion] = useState<ImprovePromotionView | null>(null);
   const [selectedEvidence, setSelectedEvidence] = useState<ImproveEvidenceRow | null>(null);
   const [selectedLesson, setSelectedLesson] = useState<ImproveLessonRecord | null>(null);
   const [improveBusy, setImproveBusy] = useState(false);
@@ -343,9 +352,19 @@ export function App() {
   const sessionIdRef = useRef(sessionId);
   const transcriptRequests = useRef(new Map<string, number>());
 
+  const subscribeAudit = useCallback((listener: (event: AuditShape) => void) => {
+    auditListeners.current.add(listener);
+    return () => void auditListeners.current.delete(listener);
+  }, []);
+
   function requireClient(): GatewayClient {
     if (!clientRef.current) throw new Error("The gateway is not connected.");
     return clientRef.current;
+  }
+
+  function applyIntegrity(status: IntegrityStatusShape): void {
+    setIntegrityStatus(status);
+    if (status.lockdown) setIntegrityLockdown(status.lockdown);
   }
 
   async function loadTranscript(wanted: string): Promise<void> {
@@ -369,8 +388,7 @@ export function App() {
       }
     },
     integrity: async () => {
-      const res = await requireClient().request<IntegrityStatusShape>("integrity.status");
-      if (res.lockdown) setIntegrityLockdown(res.lockdown);
+      applyIntegrity(await requireClient().request<IntegrityStatusShape>("integrity.status"));
     },
     capabilities: async () => {
       const client = requireClient();
@@ -395,12 +413,6 @@ export function App() {
       setSessions(res.sessions);
     },
     transcript: () => loadTranscript(sessionIdRef.current),
-    audit: async () => {
-      const res = await requireClient().request<{ events: AuditShape[] }>("audit.tail", {
-        limit: 50,
-      });
-      setAudit(res.events);
-    },
     improve: async () => {
       const client = requireClient();
       await settleAll([
@@ -430,9 +442,13 @@ export function App() {
         client
           .request<{ messages: AgentMessageView[] }>("agents.messages.list")
           .then((res) => setAgentMessages(res.messages ?? [])),
-        client
-          .request<{ spans: TimelineSpanView[] }>("observability.timeline.list")
-          .then((res) => setTimelineSpans(res.spans ?? [])),
+        loadTimeline(async (params) => {
+          const res = await client.request<{ spans: TimelineSpanView[] }>(
+            "observability.timeline.list",
+            params
+          );
+          return res.spans ?? [];
+        }).then(setTimelineSpans),
         client.request<UsageSummaryView>("observability.usage.summary").then(setUsageSummary),
       ]);
     },
@@ -590,7 +606,6 @@ export function App() {
   }
 
   const refreshSessions = () => load("sessions");
-  const refreshAudit = () => load("audit");
   const refreshSkills = () => load("skills");
   const refreshSnapshots = () => load("snapshots");
   const refreshSubagents = () => load("subagents");
@@ -662,6 +677,7 @@ export function App() {
     setMeta([]);
     setApprovalItems([]);
     setIntegrityLockdown({ active: false, reason: "", detectedAt: "" });
+    setIntegrityStatus(null);
     setSources([]);
     setJobs([]);
     setSessions([]);
@@ -688,6 +704,7 @@ export function App() {
         persistSessionId(sessionIdRef.current);
         setGateError(null);
         setOpened(true);
+        setConnectionEpoch((count) => count + 1);
         void loadVersion();
         for (const key of PANEL_LOAD_KEYS) void load(key);
       },
@@ -728,6 +745,9 @@ export function App() {
           setInvalidSkills(params.invalidSkills as InvalidSkillShape[]);
         }
       }
+      if (event === "audit.appended" && params.entry) {
+        for (const listener of auditListeners.current) listener(params.entry as AuditShape);
+      }
       if (event === "snapshot.taken" && params.snapshot) {
         const next = params.snapshot as SnapshotShape;
         setSnapshots((prev) => [next, ...prev.filter((item) => item.id !== next.id)]);
@@ -752,6 +772,8 @@ export function App() {
         }
       }
       if (event === "integrity.lockdown") {
+        // The event names the cause; the status adds which checks failed.
+        void load("integrity");
         const next = (params.lockdown ?? params) as IntegrityLockdownShape;
         if (next && typeof next === "object") {
           setIntegrityLockdown({
@@ -863,7 +885,6 @@ export function App() {
     if (recordSetup(completed, step).status === "skipped") {
       notify("success", "Setup skipped for now. Resume it any time in Settings, under Connection.");
     }
-    void refreshAudit();
     void load("onboarding");
   }
 
@@ -931,7 +952,6 @@ export function App() {
         await refreshSubagents();
       }
       notify("success", `Kill requested for subagent ${id}.`);
-      await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Subagent kill failed");
     }
@@ -963,7 +983,6 @@ export function App() {
       });
       await refreshSubagents();
       notify("success", "Kill requested for all active subagents.");
-      await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Subagent kill-all failed");
     }
@@ -1049,8 +1068,7 @@ export function App() {
         notify("success", `Saved skill ${name}.`);
         await refreshSkills();
         await refreshSnapshots();
-        await refreshAudit();
-        try {
+          try {
           const view = await clientRef.current?.request<SkillViewShape>("skills.get", {
             name,
           });
@@ -1079,19 +1097,23 @@ export function App() {
   }
 
   function confirmRestoreSnapshot(snapshotId: string): void {
-    const path = snapshots.find((item) => item.id === snapshotId)?.path ?? snapshotId;
-    setConfirmRequest({
-      title: "Restore this snapshot?",
-      body: `${path} goes back to its content before the recorded change. Its current content is replaced.`,
-      confirmLabel: "Restore",
-      onConfirm: () => void restoreSnapshot(snapshotId),
-    });
+    const snapshot = snapshots.find((item) => item.id === snapshotId);
+    if (!snapshot) return;
+    setConfirmRequest(restoreRequest(snapshot, () => void restoreSnapshot(snapshotId)));
+  }
+
+  async function recheckIntegrity(): Promise<void> {
+    try {
+      applyIntegrity(await requireClient().request<IntegrityStatusShape>(RECOVERY_METHODS.recheck));
+    } catch (err: unknown) {
+      notify("error", err instanceof Error ? err.message : "The integrity check could not run");
+    }
   }
 
   async function restoreSnapshot(snapshotId: string): Promise<void> {
     try {
       const result = await clientRef.current?.request<RestoreResult>(
-        "snapshot.restore",
+        RECOVERY_METHODS.restore,
         { snapshotId }
       );
       if (!result) return;
@@ -1104,7 +1126,6 @@ export function App() {
         );
       }
       await refreshSnapshots();
-      await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Snapshot restore failed");
     }
@@ -1117,7 +1138,6 @@ export function App() {
         ...modePatch(mode),
       });
       if (res.settings) setSettings(res.settings);
-      await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Capability update failed");
     }
@@ -1153,7 +1173,6 @@ export function App() {
     try {
       setSettings(await requireClient().request<SettingsShape>("settings.update", patch));
       notify("success", done);
-      await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : failed);
     }
@@ -1253,7 +1272,6 @@ export function App() {
     // The gateway may have saved part of the turn even when it failed.
     await reload();
     await refreshSessions();
-    await refreshAudit();
   }
 
   async function startPersistentRun(event: FormEvent): Promise<void> {
@@ -1503,7 +1521,6 @@ export function App() {
       }>("approval.respond", { id, approved });
       setApprovalItems((prev) => closeApproval(prev, id, res.approval.status ?? "closed"));
       notify("success", approved ? "Approved once." : "Denied. Nothing ran.");
-      await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Your answer could not be sent");
       // The request may have expired or been answered elsewhere, so ask the gateway.
@@ -1522,37 +1539,11 @@ export function App() {
       );
       if (view) {
         setSelectedCandidate(view);
-        setSelectedPromotion(null);
       }
     } catch (err: unknown) {
       notify(
         "error",
         err instanceof Error ? err.message : "Unable to load candidate"
-      );
-    }
-  }
-
-  async function inspectImprovePromotion(promotionId: string): Promise<void> {
-    try {
-      const view = await clientRef.current?.request<ImprovePromotionView>(
-        "improve.promotions.get",
-        { promotionId }
-      );
-      if (view) {
-        setSelectedPromotion(view);
-        if (view.candidate) {
-          setSelectedCandidate({
-            candidate: view.candidate,
-            diffPreview: view.diffPreview,
-            probe: view.probe,
-            gates: view.gates,
-          });
-        }
-      }
-    } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to load promotion"
       );
     }
   }
@@ -1586,76 +1577,110 @@ export function App() {
     }
   }
 
-  async function approveImproveCandidate(candidateId: string): Promise<void> {
+  /** Runs one improvement step. The lists reload even on failure, since a step may half succeed. */
+  async function improveStep(run: () => Promise<string>, fallback: string): Promise<void> {
     setImproveBusy(true);
     try {
-      await clientRef.current?.request("improve.promotions.promote", {
-        candidateId,
-        approvedBy: "operator",
-      });
-      notify("success", `Approved candidate ${candidateId} into shadow mode.`);
-      await refreshImprove();
-      await inspectImproveCandidate(candidateId);
+      notify("success", await run());
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Promotion approval failed"
-      );
+      notify("error", err instanceof Error ? err.message : fallback);
     } finally {
+      await refreshImprove();
       setImproveBusy(false);
     }
   }
 
-  async function rejectImproveCandidate(candidateId: string): Promise<void> {
-    setImproveBusy(true);
-    try {
-      await clientRef.current?.request("improve.candidates.reject", {
-        candidateId,
-        reason: "rejected by operator",
+  const improveActions: PipelineActions = {
+    onProbe: (candidateId) =>
+      void improveStep(async () => {
+        const { candidate, probe } = await requireClient().request<{
+          candidate: ImproveCandidateRecord;
+          probe: ImproveProbeRecord;
+        }>("improve.candidates.probe", { candidateId });
+        if (candidate.status !== "probed") {
+          throw new Error(
+            `The probe ended as "${probe.status}" with ${probe.regressions} regression(s), so the proposal was rejected. No files were changed.`
+          );
+        }
+        return "The probe passed. The change is ready for your approval.";
+      }, "The probe could not run"),
+    onApprove: (candidateId) => {
+      const path = improveCandidates.find((item) => item.candidateId === candidateId)?.targetPath;
+      setConfirmRequest({
+        title: "Approve this improvement?",
+        body: `${path ?? "The target file"} changes now, and the improvement starts its shadow trial. You can roll it back at any time.`,
+        details: <NamedItem label="Candidate" id={candidateId} />,
+        confirmLabel: "Approve",
+        tone: "primary",
+        onConfirm: () =>
+          void improveStep(async () => {
+            await requireClient().request("improve.promotions.promote", {
+              candidateId,
+              approvedBy: "operator",
+            });
+            return "Approved. The improvement is now in shadow.";
+          }, "The approval failed"),
       });
-      notify("success", `Rejected candidate ${candidateId}.`);
-      await refreshImprove();
-      await inspectImproveCandidate(candidateId);
-    } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Candidate reject failed"
-      );
-    } finally {
-      setImproveBusy(false);
-    }
-  }
-
-  function confirmRollbackPromotion(promotionId: string): void {
-    const path = improvePromotions.find((item) => item.promotionId === promotionId)?.targetPath;
-    setConfirmRequest({
-      title: "Roll back this improvement?",
-      body: `${path ?? promotionId} goes back to its content before the improvement was approved.`,
-      confirmLabel: "Roll back",
-      onConfirm: () => void rollbackImprovePromotion(promotionId),
-    });
-  }
-
-  async function rollbackImprovePromotion(promotionId: string): Promise<void> {
-    setImproveBusy(true);
-    try {
-      await clientRef.current?.request("improve.promotions.rollback", {
-        promotionId,
-        reason: "manual operator rollback",
-        requestedBy: "operator",
+    },
+    onReject: (candidateId) => {
+      const path = improveCandidates.find((item) => item.candidateId === candidateId)?.targetPath;
+      setConfirmRequest({
+        title: "Reject this improvement?",
+        body: `The proposed change to ${path ?? "its target"} is closed for good. No files change.`,
+        details: <NamedItem label="Candidate" id={candidateId} />,
+        confirmLabel: "Reject",
+        onConfirm: () =>
+          void improveStep(async () => {
+            await requireClient().request("improve.candidates.reject", {
+              candidateId,
+              reason: "rejected by operator",
+            });
+            return "Rejected. No files were changed.";
+          }, "The rejection failed"),
       });
-      notify("success", `Rolled back promotion ${promotionId}.`);
-      await refreshImprove();
-      await inspectImprovePromotion(promotionId);
-    } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Promotion rollback failed"
-      );
-    } finally {
-      setImproveBusy(false);
-    }
-  }
+    },
+    onRecordRun: (promotionId) => {
+      const promotion = improvePromotions.find((item) => item.promotionId === promotionId);
+      if (!promotion) return;
+      const { successCount, requiredRuns } = promotion.shadow;
+      const last = successCount + 1 >= requiredRuns;
+      setConfirmRequest({
+        title: last ? "Activate this improvement?" : "Record a clean run?",
+        body: `Confirm that ${promotion.targetPath} worked as intended since the last run. This is clean run ${successCount + 1} of ${requiredRuns}${last ? ", and ends the trial" : ""}.`,
+        details: <NamedItem label="Promotion" id={promotionId} />,
+        confirmLabel: last ? "Activate" : "Record",
+        tone: "primary",
+        onConfirm: () =>
+          void improveStep(async () => {
+            await requireClient().request("improve.promotions.recordOutcome", {
+              promotionId,
+              passed: true,
+            });
+            return last ? "The improvement is active." : "Clean run recorded.";
+          }, "The run could not be recorded"),
+      });
+    },
+    onRollback: (promotionId) => {
+      const promotion = improvePromotions.find((item) => item.promotionId === promotionId);
+      setConfirmRequest({
+        title: "Roll back this improvement?",
+        body: `${promotion?.targetPath ?? promotionId} goes back to its content before the improvement was approved. Later edits to it are replaced too.`,
+        details: (
+          <NamedItem label="Candidate" id={promotion?.candidateId ?? promotionId} />
+        ),
+        confirmLabel: "Roll back",
+        onConfirm: () =>
+          void improveStep(async () => {
+            await requireClient().request(RECOVERY_METHODS.rollback, {
+              promotionId,
+              reason: "manual operator rollback",
+              requestedBy: "operator",
+            });
+            return "Rolled back. The earlier content is in place.";
+          }, "The rollback failed"),
+      });
+    },
+  };
 
   const selectedWorkflow =
     discoveredWorkflows.find((item) => item.path === selectedWorkflowPath) ?? null;
@@ -1823,24 +1848,16 @@ export function App() {
     }
   }
 
-  async function verifyAudit(): Promise<void> {
-    try {
-      const res = await clientRef.current?.request<{
-        ok: boolean;
-        count: number;
-        brokenAt?: number;
-      }>("audit.verify");
-      if (res) {
-        setAuditCheck(
-          res.ok
-            ? `Audit chain OK — ${res.count} events verified.`
-            : `Audit chain BROKEN at event ${String(res.brokenAt)}.`
-        );
-      }
-    } catch (err: unknown) {
-      setAuditCheck(err instanceof Error ? err.message : "Audit verify failed");
-    }
-  }
+  const auditSource = useMemo<AuditSource>(
+    () => ({
+      query: (params) => requireClient().request<AuditPage>("audit.query", params),
+      verify: () => requireClient().request<AuditCheck>("audit.verify"),
+      subscribe: subscribeAudit,
+      epoch: connectionEpoch,
+    }),
+    [connectionEpoch]
+  );
+
   if (!opened) {
     return (
       <>
@@ -1896,6 +1913,7 @@ export function App() {
       turn.steps.map((step) => (step.state === "waiting" ? step.approvalId : undefined))
     )
   );
+  const restoreBlocked = restoreBlockedReason(integrityLockdown, integrityStatus);
   const approvalsElsewhere = approvals.filter((item) => !inlineIds.has(item.id));
 
   function renderView(): ReactNode {
@@ -1994,45 +2012,26 @@ export function App() {
           />
         );
       case "audit":
-        return slot(
-          "audit",
-          <AuditPanel
-            audit={audit}
-            auditCheck={auditCheck}
-            onVerify={() => void verifyAudit()}
-            onRefresh={() => void refreshAudit()}
-          />
-        );
+        return <AuditPanel source={auditSource} />;
       case "improve":
         return slot(
           "improve",
-          <>
-            <ImproveBanner
-              lockdown={integrityLockdown}
-              promotions={improvePromotions}
-              onRollback={confirmRollbackPromotion}
-            />
-            <ImprovePanel
-              lockdownActive={integrityLockdown.active}
-              evidence={improveEvidence}
-              lessons={improveLessons}
-              candidates={improveCandidates}
-              promotions={improvePromotions}
-              selectedCandidate={selectedCandidate}
-              selectedPromotion={selectedPromotion}
-              selectedEvidence={selectedEvidence}
-              selectedLesson={selectedLesson}
-              busy={improveBusy}
-              onRefresh={() => void refreshImprove()}
-              onSelectCandidate={(candidateId) => void inspectImproveCandidate(candidateId)}
-              onSelectPromotion={(promotionId) => void inspectImprovePromotion(promotionId)}
-              onSelectEvidence={(evidenceId) => void inspectImproveEvidence(evidenceId)}
-              onSelectLesson={(lessonId) => void inspectImproveLesson(lessonId)}
-              onApprove={(candidateId) => void approveImproveCandidate(candidateId)}
-              onReject={(candidateId) => void rejectImproveCandidate(candidateId)}
-              onRollback={(promotionId) => confirmRollbackPromotion(promotionId)}
-            />
-          </>
+          <ImprovePanel
+            lockdown={{ active: integrityLockdown.active, restoreBlocked }}
+            evidence={improveEvidence}
+            lessons={improveLessons}
+            candidates={improveCandidates}
+            promotions={improvePromotions}
+            selectedCandidate={selectedCandidate}
+            selectedEvidence={selectedEvidence}
+            selectedLesson={selectedLesson}
+            busy={improveBusy}
+            onRefresh={() => void refreshImprove()}
+            onSelectCandidate={(candidateId) => void inspectImproveCandidate(candidateId)}
+            onSelectEvidence={(evidenceId) => void inspectImproveEvidence(evidenceId)}
+            onSelectLesson={(lessonId) => void inspectImproveLesson(lessonId)}
+            actions={improveActions}
+          />
         );
       case "observability":
         return slot(
@@ -2041,6 +2040,9 @@ export function App() {
             spans={timelineSpans}
             summary={usageSummary}
             onRefresh={() => void load("agents")}
+            onLoadRun={(runId) =>
+              requireClient().request<RunTimelineView>("observability.timeline.getRun", { runId })
+            }
           />
         );
       case "snapshots":
@@ -2049,7 +2051,8 @@ export function App() {
           <SnapshotsPanel
             snapshots={snapshots}
             onRefresh={() => void refreshSnapshots()}
-            onRestore={(id) => confirmRestoreSnapshot(id)}
+            restoreBlocked={restoreBlocked}
+            onRestore={confirmRestoreSnapshot}
           />
         );
       case "schedules":
@@ -2329,7 +2332,17 @@ export function App() {
         connection={connection}
         gateway={gateway}
         version={version}
-        lockdown={integrityLockdown}
+        integrityBanner={
+          <IntegrityBanner
+            lockdown={integrityLockdown}
+            status={integrityStatus}
+            snapshots={snapshots}
+            promotions={improvePromotions}
+            onRecheck={recheckIntegrity}
+            onRestore={confirmRestoreSnapshot}
+            onRollback={improveActions.onRollback}
+          />
+        }
         approvals={approvals}
         regulatoryOn={regulatoryOn}
         regulatoryReady={settings !== null && online}
@@ -2349,6 +2362,9 @@ export function App() {
             />
           ) : null
         )}
+        {route.area === "activity" && route.view !== "improve" ? (
+          <ImproveBanner promotions={improvePromotions} />
+        ) : null}
         {renderView()}
       </AppShell>
       {wizardOpen ? (

@@ -1,59 +1,29 @@
-import type { IntegrityLockdownShape } from "../types.js";
 import type { ImprovePromotionRecord } from "../improveUi.js";
 
-export function ImproveBanner({
-  lockdown,
-  promotions,
-  onRollback,
-}: {
-  lockdown: IntegrityLockdownShape;
-  promotions: ImprovePromotionRecord[];
-  onRollback: (promotionId: string) => void;
-}) {
+/** A one-line pointer to improvements that are live on trial. */
+export function ImproveBanner({ promotions }: { promotions: ImprovePromotionRecord[] }) {
   const shadow = promotions.filter((item) => item.status === "shadow");
-  if (!lockdown.active && shadow.length === 0) return null;
-
+  if (shadow.length === 0) return null;
   return (
-    <div className="space-y-2">
-      {lockdown.active ? (
-        <div
-          role="status"
-          data-improve-lockdown="active"
-          className="rounded-xl border border-vp-block/50 bg-vp-block/10 px-4 py-3"
-        >
-          <p className="text-xs font-semibold text-vp-block">
-            Integrity lockdown blocks probes and promotions
-          </p>
-          <p className="mt-1 text-xs text-vp-muted">
-            {lockdown.reason || "Audit or validated-source integrity verification failed."}{" "}
-            Read-only evidence, lessons, and promotion inspection remain available.
-          </p>
-        </div>
-      ) : null}
-      {shadow.map((item) => (
-        <div
-          key={item.promotionId}
-          data-improve-shadow={item.promotionId}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-vp-warn/40 bg-vp-warn/10 px-4 py-3"
-        >
-          <div>
-            <p className="text-xs font-semibold text-vp-warn">
-              Shadow / canary active
-            </p>
-            <p className="mt-1 text-xs text-vp-muted">
-              {item.promotionId} · {item.targetPath} · {item.shadow.successCount}/
-              {item.shadow.requiredRuns} clean shadow runs
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onRollback(item.promotionId)}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-block"
-          >
-            Rollback
-          </button>
-        </div>
-      ))}
+    <div
+      role="status"
+      data-improve-banner={shadow.length}
+      className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-vp-border bg-vp-surface px-4 py-3 text-sm"
+    >
+      <p className="min-w-0 [overflow-wrap:anywhere]">
+        <span className="font-semibold">
+          {shadow.length === 1
+            ? "1 improvement is on trial."
+            : `${shadow.length} improvements are on trial.`}
+        </span>{" "}
+        <span className="text-vp-muted">{shadow.map((item) => item.targetPath).join(", ")}</span>
+      </p>
+      <a
+        href="#/activity/improve"
+        className="vp-button-ghost shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium"
+      >
+        Review improvements
+      </a>
     </div>
   );
 }

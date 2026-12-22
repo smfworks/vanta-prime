@@ -6,6 +6,7 @@ import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import {
   AuditLog,
+  AuditQueryError,
   CAPABILITY_KEYS,
   CAPABILITY_META,
   PolicyEngine,
@@ -29,6 +30,9 @@ import {
   effectiveRegulatory,
   hashSelfModifyArgs,
   type ApprovalMode,
+  type AuditEventRow,
+  type AuditOutcome,
+  type AuditQueryOptions,
   type CallerOrigin,
   type CapabilityKey,
   type ProviderKind,
@@ -427,6 +431,32 @@ function subagentOptionsFromEnv(): SubagentManagerOptions | undefined {
   return { sshConfigs: { default: sshConfig } };
 }
 
+/**
+ * Reads the optional `audit.query` filters. Missing, null and empty values mean
+ * "no filter". A value of the wrong type is an error, because ignoring it would
+ * return more events than the caller asked for.
+ */
+function parseAuditQuery(params: Record<string, unknown>): AuditQueryOptions {
+  const isSet = (value: unknown): boolean => value !== undefined && value !== null && value !== "";
+  const query: AuditQueryOptions = {};
+  for (const key of ["toolName", "sessionId", "agentId", "search", "since", "until"] as const) {
+    const value = params[key];
+    if (!isSet(value)) continue;
+    if (typeof value !== "string") throw new AuditQueryError(`${key} must be a string.`);
+    query[key] = value;
+  }
+  if (isSet(params.outcome)) {
+    // AuditLog.query rejects names that are not outcomes.
+    query.outcome = params.outcome as AuditOutcome | AuditOutcome[];
+  }
+  if (isSet(params.cursor)) query.cursor = params.cursor as number;
+  // 1.0 callers already rely on any other limit falling back to the default.
+  if (typeof params.limit === "number" && Number.isFinite(params.limit)) {
+    query.limit = params.limit;
+  }
+  return query;
+}
+
 function parseRunStatus(value: unknown): SchedulerRunStatus | undefined {
   switch (value) {
     case "succeeded":
@@ -489,6 +519,7 @@ export async function createGateway(
     hookTimeoutMs: 8_000,
   });
   const clients = new Set<WebSocket>();
+  audit.onAppend((row) => broadcastAuditRow(row));
 
   const sourcesDbPath = options.sourcesDbPath
     ? path.resolve(options.sourcesDbPath)
@@ -1379,15 +1410,37 @@ export async function createGateway(
     };
   }
 
-  function broadcast(event: string, params: Record<string, unknown>): void {
+  function broadcast(
+    event: string,
+    params: Record<string, unknown>,
+    receives: (client: WebSocket) => boolean = () => true
+  ): void {
     const payload = JSON.stringify({
       jsonrpc: "2.0",
       method: "event",
       params: { event, ...params },
     });
     for (const client of clients) {
-      if (client.readyState === WebSocket.OPEN) client.send(payload);
+      if (client.readyState === WebSocket.OPEN && receives(client)) client.send(payload);
     }
+  }
+
+  /**
+   * Sends one audit row to operator connections only. Agent-bound and ACP
+   * connections do not receive a live feed of everyone's activity. The row is
+   * `entry`, because every event already uses `event` for its name.
+   */
+  function broadcastAuditRow(row: AuditEventRow): void {
+    const entry = redactSettingsValue(row, redactionSecrets) as AuditEventRow;
+    // Hashes are not secrets, and masking them would break chain inspection.
+    entry.prevHash = row.prevHash;
+    entry.entryHash = row.entryHash;
+    if (row.evidenceSha256) entry.evidenceSha256 = row.evidenceSha256;
+    broadcast(
+      "audit.appended",
+      { entry },
+      (client) => originFor(client) === "operator" && !connectionAgentIds.has(client)
+    );
   }
 
   function currentIntegrityStatus(): IntegrityCheckResult {
@@ -2960,7 +3013,12 @@ export async function createGateway(
     },
 
     "audit.query"(ws, id, params) {
-      handlers["audit.tail"](ws, id, params);
+      try {
+        sendResult(ws, id, audit.query(parseAuditQuery(params)));
+      } catch (err: unknown) {
+        if (!(err instanceof AuditQueryError)) throw err;
+        sendError(ws, id, -32602, err.message);
+      }
     },
 
     "audit.verify"(ws, id) {

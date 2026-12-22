@@ -6,7 +6,6 @@ export const PANEL_LOAD_TITLES = {
   onboarding: "Couldn't load setup options",
   sessions: "Couldn't load sessions",
   transcript: "Couldn't load this conversation",
-  audit: "Couldn't load audit events",
   improve: "Couldn't load improvements",
   agents: "Couldn't load agents and observability data",
   snapshots: "Couldn't load snapshots",
