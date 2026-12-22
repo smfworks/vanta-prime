@@ -19,6 +19,7 @@ import {
   connectSmokeRpc,
   dismissWizardIfOpen,
   gotoRoute,
+  setPermission,
   signIn,
   submitToken,
   waitForConnection,
@@ -83,14 +84,8 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
 
     expect(new URL(page.url()).hash).toMatch(/^#\/chat\/sess_/);
     await gotoRoute(page, "settings/capabilities");
-    await page.getByRole("switch", { name: "Enable Read workspace files" }).click();
-    await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
-      state: "visible",
-      timeout: 5000,
-    });
-    const approval = page.getByLabel("Approval for Read workspace files");
-    await approval.selectOption("ask");
-    await expect.poll(() => approval.inputValue()).toBe("ask");
+    await setPermission(page, "Read workspace files", "Allow");
+    await setPermission(page, "Read workspace files", "Ask me");
     await gotoRoute(page, "activity/audit");
     await expect
       .poll(() => page.getByText("SETTINGS_CHANGED", { exact: false }).count())
@@ -100,17 +95,17 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Read notes.txt");
     await page.getByRole("button", { name: "Send", exact: true }).click();
 
-    const pending = page.locator("#approval-banner");
+    const pending = page.locator("#stream [data-approval]");
     await pending.waitFor({ state: "visible", timeout: 10000 });
     const pendingText = await pending.innerText();
-    expect(pendingText).toContain("Pending approvals");
+    expect(pendingText).toContain("The agent wants to read notes.txt.");
     expect(pendingText).toContain("fs_read");
     expect(pendingText).toContain("notes.txt");
     expect(pendingText).toContain("filesystem.readWorkspace");
     expect(pendingText.toLowerCase()).toContain("medium risk");
     expect(await page.getByText(FINAL_OUTPUT, { exact: false }).count()).toBe(0);
 
-    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByRole("button", { name: "Approve once", exact: true }).click();
     await pending.waitFor({ state: "detached", timeout: 10000 });
     await page.getByText(FINAL_OUTPUT, { exact: false }).first().waitFor({
       state: "visible",
@@ -197,11 +192,8 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await expect.poll(() => page.getByText("Setup complete.").count()).toBe(0);
 
     await gotoRoute(page, "settings/capabilities");
-    await page.getByRole("switch", { name: "Disable Read workspace files" }).waitFor({
-      state: "visible",
-      timeout: 10000,
-    });
-    await expect.poll(() => page.getByLabel("Approval for Read workspace files").inputValue()).toBe("ask");
+    const readMode = page.locator('[data-capability="filesystem.readWorkspace"]');
+    await expect.poll(() => readMode.getAttribute("data-mode")).toBe("ask");
     expect(await page.getByText("1 of 17 on", { exact: false }).count()).toBeGreaterThan(0);
     await gotoRoute(page, "activity/audit");
     await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
@@ -455,62 +447,46 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await page.setViewportSize({ width: 1440, height: 700 });
     await rail.getByRole("link", { name: "Settings" }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole("heading", { name: "Workspace & Files" }).waitFor({
-      state: "visible",
-      timeout: 5000,
-    });
-    await page.getByRole("heading", { name: "Execution & Backends" }).waitFor({
-      state: "visible",
-    });
-    await page.getByRole("heading", { name: "Network & Research" }).waitFor({
-      state: "visible",
-    });
-    await page.getByRole("heading", { name: "Autonomy & Self-Modification" }).waitFor({
-      state: "visible",
-    });
-    await page.getByRole("heading", { name: "Channels & Schedules" }).waitFor({
-      state: "visible",
-    });
+    for (const group of ["Files", "Commands", "Web", "Automation", "Memory", "Integrations"]) {
+      await page.getByRole("heading", { name: group, exact: true }).waitFor({
+        state: "visible",
+        timeout: 5000,
+      });
+    }
 
-    await page.getByRole("switch", { name: "Enable Write workspace files" }).click();
-    await page.getByRole("switch", { name: "Disable Write workspace files" }).waitFor({
-      state: "visible",
-      timeout: 5000,
-    });
-    const writeCard = page.locator("[data-capability-group='workspace']");
-    await writeCard.locator("select").selectOption("ask");
+    await setPermission(page, "Write workspace files", "Ask me");
 
     // Policy never allows unattended pushes, so that choice is not offered.
-    await page.getByRole("switch", { name: /^Enable .*push/i }).click();
-    const push = page.getByLabel(/^Approval for .*push/i);
-    await push.waitFor({ state: "visible", timeout: 5000 });
-    expect(await push.locator("option").allInnerTexts()).toEqual(["Ask"]);
+    await setPermission(page, "Remote git push", "Ask me");
+    const push = page.getByRole("radiogroup", { name: "Permission for Remote git push" });
+    expect(await push.getByRole("radio").allInnerTexts()).toEqual(["Off", "Ask me"]);
 
     await gotoRoute(page, "chat");
     await page.getByPlaceholder("Give Vanta Prime a task…").fill("Write draft.txt");
     await page.getByRole("button", { name: "Send", exact: true }).click();
 
+    const card = page.locator("[data-approval]");
     const banner = page.locator("#approval-banner");
-    await banner.waitFor({ state: "visible", timeout: 10000 });
-    const bannerText = await banner.innerText();
-    expect(bannerText).toContain("fs_write");
-    expect(bannerText).toContain("filesystem.writeWorkspace");
-    expect(bannerText).toContain("draft.txt");
-    expect(bannerText).toContain("VANTA UI WRITE PREVIEW");
-    expect(
-      await banner.evaluate((node) => getComputedStyle(node.parentElement!).position)
-    ).toBe("sticky");
+    await card.waitFor({ state: "visible", timeout: 10000 });
+    const cardText = await card.innerText();
+    expect(cardText).toContain("fs_write");
+    expect(cardText).toContain("filesystem.writeWorkspace");
+    expect(cardText).toContain("draft.txt");
+    expect(cardText).toContain("VANTA UI WRITE PREVIEW");
+    // The conversation already shows the card, so nothing repeats it.
+    expect(await banner.count()).toBe(0);
 
     // Other areas keep the request visible and link to it.
     await gotoRoute(page, "library/sources");
-    const strip = page.locator("#approval-strip");
-    await strip.waitFor({ state: "visible", timeout: 5000 });
-    expect(await strip.innerText()).toContain("1 approval waiting");
-    await strip.getByRole("link", { name: "Review" }).click();
     await banner.waitFor({ state: "visible", timeout: 5000 });
+    expect(await banner.innerText()).toContain("1 approval waiting");
+    expect(await card.count()).toBe(0);
+    await banner.getByRole("link", { name: "Review" }).click();
+    await card.waitFor({ state: "visible", timeout: 5000 });
+    expect(await banner.count()).toBe(0);
 
-    await banner.getByRole("button", { name: "Approve", exact: true }).click();
-    await banner.waitFor({ state: "detached", timeout: 10000 });
+    await card.getByRole("button", { name: "Approve once", exact: true }).click();
+    await expect.poll(() => card.getAttribute("data-approval-state")).toBe("closed");
     await gotoRoute(page, "chat");
     await page.getByText("UI WRITE OK", { exact: false }).first().waitFor({
       state: "visible",
@@ -618,15 +594,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await signIn(page);
 
     await gotoRoute(page, "settings/capabilities");
-    await page.getByRole("switch", { name: "Enable Skill self-modification" }).click();
-    await page.getByRole("switch", { name: "Disable Skill self-modification" }).waitFor({
-      state: "visible",
-      timeout: 5000,
-    });
-    const skillCard = page.locator("[data-capability-group]").filter({
-      has: page.getByRole("switch", { name: "Disable Skill self-modification" }),
-    });
-    await skillCard.locator("select").selectOption("allow");
+    await setPermission(page, "Skill self-modification", "Allow");
 
     await gotoRoute(page, "library/skills");
     const panel = page.locator("#skills");
@@ -1240,7 +1208,7 @@ outputs:
     );
     const approval = channels.locator("[data-channel-approval]").first();
     await approval.waitFor({ state: "visible", timeout: 5000 });
-    await approval.getByRole("button", { name: "Approve" }).click();
+    await approval.getByRole("button", { name: "Approve once" }).click();
     await pendingSend;
     await channels.getByRole("button", { name: "Refresh" }).click();
     await channels.getByRole("tab", { name: "Delivery receipts" }).click();

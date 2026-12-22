@@ -192,6 +192,7 @@ export interface ApprovalRecord {
   args: Record<string, unknown>;
   summary: string;
   riskLevel: "medium" | "high";
+  capability?: string;
   agentId?: string;
   sessionId?: string;
   backend?: string;

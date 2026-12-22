@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { GatewayClient } from "./rpcClient.js";
 import {
@@ -69,10 +69,14 @@ import {
   sessionChat,
   type PromptInput,
 } from "./chatStore.js";
+import { addApproval, closeApproval, pendingApprovals, syncApprovals } from "./approvalQueue.js";
+import { capabilityHelp, modePatch, type CapabilityMode } from "./capabilityGroups.js";
 import { hasVisionProvider, postureLabel } from "./chatFormat.js";
+import type { PolicyVerdict } from "./policyTest.js";
 import { ChatView } from "./components/chat/ChatView.js";
 import { AppShell } from "./components/AppShell.js";
 import { ApprovalBanner } from "./components/ApprovalBanner.js";
+import { ApprovalInbox } from "./components/approvals/ApprovalInbox.js";
 import { AuditPanel } from "./components/AuditPanel.js";
 import { CapabilitiesPanel } from "./components/CapabilitiesPanel.js";
 import { ConnectionGate } from "./components/ConnectionGate.js";
@@ -215,7 +219,12 @@ export function App() {
   const [jobs, setJobs] = useState<CronShape[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotShape[]>([]);
   const [subagents, setSubagents] = useState<SubagentShape[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  /** Pending requests, plus those that closed while the inbox was open. */
+  const [approvalItems, setApprovalItems] = useState<ApprovalRecord[]>([]);
+  const approvals = useMemo(() => pendingApprovals(approvalItems), [approvalItems]);
+  const [responding, setResponding] = useState<ReadonlySet<string>>(new Set());
+  /** Checked synchronously, so a double click cannot send two answers. */
+  const respondingRef = useRef(new Set<string>());
   const [integrityLockdown, setIntegrityLockdown] = useState<IntegrityLockdownShape>({
     active: false,
     reason: "",
@@ -339,7 +348,7 @@ export function App() {
   const loaders: Record<PanelLoadKey, () => Promise<void>> = {
     approvals: async () => {
       const res = await requireClient().request<{ approvals: ApprovalRecord[] }>("approval.list");
-      setApprovals(res.approvals);
+      setApprovalItems((prev) => syncApprovals(prev, res.approvals));
       for (const approval of res.approvals) {
         dispatchChat({ type: "approval/requested", approval, at: Date.now() });
       }
@@ -603,7 +612,13 @@ export function App() {
   useEffect(() => {
     const label = viewById(route.area, route.view)?.label;
     document.title = `${route.area === "chat" ? "Chat" : label} · Vanta Prime`;
-    window.scrollTo(0, 0);
+    // A link to one capability scrolls to that control instead.
+    if (!route.capability) window.scrollTo(0, 0);
+    // Closed requests only stay while the operator is looking at the inbox.
+    setApprovalItems((prev) => {
+      const pending = pendingApprovals(prev);
+      return pending.length === prev.length ? prev : pending;
+    });
   }, [route.area, route.view]);
 
   // A turn started elsewhere has no response to wait for, so watch its transcript.
@@ -630,7 +645,7 @@ export function App() {
     setVersion("");
     setSettings(null);
     setMeta([]);
-    setApprovals([]);
+    setApprovalItems([]);
     setIntegrityLockdown({ active: false, reason: "", detectedAt: "" });
     setSources([]);
     setJobs([]);
@@ -681,22 +696,14 @@ export function App() {
       }
       if (event === "approval.requested" && params.approval) {
         const next = params.approval as ApprovalRecord;
-        setApprovals((prev) => [
-          ...prev.filter((item) => item.id !== next.id),
-          next,
-        ]);
+        setApprovalItems((prev) => addApproval(prev, next));
         dispatchChat({ type: "approval/requested", approval: next, at: Date.now() });
       }
       if (event === "approval.resolved" && typeof params.approvalId === "string") {
-        setApprovals((prev) =>
-          prev.filter((item) => item.id !== params.approvalId)
-        );
-        dispatchChat({
-          type: "approval/resolved",
-          approvalId: params.approvalId,
-          status: String(params.status ?? (params.approved === true ? "approved" : "denied")),
-          at: Date.now(),
-        });
+        const { approvalId } = params;
+        const status = String(params.status ?? (params.approved === true ? "approved" : "denied"));
+        setApprovalItems((prev) => closeApproval(prev, approvalId, status));
+        dispatchChat({ type: "approval/resolved", approvalId, status, at: Date.now() });
       }
       if (event === "skillsChanged") {
         if (Array.isArray(params.skills)) {
@@ -891,6 +898,16 @@ export function App() {
     }
   }
 
+  function confirmKillSubagent(id: string): void {
+    const child = subagents.find((item) => item.id === id);
+    setConfirmRequest({
+      title: "Stop this subagent?",
+      body: `${child?.name ?? id} stops immediately. Unfinished work is lost and it cannot be resumed.`,
+      confirmLabel: "Stop subagent",
+      onConfirm: () => void killSubagent(id),
+    });
+  }
+
   function confirmKillAllSubagents(): void {
     setConfirmRequest({
       title: "Stop all subagents?",
@@ -1054,36 +1071,91 @@ export function App() {
     }
   }
 
-  async function setCapability(
-    key: string,
-    next: Partial<{ enabled: boolean; approval: "ask" | "allow" }>
-  ): Promise<void> {
+  async function setCapability(key: string, mode: CapabilityMode): Promise<void> {
     try {
-      const res = await clientRef.current?.request<CapResult>(
-        "settings.setCapability",
-        { key, ...next }
-      );
-      if (res?.settings) setSettings(res.settings);
+      const res = await requireClient().request<CapResult>("settings.setCapability", {
+        key,
+        ...modePatch(mode),
+      });
+      if (res.settings) setSettings(res.settings);
       await refreshAudit();
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Capability update failed");
     }
   }
 
-  async function toggleRegulatory(): Promise<void> {
-    if (!settings) return;
-    const next = !settings.regulatory.enabled;
+  function changeCapability(cap: CapMeta, mode: CapabilityMode): void {
+    if (mode !== "allow" || cap.risk !== "high") {
+      void setCapability(cap.key, mode);
+      return;
+    }
+    const { summary, example } = capabilityHelp(cap);
+    setConfirmRequest({
+      title: `Allow “${cap.label}” without asking?`,
+      body: `${summary} With Allow, this happens without asking you${
+        example ? `: for example, it could ${example}` : ""
+      }.`,
+      details: (
+        <p className="text-vp-muted">
+          This is a high-risk permission. It applies to every conversation until you change it, and
+          actions already taken may not be reversible. Choose “Ask me” to review each action first.
+        </p>
+      ),
+      confirmLabel: "Allow without asking",
+      onConfirm: () => void setCapability(cap.key, mode),
+    });
+  }
+
+  async function updateSettings(
+    patch: Record<string, unknown>,
+    done: string,
+    failed: string
+  ): Promise<void> {
     try {
-      const res = await clientRef.current?.request<SettingsShape>(
-        "settings.update",
-        { regulatory: { enabled: next } }
-      );
-      if (res) setSettings(res);
-      notify("success", `Regulatory mode is ${next ? "on: validated sources only" : "off"}.`);
+      setSettings(await requireClient().request<SettingsShape>("settings.update", patch));
+      notify("success", done);
       await refreshAudit();
     } catch (err: unknown) {
-      notify("error", err instanceof Error ? err.message : "Regulatory toggle failed");
+      notify("error", err instanceof Error ? err.message : failed);
     }
+  }
+
+  function confirmRegulatory(): void {
+    if (!settings) return;
+    const enabled = !settings.regulatory.enabled;
+    const apply = (): void =>
+      void updateSettings(
+        { regulatory: { enabled } },
+        `Regulatory Mode is ${enabled ? "on: validated sources only" : "off"}.`,
+        "Regulatory Mode could not be changed"
+      );
+    if (!enabled) {
+      setConfirmRequest({
+        title: "Turn off Regulatory Mode?",
+        body: "Answers will no longer be limited to validated sources, and citations will not be checked. Paused persistent runs stay paused until you resume them.",
+        confirmLabel: "Turn off",
+        onConfirm: apply,
+      });
+      return;
+    }
+    setConfirmRequest({
+      title: "Turn on Regulatory Mode?",
+      body: "Answers may only use sources you validated, and every claim must cite one. An answer that fails the check is withheld.",
+      details: (
+        <ul className="list-disc space-y-1.5 pl-5 text-vp-muted">
+          <li>
+            <strong className="text-vp-text">Every persistent run pauses.</strong> Runs cannot
+            continue while the mode is on, and you resume them yourself after turning it off.
+          </li>
+          {panelLoads.sources?.loaded && sources.length === 0 ? (
+            <li>You have no validated sources yet, so answers are withheld until you add one.</li>
+          ) : null}
+        </ul>
+      ),
+      confirmLabel: "Turn on",
+      tone: "primary",
+      onConfirm: apply,
+    });
   }
 
   async function sendPrompt(turnSession: string, input: PromptInput): Promise<void> {
@@ -1202,6 +1274,15 @@ export function App() {
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Persistent stop failed");
     }
+  }
+
+  function confirmRollbackPersistentRun(round: number): void {
+    setConfirmRequest({
+      title: `Restore the checkpoint from round ${round}?`,
+      body: "Workspace files go back to how they were at that checkpoint. Later changes to them are replaced. If the run is active, it pauses first.",
+      confirmLabel: "Restore checkpoint",
+      onConfirm: () => void rollbackPersistentRun(round),
+    });
   }
 
   async function rollbackPersistentRun(round: number): Promise<void> {
@@ -1373,18 +1454,24 @@ export function App() {
   }
 
   async function respondApproval(id: string, approved: boolean): Promise<void> {
+    if (respondingRef.current.has(id)) return;
+    respondingRef.current.add(id);
+    setResponding(new Set(respondingRef.current));
     try {
-      const res = await clientRef.current?.request<{
+      const res = await requireClient().request<{
         resolved: boolean;
         approval: ApprovalRecord;
       }>("approval.respond", { id, approved });
-      if (res) {
-        setApprovals((prev) => prev.filter((item) => item.id !== id));
-        notify("success", `Approval ${res.approval.status}: ${res.approval.toolName}`);
-      }
+      setApprovalItems((prev) => closeApproval(prev, id, res.approval.status ?? "closed"));
+      notify("success", approved ? "Approved once." : "Denied. Nothing ran.");
       await refreshAudit();
     } catch (err: unknown) {
-      notify("error", err instanceof Error ? err.message : "Approval failed");
+      notify("error", err instanceof Error ? err.message : "Your answer could not be sent");
+      // The request may have expired or been answered elsewhere, so ask the gateway.
+      void load("approvals");
+    } finally {
+      respondingRef.current.delete(id);
+      setResponding(new Set(respondingRef.current));
     }
   }
 
@@ -1763,13 +1850,14 @@ export function App() {
     );
   }
 
-  const approvalCard = (compact: boolean) => (
-    <ApprovalBanner
-      approvals={approvals}
-      compact={compact}
-      onRespond={(id, approved) => void respondApproval(id, approved)}
-    />
+  const respond = (id: string, approved: boolean): void => void respondApproval(id, approved);
+  // Requests this conversation does not already show as a card.
+  const inlineIds = new Set(
+    activeChat.turns.flatMap((turn) =>
+      turn.steps.map((step) => (step.state === "waiting" ? step.approvalId : undefined))
+    )
   );
+  const approvalsElsewhere = approvals.filter((item) => !inlineIds.has(item.id));
 
   function renderView(): ReactNode {
     switch (route.view) {
@@ -1790,10 +1878,12 @@ export function App() {
             onSend={(input) => void sendPrompt(sessionId, input)}
             onStop={() => void stopTurn(sessionId)}
             onDismissFailure={() => dispatchChat({ type: "failure/dismissed", sessionId })}
-            onRespond={(id, approved) => void respondApproval(id, approved)}
+            onRespond={respond}
+            approvals={approvals}
+            responding={responding}
             notice={
               <>
-                {approvalCard(true)}
+                <ApprovalBanner approvals={approvalsElsewhere} />
                 {panelLoads.transcript?.error ? (
                   <ErrorState
                     title={PANEL_LOAD_TITLES.transcript}
@@ -1855,12 +1945,14 @@ export function App() {
           />
         );
       case "approvals":
-        if (approvals.length > 0) return approvalCard(false);
         return slot(
           "approvals",
-          <EmptyState title="Nothing is waiting for you">
-            When an agent needs permission, the request appears here and in every area.
-          </EmptyState>
+          <ApprovalInbox
+            approvals={approvalItems}
+            responding={responding}
+            onRespond={respond}
+            onClearClosed={() => setApprovalItems(pendingApprovals)}
+          />
         );
       case "audit":
         return slot(
@@ -2015,7 +2107,7 @@ export function App() {
             onPause={() => void pausePersistentRun()}
             onResume={() => void resumePersistentRun()}
             onStop={() => void stopPersistentRun()}
-            onRollback={(round) => void rollbackPersistentRun(round)}
+            onRollback={confirmRollbackPersistentRun}
           />
         );
       case "subagents":
@@ -2024,7 +2116,7 @@ export function App() {
           <SubagentsPanel
             subagents={subagents}
             onRefresh={() => void refreshSubagents()}
-            onKill={(id) => void killSubagent(id)}
+            onKill={confirmKillSubagent}
             onKillAll={() => confirmKillAllSubagents()}
           />
         );
@@ -2123,9 +2215,25 @@ export function App() {
           <CapabilitiesPanel
             meta={meta}
             settings={settings}
+            presets={presets}
             enabledCount={enabledCount}
-            onToggle={(key, enabled) => void setCapability(key, { enabled })}
-            onApproval={(key, approval) => void setCapability(key, { approval })}
+            online={online}
+            focusKey={route.capability}
+            onMode={changeCapability}
+            onPreset={(preset) =>
+              void updateSettings(
+                {
+                  capabilities: preset.capabilities,
+                  regulatory: { enabled: preset.regulatoryEnabled },
+                },
+                `Applied the ${preset.label} preset.`,
+                "The preset could not be applied"
+              )
+            }
+            onRegulatory={confirmRegulatory}
+            onTestPolicy={(params) =>
+              requireClient().request<PolicyVerdict>("policy.testToolCall", params)
+            }
           />
         );
       case "providers":
@@ -2149,9 +2257,10 @@ export function App() {
             channels={channels}
             receipts={channelReceipts}
             approvals={approvals}
+            responding={responding}
             busy={providersBusy}
             onRefresh={() => void load("channels")}
-            onRespondApproval={(id, approved) => void respondApproval(id, approved)}
+            onRespondApproval={respond}
           />
         );
       case "connection":
@@ -2184,7 +2293,7 @@ export function App() {
         approvals={approvals}
         regulatoryOn={regulatoryOn}
         regulatoryReady={settings !== null && online}
-        onToggleRegulatory={() => void toggleRegulatory()}
+        onToggleRegulatory={confirmRegulatory}
         onOpenWizard={() => setWizardOpen(true)}
         onSignOut={signOut}
         onRetryConnection={() => supervisorRef.current?.retryNow()}
@@ -2209,9 +2318,10 @@ export function App() {
           providers={providers}
           presets={presets}
           approvals={approvals}
+          responding={responding}
           onSettings={(next) => setSettings(next)}
           onSources={(next) => setSources(next)}
-          onApproval={respondApproval}
+          onApproval={respond}
           onClose={closeWizard}
         />
       ) : null}

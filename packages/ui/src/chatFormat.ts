@@ -1,3 +1,4 @@
+import { matchingPreset, type PosturePresetLike } from "./capabilityGroups.js";
 import type { ToolStep, ToolStepState } from "./chatStore.js";
 import type { SettingsShape, TurnUsageShape } from "./types.js";
 
@@ -72,29 +73,15 @@ export function formatTokens(usage: TurnUsageShape | undefined): string {
   return `${usage?.estimated ? "about " : ""}${total.toLocaleString("en-US")} tokens`;
 }
 
-export interface PosturePresetLike {
-  label: string;
-  regulatoryEnabled: boolean;
-  capabilities: Record<string, { enabled: boolean }>;
-}
-
 /** For example "Observer · 1 capability on". Unmatched settings are "Custom". */
 export function postureLabel(
   settings: SettingsShape | null,
   presets: readonly PosturePresetLike[]
 ): string {
   if (!settings) return "Permissions";
-  const enabled = Object.entries(settings.capabilities)
-    .filter(([, value]) => value.enabled)
-    .map(([key]) => key);
-  const match = presets.find(
-    (preset) =>
-      preset.regulatoryEnabled === settings.regulatory.enabled &&
-      enabled.every((key) => preset.capabilities[key]?.enabled) &&
-      Object.values(preset.capabilities).filter((value) => value.enabled).length === enabled.length
-  );
-  const count = enabled.length;
-  return `${match?.label ?? "Custom"} · ${count} ${count === 1 ? "capability" : "capabilities"} on`;
+  const count = Object.values(settings.capabilities).filter((value) => value.enabled).length;
+  const label = matchingPreset(settings, presets)?.label ?? "Custom";
+  return `${label} · ${count} ${count === 1 ? "capability" : "capabilities"} on`;
 }
 
 export function hasVisionProvider(settings: SettingsShape | null): boolean {

@@ -192,6 +192,19 @@ export async function confirmDialog(page: Page, title: string, action: string): 
   await dialog.waitFor({ state: "hidden", timeout: 5000 });
 }
 
+/** Chooses Off, Ask me or Allow and waits until the gateway has saved it. */
+export async function setPermission(
+  page: Page,
+  capability: string,
+  mode: "Off" | "Ask me" | "Allow"
+): Promise<void> {
+  const choice = page
+    .getByRole("radiogroup", { name: `Permission for ${capability}` })
+    .getByRole("radio", { name: mode, exact: true });
+  await choice.click();
+  await expect.poll(() => choice.getAttribute("aria-checked")).toBe("true");
+}
+
 export async function connectSmokeRpc(
   port: number,
   token: string

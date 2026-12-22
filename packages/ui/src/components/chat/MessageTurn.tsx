@@ -1,10 +1,11 @@
 import { memo } from "react";
 import { turnVerdict, type ChatTurn } from "../../chatStore.js";
 import { formatDuration, formatTokens } from "../../chatFormat.js";
+import type { ApprovalRecord } from "../../types.js";
 import { Badge, Timestamp } from "../primitives.js";
 import type { InspectorTab } from "./Inspector.js";
 import { Markdown } from "./Markdown.js";
-import { ToolStep } from "./ToolStep.js";
+import { PermissionLink, ToolStep } from "./ToolStep.js";
 
 function statusLine(turn: ChatTurn): string {
   switch (turn.status) {
@@ -87,12 +88,16 @@ function TurnFooter({
 export const MessageTurn = memo(function MessageTurn({
   turn,
   selectedStepId,
+  approvals,
+  responding,
   onInspect,
   onOpenTab,
   onRespond,
 }: {
   turn: ChatTurn;
   selectedStepId?: string;
+  approvals: readonly ApprovalRecord[];
+  responding: ReadonlySet<string>;
   onInspect: (turnId: string, stepId: string) => void;
   onOpenTab: (tab: InspectorTab) => void;
   onRespond: (approvalId: string, approved: boolean) => void;
@@ -125,6 +130,8 @@ export const MessageTurn = memo(function MessageTurn({
               key={step.id}
               step={step}
               selected={step.id === selectedStepId}
+              approval={approvals.find((item) => item.id === step.approvalId)}
+              responding={responding.has(step.approvalId ?? "")}
               onInspect={() => onInspect(turn.id, step.id)}
               onRespond={onRespond}
             />
@@ -139,7 +146,7 @@ export const MessageTurn = memo(function MessageTurn({
         >
           <Badge tone="danger">Blocked by policy</Badge>
           <span className="min-w-0 flex-1 break-words text-vp-muted">
-            {notice.toolName}: {notice.reason}
+            {notice.toolName}: {notice.reason} <PermissionLink blocked={notice} />
           </span>
         </div>
       ))}

@@ -1,3 +1,5 @@
+import { ApprovalCard } from "./components/approvals/ApprovalCard.js";
+import type { ApprovalRecord } from "./types.js";
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import type { GatewayClient } from "./gateway.js";
@@ -44,13 +46,6 @@ export interface WizardSource {
   sha256: string;
   approvedBy: string;
   approvedAt: string;
-}
-
-export interface WizardApproval {
-  id: string;
-  toolName: string;
-  summary: string;
-  riskLevel: "medium" | "high";
 }
 
 interface ProviderTestResult {
@@ -153,6 +148,7 @@ export function OnboardingWizard({
   providers,
   presets,
   approvals,
+  responding,
   onSettings,
   onSources,
   onApproval,
@@ -162,10 +158,11 @@ export function OnboardingWizard({
   settings: WizardSettings | null;
   providers: { activeId: string; entries: WizardProviderEntry[] } | null;
   presets: WizardPreset[];
-  approvals: WizardApproval[];
+  approvals: ApprovalRecord[];
+  responding: ReadonlySet<string>;
   onSettings: (settings: WizardSettings) => void;
   onSources: (sources: WizardSource[]) => void;
-  onApproval: (id: string, approved: boolean) => Promise<void>;
+  onApproval: (id: string, approved: boolean) => void;
   onClose: (completed: boolean) => void;
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -741,31 +738,12 @@ export function OnboardingWizard({
                         Approval needed to ingest
                       </div>
                       {approvals.map((apr) => (
-                        <div
+                        <ApprovalCard
                           key={apr.id}
-                          className="rounded-lg border border-vp-warn/20 bg-vp-void/40 p-3"
-                        >
-                          <div className="font-mono text-xs">{apr.toolName}</div>
-                          <div className="mt-1 text-xs text-vp-muted">
-                            {apr.summary}
-                          </div>
-                          <div className="mt-2 flex justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void onApproval(apr.id, false)}
-                              className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs"
-                            >
-                              Deny
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void onApproval(apr.id, true)}
-                              className="cursor-pointer rounded-lg border border-vp-verified/50 bg-vp-verified/15 px-3 py-1.5 text-xs font-semibold text-vp-verified"
-                            >
-                              Approve
-                            </button>
-                          </div>
-                        </div>
+                          approval={apr}
+                          responding={responding.has(apr.id)}
+                          onRespond={onApproval}
+                        />
                       ))}
                     </div>
                   ) : null}

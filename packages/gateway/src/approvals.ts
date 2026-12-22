@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { confineToWorkspace, scrubSecrets } from "@vanta-prime/policy";
+import { confineToWorkspace, redactSettingsValue } from "@vanta-prime/policy";
 import {
   ApprovalStore,
   type PersistedApproval,
@@ -187,34 +187,6 @@ function makeUnifiedDiff(
 const MAX_PREVIEW_BYTES = 256 * 1024;
 const MAX_PREVIEW_CHARS = 256 * 1024;
 
-function scrubApprovalPreview(text: string, secrets: readonly string[]): string {
-  let out = scrubSecrets(text);
-  for (const secret of secrets) {
-    if (typeof secret === "string" && secret.length >= 8 && out.includes(secret)) {
-      out = out.split(secret).join("[REDACTED]");
-    }
-  }
-  return out;
-}
-
-function scrubApprovalArgs(
-  value: unknown,
-  scrubText: (text: string) => string
-): unknown {
-  if (typeof value === "string") return scrubText(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => scrubApprovalArgs(item, scrubText));
-  }
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = scrubApprovalArgs(item, scrubText);
-    }
-    return out;
-  }
-  return value;
-}
-
 async function previewDiff(
   workspaceRoot: string,
   input: ApprovalRequestInput,
@@ -321,7 +293,7 @@ export class ApprovalBroker {
 
     const now = Date.now();
     const secrets = this.options.redactionSecrets?.() ?? [];
-    const scrubText = (text: string) => scrubApprovalPreview(text, secrets);
+    const scrubText = (text: string) => redactSettingsValue(text, secrets) as string;
     const blockedPatterns = this.options.blockedPathPatterns?.() ?? [];
     const preview =
       typeof input.diffPreview === "string" && input.diffPreview.length > 0
@@ -333,13 +305,11 @@ export class ApprovalBroker {
             scrubText
           );
     const { signal: _signal, ...persisted } = input;
-    const scrubbedArgs = scrubApprovalArgs(input.args, scrubText);
     const record: ApprovalRecord = {
       ...persisted,
-      args:
-        scrubbedArgs && typeof scrubbedArgs === "object" && !Array.isArray(scrubbedArgs)
-          ? (scrubbedArgs as Record<string, unknown>)
-          : input.args,
+      // Operators and the approval store get a masked copy. The caller keeps the
+      // original arguments and runs those once the request is approved.
+      args: redactSettingsValue(input.args, secrets) as Record<string, unknown>,
       summary: scrubText(input.summary),
       id: `apr_${crypto.randomBytes(8).toString("hex")}`,
       status: "pending",

@@ -271,7 +271,7 @@ export function PersistentRunCard({
                         onClick={() => onRollback?.(checkpoint.round)}
                         disabled={!online}
                       >
-                        Rollback
+                        Restore
                       </button>
                     </li>
                   ))}

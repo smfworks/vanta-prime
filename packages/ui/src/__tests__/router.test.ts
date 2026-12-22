@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CONSOLE_AREAS } from "../consoleNav.js";
-import { areaHref, formatRoute, parseRoute } from "../router.js";
+import { areaHref, capabilityHref, formatRoute, parseRoute } from "../router.js";
 
 describe("hash router", () => {
   it("opens Chat by default and for unknown areas", () => {
@@ -33,6 +33,20 @@ describe("hash router", () => {
     for (const bad of ["a..b", "%2Fetc", "%", "-lead", "x".repeat(200)]) {
       expect(parseRoute(`#/chat/${bad}`).sessionId).toBeUndefined();
     }
+  });
+
+  it("links to one capability control and ignores an unsafe key", () => {
+    const href = capabilityHref("shell.localExec");
+    expect(href).toBe("#/settings/capabilities/shell.localExec");
+    expect(parseRoute(href)).toEqual({
+      area: "settings",
+      view: "capabilities",
+      capability: "shell.localExec",
+    });
+    for (const bad of ["shell", "a.b.c", "%22%5D", "../x"]) {
+      expect(parseRoute(`#/settings/capabilities/${bad}`).capability).toBeUndefined();
+    }
+    expect(parseRoute("#/settings/providers/shell.localExec").capability).toBeUndefined();
   });
 
   it("links areas to their default view and Chat to the open session", () => {

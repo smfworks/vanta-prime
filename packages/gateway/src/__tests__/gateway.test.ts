@@ -871,6 +871,65 @@ describe("gateway runtime, sources and scheduler RPCs", () => {
     expect((removed.result as { jobs: unknown[] }).jobs).toHaveLength(1);
   });
 
+  it("masks secrets in approval.requested while the approved call runs unchanged", async () => {
+    // Assembled at runtime so secret scanners do not flag the test file.
+    const apiKey = ["sk", "ant", "a1b2c3d4e5f6g7h8i9j0k1l2"].join("-");
+    const shortPassword = "hunter2";
+    const content = `region=eu\nmodel=example\nOPENAI=${apiKey}\ngateway ${TOKEN}\n`;
+    fs.writeFileSync(path.join(workspace, "app.conf"), "region=us\n");
+    await restart({
+      provider: oneRoundProvider(
+        [
+          {
+            id: "tc-write",
+            name: "fs_write",
+            arguments: {
+              path: "app.conf",
+              content,
+              options: { password: shortPassword, mode: "text" },
+            },
+          },
+        ],
+        []
+      ),
+      model: "mock-model",
+      approvalTimeoutMs: 5000,
+    });
+    const c = await connect();
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.writeWorkspace",
+      enabled: true,
+      approval: "ask",
+    });
+    const prompt = c.rpc("agent.prompt", { sessionId: "masked", prompt: "update config" });
+    const requested = await waitForEvent(c, "approval.requested", undefined, 3000);
+    const approval = requested.approval as {
+      id: string;
+      capability: string;
+      args: { path: string; content: string; options: Record<string, string> };
+      diffPreview: string;
+    };
+
+    const listed = await c.rpc("approval.list");
+    for (const payload of [JSON.stringify(requested), JSON.stringify(listed.result)]) {
+      expect(payload).not.toContain(apiKey);
+      expect(payload).not.toContain(TOKEN);
+      expect(payload).not.toContain(shortPassword);
+    }
+    // Enough context stays for a decision: path, setting names and other lines.
+    expect(approval.capability).toBe("filesystem.writeWorkspace");
+    expect(approval.args.path).toBe("app.conf");
+    expect(approval.args.content).toContain("OPENAI=[REDACTED]");
+    expect(approval.args.options).toEqual({ password: "[REDACTED]", mode: "text" });
+    expect(approval.diffPreview).toContain("-region=us");
+    expect(approval.diffPreview).toContain("+region=eu");
+    expect(approval.diffPreview).toContain("+OPENAI=[REDACTED]");
+
+    await c.rpc("approval.respond", { id: approval.id, approved: true });
+    await prompt;
+    expect(fs.readFileSync(path.join(workspace, "app.conf"), "utf8")).toBe(content);
+  });
+
   it("registers core tools and resolves ask-mode agent.prompt approvals", async () => {
     fs.writeFileSync(path.join(workspace, "notes.txt"), "alpha\nbeta\n");
     const seenToolNames: string[][] = [];
