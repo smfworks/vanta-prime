@@ -11,15 +11,8 @@ import {
   type SkillValidateShape,
   type SkillViewShape,
 } from "../skillsUi.js";
-import { IconPlus, IconRefresh, IconSparkles } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
-
-const BADGE_TONES = {
-  muted: "border-vp-border/80 bg-vp-void/50 text-vp-muted",
-  verified: "border-vp-verified/40 bg-vp-verified/10 text-vp-verified",
-  block: "border-vp-block/40 bg-vp-block/10 text-vp-block",
-  warn: "border-vp-warn/40 bg-vp-warn/10 text-vp-warn",
-} as const;
+import { IconPlus, IconRefresh } from "./icons.js";
+import { Badge, Button, Card, EmptyState, StatusBadge } from "./primitives.js";
 
 export function SkillsPanel({
   skills,
@@ -71,42 +64,27 @@ export function SkillsPanel({
   const badge = validationBadge(validation, validating);
 
   return (
-    <section id="skills" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
-        <SectionTitle
-          icon={<IconSparkles />}
-          kicker="Layered skill catalog"
-          title="Skills"
-          meta={`${skills.length} active · ${invalidSkills.length} invalid`}
-        />
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-          >
+    <Card
+      id="skills"
+      title="Skills"
+      description="Written instructions your agents load when a task needs them."
+      actions={
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={onRefresh}>
             <IconRefresh className="h-3.5 w-3.5" /> Refresh
-          </button>
-          <button
-            type="button"
-            onClick={onNew}
-            className="vp-button-primary inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-          >
-            <IconPlus className="h-3.5 w-3.5" /> New Skill
-          </button>
+          </Button>
+          <Button size="sm" variant="primary" onClick={onNew}>
+            <IconPlus className="h-3.5 w-3.5" /> New skill
+          </Button>
         </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-5 p-5 xl:grid-cols-12">
+      }
+    >
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         <div className="space-y-4 xl:col-span-5">
           <div>
-            <div className="mb-2 text-xs font-semibold text-vp-muted">
-              Active skills
-            </div>
+            <h3 className="mb-2 text-sm font-semibold">Active skills</h3>
             {skills.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center text-xs text-vp-muted">
-                No active skills discovered.
-              </div>
+              <EmptyState title="No active skills discovered" />
             ) : (
               <div className="space-y-2">
                 {skills.map((skill) => {
@@ -118,22 +96,16 @@ export function SkillsPanel({
                       type="button"
                       data-skill-name={skill.name}
                       onClick={() => onSelect(skill.name)}
-                      className={`w-full rounded-xl border p-3 text-left transition ${
+                      className={`w-full rounded-[10px] border p-3 text-left transition ${
                         selected
                           ? "border-vp-electric/40 bg-vp-electric/10"
-                          : "border-vp-border/80 bg-vp-void/35 hover:border-vp-electric/30"
+                          : "border-vp-border hover:border-vp-electric/40"
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-medium text-vp-text">{skill.name}</span>
-                        <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-1.5 py-0.5 text-xs text-vp-electric">
-                          {SKILL_LAYER_LABELS[skill.layer]}
-                        </span>
-                        {shadowed ? (
-                          <span className="rounded-full border border-vp-warn/40 bg-vp-warn/10 px-1.5 py-0.5 font-mono text-xs text-vp-warn">
-                            {shadowed}
-                          </span>
-                        ) : null}
+                        <span className="text-sm font-medium text-vp-text">{skill.name}</span>
+                        <Badge>{SKILL_LAYER_LABELS[skill.layer]}</Badge>
+                        {shadowed ? <Badge>{shadowed}</Badge> : null}
                       </div>
                       <div className="mt-1 text-xs text-vp-muted">{skill.description}</div>
                       <div className="mt-1 font-mono text-xs text-vp-muted">
@@ -147,37 +119,29 @@ export function SkillsPanel({
           </div>
 
           <div>
-            <div className="mb-2 text-xs font-semibold text-vp-warn">
-              Invalid skills
-            </div>
+            <h3 className="mb-2 text-sm font-semibold">Invalid skills</h3>
             {invalidSkills.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-4 text-center text-xs text-vp-muted">
-                No invalid skills.
-              </div>
+              <EmptyState title="No invalid skills" />
             ) : (
               <div className="space-y-2">
                 {invalidSkills.map((skill) => {
                   const selected =
-                    selectedInvalid &&
-                    selectedName === skill.name &&
-                    view?.layer === skill.layer;
+                    selectedInvalid && selectedName === skill.name && view?.layer === skill.layer;
                   return (
                     <button
                       key={`${skill.layer}:${skill.path}`}
                       type="button"
                       data-invalid-skill={skill.name}
                       onClick={() => onSelectInvalid(skill)}
-                      className={`w-full rounded-xl border p-3 text-left transition ${
+                      className={`w-full rounded-[10px] border p-3 text-left transition ${
                         selected
                           ? "border-vp-warn/50 bg-vp-warn/10"
-                          : "border-vp-border/80 bg-vp-void/35 hover:border-vp-warn/30"
+                          : "border-vp-border hover:border-vp-warn/40"
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-medium text-vp-text">{skill.name}</span>
-                        <span className="rounded-full border border-vp-warn/40 bg-vp-warn/10 px-1.5 py-0.5 text-xs text-vp-warn">
-                          {SKILL_LAYER_LABELS[skill.layer]}
-                        </span>
+                        <span className="text-sm font-medium text-vp-text">{skill.name}</span>
+                        <Badge tone="attention">{SKILL_LAYER_LABELS[skill.layer]}</Badge>
                       </div>
                       <div className="mt-1 truncate font-mono text-xs text-vp-muted">
                         {skill.path}
@@ -199,40 +163,31 @@ export function SkillsPanel({
           {editorOpen ? (
             <form
               onSubmit={onSave}
-              className="space-y-3 rounded-xl border border-vp-border/70 bg-vp-void/35 p-4"
+              className="space-y-3 rounded-[10px] border border-vp-border p-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-vp-muted">
-                  Skill editor
-                </div>
-                <span
-                  data-skill-validation={badge.label}
-                  className={`rounded-full border px-2 py-0.5 text-xs ${BADGE_TONES[badge.tone]}`}
-                >
-                  {badge.label}
+                <div className="text-xs font-semibold text-vp-muted">Skill editor</div>
+                <span data-skill-validation={badge.label}>
+                  <StatusBadge status={badge.label} tone={badge.tone} />
                 </span>
               </div>
               <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                  Name
-                </span>
+                <span className="mb-1 block text-xs font-semibold text-vp-muted">Name</span>
                 <input
                   id="skill-editor-name"
                   value={editorName}
                   onChange={(event) => onEditorName(event.target.value)}
-                  className="vp-control w-full rounded-lg px-3 py-2 text-xs"
+                  className="vp-control w-full rounded-md px-3 py-2 text-xs"
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                  SKILL.md
-                </span>
+                <span className="mb-1 block text-xs font-semibold text-vp-muted">SKILL.md</span>
                 <textarea
                   id="skill-editor-content"
                   value={editorContent}
                   onChange={(event) => onEditorContent(event.target.value)}
                   rows={16}
-                  className="vp-control w-full rounded-lg px-3 py-2 font-mono text-xs"
+                  className="vp-control w-full rounded-md px-3 py-2 font-mono text-xs"
                 />
               </label>
               {validation && !validation.ok ? (
@@ -248,7 +203,7 @@ export function SkillsPanel({
               {saveResult ? (
                 <div
                   data-skill-save-status={saveResult.saved ? "saved" : "blocked"}
-                  className={`rounded-lg border px-3 py-2 text-xs ${
+                  className={`rounded-md border px-3 py-2 text-xs ${
                     saveResult.saved
                       ? "border-vp-verified/40 bg-vp-verified/10 text-vp-verified"
                       : "border-vp-block/40 bg-vp-block/10 text-vp-block"
@@ -263,7 +218,7 @@ export function SkillsPanel({
                     <button
                       type="button"
                       onClick={onOpenSnapshots}
-                      className="ml-2 underline decoration-vp-verified/60"
+                      className="ml-2 cursor-pointer underline"
                     >
                       Open Snapshots
                     </button>
@@ -272,28 +227,25 @@ export function SkillsPanel({
               ) : null}
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs text-vp-muted">
-                  Saves go through skills.selfModify and the verification gate.
+                  Saving needs the skill editing permission and passes a safety check first.
                 </span>
                 <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={onCancelEdit}
-                    className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
-                  >
+                  <Button size="sm" onClick={onCancelEdit}>
                     Cancel
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="submit"
+                    size="sm"
+                    variant="primary"
                     disabled={saving || validating || validation?.ok !== true}
-                    className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
                   >
                     {saving ? "Saving…" : "Save"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             </form>
           ) : view ? (
-            <div className="space-y-3 rounded-xl border border-vp-border/70 bg-vp-void/35 p-4">
+            <div className="space-y-3 rounded-[10px] border border-vp-border p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-sm font-semibold text-vp-text">{view.name}</div>
@@ -306,17 +258,11 @@ export function SkillsPanel({
                   </div>
                 </div>
                 {canEditSkill(view.layer) || view.invalid ? (
-                  <button
-                    type="button"
-                    onClick={onEdit}
-                    className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
-                  >
+                  <Button size="sm" onClick={onEdit}>
                     Edit
-                  </button>
+                  </Button>
                 ) : (
-                  <span className="text-xs text-vp-muted">
-                    Read-only {view.layer} layer
-                  </span>
+                  <span className="text-xs text-vp-muted">Read-only {view.layer} layer</span>
                 )}
               </div>
               {view.invalid && view.errors.length > 0 ? (
@@ -326,13 +272,15 @@ export function SkillsPanel({
                   ))}
                 </ul>
               ) : null}
-              <pre className="vp-scroll max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg border border-vp-border/70 bg-vp-void/50 p-3 font-mono text-xs text-vp-text">
+              <pre
+                tabIndex={0}
+                aria-label="SKILL.md"
+                className="vp-scroll max-h-[360px] overflow-auto whitespace-pre-wrap rounded-md border border-vp-border p-3 font-mono text-xs text-vp-text"
+              >
                 {view.raw || "(empty SKILL.md)"}
               </pre>
               <div>
-                <div className="mb-1 text-xs font-semibold text-vp-muted">
-                  Resources
-                </div>
+                <div className="mb-1 text-xs font-semibold text-vp-muted">Resources</div>
                 {view.resources.length === 0 ? (
                   <div className="text-xs text-vp-muted">No extra resources.</div>
                 ) : (
@@ -345,12 +293,12 @@ export function SkillsPanel({
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-10 text-center text-xs text-vp-muted">
-              Select a skill to view its SKILL.md body and resources, or create a new workspace skill.
-            </div>
+            <EmptyState title="No skill selected">
+              Select a skill to read it, or create a new one in this workspace.
+            </EmptyState>
           )}
         </div>
       </div>
-    </section>
+    </Card>
   );
 }

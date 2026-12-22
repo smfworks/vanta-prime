@@ -459,7 +459,7 @@ export function AuditExplorer({ source }: { source: AuditSource }) {
               setFeed((prev) => prev && showPending(prev));
               scroller.current?.scrollTo({ top: 0 });
             }}
-            className="vp-button-primary absolute top-11 left-1/2 z-[2] -translate-x-1/2 cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold whitespace-nowrap shadow-lg"
+            className="vp-button-primary absolute top-11 left-1/2 z-[2] -translate-x-1/2 cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold whitespace-nowrap shadow-vp-raised"
           >
             {pending} new event{pending === 1 ? "" : "s"} — jump to top
           </button>

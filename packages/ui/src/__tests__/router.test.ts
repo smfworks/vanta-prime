@@ -26,6 +26,10 @@ describe("hash router", () => {
     expect(parseRoute("#/library/audit").view).toBe("sources");
   });
 
+  it("keeps links to the old Agents address working", () => {
+    expect(parseRoute("#/library/agents")).toEqual({ area: "settings", view: "agents" });
+  });
+
   it("carries a valid session id and drops an unsafe one", () => {
     expect(parseRoute("#/chat/sess_01ab").sessionId).toBe("sess_01ab");
     const scoped = { area: "chat", view: "conversation", sessionId: "agent:one.two" } as const;

@@ -1,7 +1,93 @@
 import type { FormEvent } from "react";
+import { CRON_PRESETS, describeCron } from "../cronText.js";
 import type { CronShape } from "../types.js";
-import { IconCalendar, IconPlus, IconTrash } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
+import { IconClock } from "./icons.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Select,
+  StatusBadge,
+  Switch,
+  TextArea,
+  TextField,
+  Timestamp,
+  listItemClass,
+} from "./primitives.js";
+
+function cronSummary(expr: string, timezone: string): string {
+  const description = describeCron(expr, timezone);
+  return description.kind === "described" ? description.text : `Custom schedule (${timezone})`;
+}
+
+function JobRow({
+  job,
+  onToggle,
+  onTrigger,
+  onDelete,
+}: {
+  job: CronShape;
+  onToggle: (id: string, enabled: boolean) => void;
+  onTrigger: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <li
+      data-cron-job={job.id}
+      className={`${listItemClass()} flex flex-wrap items-start justify-between gap-3`}
+    >
+      <div className="min-w-0 flex-1 basis-64">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-medium">{job.name}</h3>
+          <StatusBadge
+            status={job.enabled ? "active" : "paused"}
+            tone={job.enabled ? "verified" : "muted"}
+          />
+          {job.regulatoryMode ? <Badge>Validated sources only</Badge> : null}
+        </div>
+        <p data-cron-text className="mt-1 text-sm">
+          {cronSummary(job.cronExpr, job.timezone)}
+        </p>
+        <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-vp-muted">
+          {job.nextRunAt ? (
+            <span data-cron-next>
+              Next run <Timestamp value={job.nextRunAt} /> your time
+            </span>
+          ) : null}
+          {job.lastRunAt ? (
+            <span>
+              Last run <Timestamp value={job.lastRunAt} />
+            </span>
+          ) : null}
+          <span>Delivers to {job.targetChannel}</span>
+          <span className="font-mono">{job.cronExpr}</span>
+        </p>
+        <p className="mt-2 line-clamp-2 text-xs leading-5 text-vp-muted">{job.prompt}</p>
+      </div>
+      <div className="flex shrink-0 flex-wrap gap-2">
+        <Button size="sm" aria-label={`Run now: ${job.name}`} onClick={() => onTrigger(job.id)}>
+          Run now
+        </Button>
+        <Button
+          size="sm"
+          aria-label={`${job.enabled ? "Pause" : "Resume"} ${job.name}`}
+          onClick={() => onToggle(job.id, !job.enabled)}
+        >
+          {job.enabled ? "Pause" : "Resume"}
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          aria-label={`Delete ${job.name}`}
+          onClick={() => onDelete(job.id)}
+        >
+          Delete
+        </Button>
+      </div>
+    </li>
+  );
+}
 
 export function CronPanel({
   jobs,
@@ -36,187 +122,98 @@ export function CronPanel({
   onTrigger: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
-  return (
-    <section
-      id="scheduler"
-      className="vp-panel overflow-hidden rounded-2xl"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
-        <SectionTitle
-          icon={<IconCalendar />}
-          kicker="Autonomous heartbeat"
-          title="Schedules"
-          meta={`${jobs.length} configured`}
-        />
-        <span className="hidden rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-1 text-xs text-vp-muted sm:inline">
-          croner · sqlite
-        </span>
-      </div>
-      <div className="p-5">
-        {jobs.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center">
-            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-vp-border/80 bg-vp-surface/60 text-vp-muted">
-              <IconCalendar />
-            </div>
-            <div className="mt-3 text-xs font-medium text-vp-text">
-              No scheduled jobs
-            </div>
-            <div className="mt-1 text-xs text-vp-muted">
-              Cron output is delivered to Chat.
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {jobs.map((job) => (
-              <div
-                key={job.id}
-                className="rounded-xl border border-vp-border/80 bg-vp-void/35 p-3"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          job.enabled
-                            ? "bg-vp-verified"
-                            : "bg-vp-muted/50"
-                        }`}
-                      />
-                      <span className="truncate text-xs font-medium text-vp-text">
-                        {job.name}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-xs text-vp-muted">
-                      <span className="rounded border border-vp-border/80 bg-vp-surface/50 px-1.5 py-0.5">
-                        {job.cronExpr}
-                      </span>
-                      <span className="rounded border border-vp-border/80 bg-vp-surface/50 px-1.5 py-0.5">
-                        {job.targetChannel}
-                      </span>
-                      <span className="text-vp-border">·</span>
-                      <span>{job.timezone}</span>
-                      {job.regulatoryMode && (
-                        <span className="rounded border border-vp-verified/30 bg-vp-verified/[0.06] px-1.5 py-0.5 text-vp-verified">
-                          regulatory
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-2 line-clamp-2 text-xs leading-5 text-vp-muted">
-                      {job.prompt}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onToggle(job.id, !job.enabled)}
-                      className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      {job.enabled ? "Pause" : "Enable"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onTrigger(job.id)}
-                      className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      Run
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDelete(job.id)}
-                      aria-label={`Delete ${job.name}`}
-                      className="vp-button-ghost flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-vp-muted hover:text-vp-block"
-                    >
-                      <IconTrash className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+  // The gateway runs new schedules in UTC unless it is told otherwise.
+  const description = describeCron(cronExpr, "UTC");
+  const preset = CRON_PRESETS.find((item) => item.expr === cronExpr.trim());
 
-        <form
-          onSubmit={onCreate}
-          className="mt-5 space-y-3 rounded-xl border border-vp-border/70 bg-vp-void/35 p-4"
+  return (
+    <Card
+      id="scheduler"
+      title="Schedules"
+      description="Prompts the agent runs on its own, at the times you set."
+    >
+      {jobs.length === 0 ? (
+        <EmptyState title="No schedules yet">
+          Create one below. Results are delivered to the channel you choose.
+        </EmptyState>
+      ) : (
+        <ul className="space-y-3">
+          {jobs.map((job) => (
+            <JobRow
+              key={job.id}
+              job={job}
+              onToggle={onToggle}
+              onTrigger={onTrigger}
+              onDelete={onDelete}
+            />
+          ))}
+        </ul>
+      )}
+
+      <form onSubmit={onCreate} className="mt-6 space-y-4 border-t border-vp-border pt-5">
+        <h3 className="text-sm font-semibold">New schedule</h3>
+        <div className="grid items-start gap-4 sm:grid-cols-2">
+          <TextField label="Name" value={cronName} onChange={onName} placeholder="Nightly digest" />
+          <TextField
+            label="Deliver to"
+            value={cronChannel}
+            onChange={onChannel}
+            placeholder="web"
+          />
+          <Select
+            label="How often"
+            value={preset?.expr ?? ""}
+            options={[
+              ...CRON_PRESETS.map((item) => ({ value: item.expr, label: item.label })),
+              { value: "", label: "Custom" },
+            ]}
+            onChange={(expr) => {
+              if (expr) onExpr(expr);
+            }}
+          />
+          <TextField
+            label="Cron expression"
+            mono
+            value={cronExpr}
+            onChange={onExpr}
+            placeholder="0 2 * * *"
+            error={description.kind === "invalid" ? description.reason : undefined}
+          />
+        </div>
+        <p
+          role="status"
+          data-cron-preview={description.kind}
+          className="flex items-center gap-2 text-sm"
         >
-          <div className="flex items-center gap-2 text-xs font-semibold text-vp-muted">
-            <IconPlus className="h-3.5 w-3.5 text-vp-electric" />
-            New scheduled job
-          </div>
-          <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                Job name
-              </span>
-              <input
-                value={cronName}
-                onChange={(e) => onName(e.target.value)}
-                placeholder="Nightly digest"
-                className="vp-control w-full rounded-lg px-3 py-2 text-xs"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                Cron expression
-              </span>
-              <input
-                value={cronExpr}
-                onChange={(e) => onExpr(e.target.value)}
-                placeholder="0 2 * * *"
-                className="vp-control w-full rounded-lg px-3 py-2 font-mono text-xs"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                Target channel
-              </span>
-              <input
-                value={cronChannel}
-                onChange={(e) => onChannel(e.target.value)}
-                placeholder="web"
-                className="vp-control w-full rounded-lg px-3 py-2 text-xs"
-              />
-            </label>
-            <label className="block cursor-pointer">
-              <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                Regulatory Mode
-              </span>
-              <span className="flex items-center gap-2 rounded-lg border border-vp-border/70 bg-vp-void/50 px-3 py-2 text-xs text-vp-muted">
-                <input
-                  type="checkbox"
-                  checked={cronRegulatory}
-                  onChange={(e) => onRegulatory(e.target.checked)}
-                  className="accent-vp-electric"
-                />
-                Require validated sources
-              </span>
-            </label>
-            <label className="block sm:col-span-2 lg:col-span-4">
-              <span className="mb-1 block text-xs font-semibold text-vp-muted">
-                Prompt
-              </span>
-              <input
-                value={cronPrompt}
-                onChange={(e) => onPrompt(e.target.value)}
-                placeholder="Prompt to run"
-                className="vp-control w-full rounded-lg px-3 py-2 text-xs"
-              />
-            </label>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-vp-muted">
-              Cron writes are capability-gated.
-            </span>
-            <button
-              type="submit"
-              disabled={!cronName.trim() || !cronPrompt.trim()}
-              className="vp-button-primary cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed"
-            >
-              Schedule
-            </button>
-          </div>
-        </form>
-      </div>
-    </section>
+          <IconClock className="h-4 w-4 shrink-0 text-vp-muted" />
+          {description.kind === "described"
+            ? description.text
+            : description.kind === "custom"
+              ? "Custom schedule. The gateway checks it when you save, and then shows the next run."
+              : "Enter a valid schedule to see when it runs."}
+        </p>
+        <TextArea
+          label="Prompt"
+          value={cronPrompt}
+          onChange={onPrompt}
+          placeholder="Summarize yesterday's changes"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Switch
+            label="Validated sources only"
+            title="Every answer must cite a validated source, or nothing is delivered"
+            checked={cronRegulatory}
+            onChange={onRegulatory}
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={!cronName.trim() || !cronPrompt.trim() || description.kind === "invalid"}
+          >
+            Create schedule
+          </Button>
+        </div>
+      </form>
+    </Card>
   );
 }

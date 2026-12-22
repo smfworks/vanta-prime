@@ -321,3 +321,21 @@ export function IconUsers({ className = "h-4 w-4" }: IconProps) {
     </Glyph>
   );
 }
+
+export function IconSearch({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <Glyph className={className}>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="m16 16 4.5 4.5" />
+    </Glyph>
+  );
+}
+
+export function IconKeyboard({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <Glyph className={className}>
+      <rect x="2.5" y="6" width="19" height="12" rx="2" />
+      <path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14h8" />
+    </Glyph>
+  );
+}

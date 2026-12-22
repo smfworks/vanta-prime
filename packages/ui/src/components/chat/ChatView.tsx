@@ -275,7 +275,7 @@ export function ChatView({
               <Button
                 size="sm"
                 onClick={follow}
-                className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-vp-elevated"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-vp-fill"
               >
                 {waiting ? "Approval needed. Jump to it" : "Jump to latest"}
               </Button>

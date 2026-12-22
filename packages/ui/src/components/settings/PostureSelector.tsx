@@ -7,7 +7,7 @@ import {
   type PostureChanges,
 } from "../../capabilityGroups.js";
 import type { CapMeta, SettingsShape } from "../../types.js";
-import { Badge, Button, ConfirmDialog } from "../primitives.js";
+import { Badge, Button, ConfirmDialog, type ConfirmRequest } from "../primitives.js";
 
 export interface PosturePresetView extends PosturePresetLike {
   id: string;
@@ -44,6 +44,23 @@ function ChangeList({ changes, meta }: { changes: PostureChanges; meta: CapMeta[
       ) : null}
     </div>
   );
+}
+
+/** Applying a preset always goes through this, wherever it was chosen. */
+export function presetRequest(
+  preset: PosturePresetView,
+  settings: SettingsShape,
+  meta: CapMeta[],
+  onApply: (preset: PosturePresetView) => void
+): ConfirmRequest {
+  return {
+    title: `Apply “${preset.label}”?`,
+    body: "This is everything that will change. Permissions not listed stay as they are.",
+    details: <ChangeList changes={postureChanges(settings, preset)} meta={meta} />,
+    confirmLabel: "Apply preset",
+    tone: "primary",
+    onConfirm: () => onApply(preset),
+  };
 }
 
 export function PostureSelector({
@@ -115,18 +132,7 @@ export function PostureSelector({
       </ul>
       <ConfirmDialog
         onClose={() => setPreviewId("")}
-        request={
-          preview
-            ? {
-                title: `Apply “${preview.label}”?`,
-                body: "This is everything that will change. Permissions not listed stay as they are.",
-                details: <ChangeList changes={postureChanges(settings, preview)} meta={meta} />,
-                confirmLabel: "Apply preset",
-                tone: "primary",
-                onConfirm: () => onApply(preview),
-              }
-            : null
-        }
+        request={preview ? presetRequest(preview, settings, meta, onApply) : null}
       />
     </section>
   );

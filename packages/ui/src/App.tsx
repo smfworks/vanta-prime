@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { GatewayClient } from "./rpcClient.js";
 import {
   OnboardingWizard,
@@ -30,7 +31,7 @@ import {
   type PanelLoadKey,
   type PanelLoads,
 } from "./panelLoads.js";
-import { formatRoute, navigate, parseRoute, replaceRoute, useRoute } from "./router.js";
+import { areaHref, formatRoute, navigate, parseRoute, replaceRoute, useRoute } from "./router.js";
 import {
   browserTokenStorage,
   clearLegacyLocalStorageToken,
@@ -74,7 +75,24 @@ import {
   type PromptInput,
 } from "./chatStore.js";
 import { addApproval, closeApproval, pendingApprovals, syncApprovals } from "./approvalQueue.js";
-import { capabilityHelp, modePatch, type CapabilityMode } from "./capabilityGroups.js";
+import {
+  capabilityHelp,
+  matchingPreset,
+  modePatch,
+  type CapabilityMode,
+} from "./capabilityGroups.js";
+import {
+  LIST_ITEMS,
+  createShortcutMatcher,
+  isModalOpen,
+  isTypingTarget,
+  modifierLabel,
+  nextListIndex,
+  type Command,
+  type ShortcutAction,
+} from "./commands.js";
+import { consoleCommands } from "./consoleCommands.js";
+import { useTheme } from "./theme.js";
 import { hasVisionProvider, postureLabel } from "./chatFormat.js";
 import type { PolicyVerdict } from "./policyTest.js";
 import { ChatView } from "./components/chat/ChatView.js";
@@ -83,6 +101,9 @@ import { ApprovalBanner } from "./components/ApprovalBanner.js";
 import { ApprovalInbox } from "./components/approvals/ApprovalInbox.js";
 import { AuditPanel } from "./components/AuditPanel.js";
 import { CapabilitiesPanel } from "./components/CapabilitiesPanel.js";
+import { CommandPalette } from "./components/CommandPalette.js";
+import { ShortcutHelp } from "./components/ShortcutHelp.js";
+import { presetRequest, type PosturePresetView } from "./components/settings/PostureSelector.js";
 import { ConnectionGate } from "./components/ConnectionGate.js";
 import { ConnectionPanel } from "./components/ConnectionPanel.js";
 import { CronPanel } from "./components/CronPanel.js";
@@ -98,8 +119,8 @@ import { WorkflowsVcsPanel } from "./components/WorkflowsVcsPanel.js";
 import { ProvidersMediaPanel } from "./components/ProvidersMediaPanel.js";
 import { ExternalChannelsPanel } from "./components/ExternalChannelsPanel.js";
 import { SchedulerHistoryPanel } from "./components/SchedulerHistoryPanel.js";
-import { AgentsRoutingPanel } from "./components/AgentsRoutingPanel.js";
-import { SignedIndexPanel } from "./components/SignedIndexPanel.js";
+import { AgentsRoutingPanel, type AgentActions } from "./components/AgentsRoutingPanel.js";
+import { SignedIndexPanel, type SignedIndexActions } from "./components/SignedIndexPanel.js";
 import { ObservabilityPanel } from "./components/ObservabilityPanel.js";
 import { PanelSlot } from "./components/PanelSlot.js";
 import {
@@ -124,9 +145,10 @@ import {
   type SkillViewShape,
 } from "./skillsUi.js";
 import type { PluginUiPanelContentShape, PluginUiPanelShape } from "./pluginUi.js";
-import { SubagentsPanel } from "./components/SubagentsPanel.js";
+import { SubagentsPanel, isSubagentActive } from "./components/SubagentsPanel.js";
 import {
   PersistentRunCard,
+  isRunFinished,
   type PersistentRunShape,
 } from "./components/PersistentRunCard.js";
 import type {
@@ -139,7 +161,9 @@ import type {
 } from "./improveUi.js";
 import {
   parseWorkflowInputs,
+  workflowInputFields,
   type DiscoveredWorkflowShape,
+  type WorkflowInputField,
   type WorkflowRunShape,
   type WorkflowValidationShape,
   type WorktreeDiffShape,
@@ -169,6 +193,7 @@ import type {
 } from "./phase7Ui.js";
 
 let turnSeq = 1;
+const MODIFIER = modifierLabel(navigator.platform);
 
 /** One attempt to open the console. A new object starts a new connection. */
 interface ConnectionTarget {
@@ -181,10 +206,7 @@ function resolvedGateway(): string {
   const injected = (window as typeof window & { __VANTA_GATEWAY_PORT__?: unknown })
     .__VANTA_GATEWAY_PORT__;
   const injectedPort =
-    typeof injected === "number" &&
-    Number.isInteger(injected) &&
-    injected > 0 &&
-    injected < 65536
+    typeof injected === "number" && Number.isInteger(injected) && injected > 0 && injected < 65536
       ? injected
       : null;
   return resolveGatewayHttpBase({
@@ -216,6 +238,8 @@ export function App() {
   const route = useRoute();
   const { toasts, notify, dismiss } = useToasts();
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const [overlay, setOverlay] = useState<"palette" | "help" | null>(null);
+  const [theme, setTheme] = useTheme();
   const [gateway, setGateway] = useState(resolvedGateway);
   const [target, setTarget] = useState<ConnectionTarget | null>(() => {
     const token = readOperatorToken({
@@ -309,6 +333,8 @@ export function App() {
     null
   );
   const [workflowInputsJson, setWorkflowInputsJson] = useState("{}");
+  /** Kept apart from validation, because a failed check does not describe the inputs. */
+  const [workflowFields, setWorkflowFields] = useState<WorkflowInputField[]>([]);
   const [worktreeDiff, setWorktreeDiff] = useState<WorktreeDiffShape | null>(null);
   const [worktreeError, setWorktreeError] = useState("");
   const [vcsPushNotice, setVcsPushNotice] = useState("");
@@ -326,9 +352,7 @@ export function App() {
   const [routingRules, setRoutingRules] = useState<RoutingRuleView[]>([]);
   const [agentMessages, setAgentMessages] = useState<AgentMessageView[]>([]);
   const [indexKeys, setIndexKeys] = useState<TrustedIndexKeyView[]>([]);
-  const [indexVerification, setIndexVerification] = useState<IndexVerificationView | null>(
-    null
-  );
+  const [indexVerification, setIndexVerification] = useState<IndexVerificationView | null>(null);
   const [importedSkills, setImportedSkills] = useState<ImportedSkillView[]>([]);
   const [timelineSpans, setTimelineSpans] = useState<TimelineSpanView[]>([]);
   const [usageSummary, setUsageSummary] = useState<UsageSummaryView | null>(null);
@@ -653,8 +677,7 @@ export function App() {
 
   // A turn started elsewhere has no response to wait for, so watch its transcript.
   const activeTurn = runningTurn(sessionChat(chat, sessionId));
-  const watching =
-    connection.phase === "online" && activeTurn !== undefined && !activeTurn.local;
+  const watching = connection.phase === "online" && activeTurn !== undefined && !activeTurn.local;
   useEffect(() => {
     if (!watching) return;
     const timer = window.setInterval(() => {
@@ -670,6 +693,7 @@ export function App() {
     setPanelLoads({});
     setWizardOpen(false);
     setConfirmRequest(null);
+    setOverlay(null);
     setWizardAutoChecked(false);
     // The next connection may be a different gateway, so carry nothing over.
     setVersion("");
@@ -909,15 +933,10 @@ export function App() {
     if (!client) return;
     setProvidersBusy(true);
     try {
-      const health = await client.request<{ results: ProviderHealthShape[] }>(
-        "providers.health"
-      );
+      const health = await client.request<{ results: ProviderHealthShape[] }>("providers.health");
       setProviderHealth(health.results ?? []);
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Provider health check failed"
-      );
+      notify("error", err instanceof Error ? err.message : "Provider health check failed");
     } finally {
       setProvidersBusy(false);
     }
@@ -930,10 +949,7 @@ export function App() {
       });
       if (detail) setSelectedArtifact(detail);
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to load artifact provenance"
-      );
+      notify("error", err instanceof Error ? err.message : "Unable to load artifact provenance");
     }
   }
 
@@ -944,14 +960,11 @@ export function App() {
         record?: SubagentShape;
       }>("subagent.kill", { subagentId: id, reason: "operator kill switch" });
       if (res?.record) {
-        setSubagents((prev) => [
-          res.record!,
-          ...prev.filter((item) => item.id !== res.record!.id),
-        ]);
+        setSubagents((prev) => [res.record!, ...prev.filter((item) => item.id !== res.record!.id)]);
       } else {
         await refreshSubagents();
       }
-      notify("success", `Kill requested for subagent ${id}.`);
+      notify("success", `Stopping subagent ${id}.`);
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Subagent kill failed");
     }
@@ -982,7 +995,7 @@ export function App() {
         reason: "operator kill switch",
       });
       await refreshSubagents();
-      notify("success", "Kill requested for all active subagents.");
+      notify("success", "Stopping all active subagents.");
     } catch (err: unknown) {
       notify("error", err instanceof Error ? err.message : "Subagent kill-all failed");
     }
@@ -1013,10 +1026,10 @@ export function App() {
     skillValidateTimer.current = window.setTimeout(() => {
       void (async () => {
         try {
-          const result = await clientRef.current?.request<SkillValidateShape>(
-            "skills.validate",
-            { name, content }
-          );
+          const result = await clientRef.current?.request<SkillValidateShape>("skills.validate", {
+            name,
+            content,
+          });
           setSkillValidation(result ?? null);
         } catch (err: unknown) {
           setSkillValidation({
@@ -1068,7 +1081,7 @@ export function App() {
         notify("success", `Saved skill ${name}.`);
         await refreshSkills();
         await refreshSnapshots();
-          try {
+        try {
           const view = await clientRef.current?.request<SkillViewShape>("skills.get", {
             name,
           });
@@ -1110,12 +1123,25 @@ export function App() {
     }
   }
 
+  async function checkIntegrityNow(): Promise<void> {
+    try {
+      const status = await requireClient().request<IntegrityStatusShape>(RECOVERY_METHODS.recheck);
+      applyIntegrity(status);
+      if (status.lockdown?.active) {
+        notify("error", "Integrity lockdown is active. The banner at the top explains what to do.");
+      } else {
+        notify("success", "Integrity check passed.");
+      }
+    } catch (err: unknown) {
+      notify("error", err instanceof Error ? err.message : "The integrity check could not run");
+    }
+  }
+
   async function restoreSnapshot(snapshotId: string): Promise<void> {
     try {
-      const result = await clientRef.current?.request<RestoreResult>(
-        RECOVERY_METHODS.restore,
-        { snapshotId }
-      );
+      const result = await clientRef.current?.request<RestoreResult>(RECOVERY_METHODS.restore, {
+        snapshotId,
+      });
       if (!result) return;
       if (result.restored) {
         notify("success", `Restored ${result.path ?? snapshotId}.`);
@@ -1333,6 +1359,15 @@ export function App() {
     }
   }
 
+  function confirmStopPersistentRun(): void {
+    setConfirmRequest({
+      title: "Stop this persistent run?",
+      body: "It ends now and cannot be resumed. Files it already changed stay as they are. To continue later, pause it instead.",
+      confirmLabel: "Stop run",
+      onConfirm: () => void stopPersistentRun(),
+    });
+  }
+
   function confirmRollbackPersistentRun(round: number): void {
     setConfirmRequest({
       title: `Restore the checkpoint from round ${round}?`,
@@ -1383,7 +1418,7 @@ export function App() {
         setSources(res.sources);
         notify(
           "success",
-          `Ingested ${res.source.id} "${res.source.title}" (${res.chunkCount} chunks, sha256 ${res.source.sha256.slice(0, 12)}…).`
+          `Added ${res.source.id} "${res.source.title}" (${res.chunkCount} chunks, sha256 ${res.source.sha256.slice(0, 12)}…).`
         );
         setSrcTitle("");
         setSrcText("");
@@ -1406,10 +1441,9 @@ export function App() {
 
   async function removeSource(id: string): Promise<void> {
     try {
-      const res = await clientRef.current?.request<{ sources: SourceShape[] }>(
-        "sources.remove",
-        { id }
-      );
+      const res = await clientRef.current?.request<{ sources: SourceShape[] }>("sources.remove", {
+        id,
+      });
       if (res) {
         setSources(res.sources);
         notify("success", "Source removed.");
@@ -1541,10 +1575,7 @@ export function App() {
         setSelectedCandidate(view);
       }
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to load candidate"
-      );
+      notify("error", err instanceof Error ? err.message : "Unable to load candidate");
     }
   }
 
@@ -1555,10 +1586,7 @@ export function App() {
       });
       if (row) setSelectedEvidence(row);
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to load evidence bundle"
-      );
+      notify("error", err instanceof Error ? err.message : "Unable to load evidence bundle");
     }
   }
 
@@ -1570,10 +1598,7 @@ export function App() {
       );
       if (result?.lesson) setSelectedLesson(result.lesson);
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to load lesson"
-      );
+      notify("error", err instanceof Error ? err.message : "Unable to load lesson");
     }
   }
 
@@ -1665,9 +1690,7 @@ export function App() {
       setConfirmRequest({
         title: "Roll back this improvement?",
         body: `${promotion?.targetPath ?? promotionId} goes back to its content before the improvement was approved. Later edits to it are replaced too.`,
-        details: (
-          <NamedItem label="Candidate" id={promotion?.candidateId ?? promotionId} />
-        ),
+        details: <NamedItem label="Candidate" id={promotion?.candidateId ?? promotionId} />,
         confirmLabel: "Roll back",
         onConfirm: () =>
           void improveStep(async () => {
@@ -1682,14 +1705,106 @@ export function App() {
     },
   };
 
+  const agentActions: AgentActions = {
+    onSaveAgent: async (id, input) => {
+      const method = id ? "agents.update" : "agents.create";
+      const saved = await requireClient().request<AgentProfileView>(method, {
+        ...input,
+        ...(id ? { id } : {}),
+      });
+      notify("success", id ? `Saved ${saved.name}.` : `Created ${saved.name}.`);
+      void load("agents");
+    },
+    onDeleteAgent: (agent) => {
+      const rules = routingRules.filter((rule) => rule.targetAgentId === agent.id).length;
+      setConfirmRequest({
+        title: `Delete ${agent.name}?`,
+        body: `Its instructions and permissions are removed for good. Files in its workspace stay.${
+          rules > 0
+            ? ` ${rules} routing rule${rules === 1 ? " still sends" : "s still send"} messages to it, and those will fail until you change ${rules === 1 ? "it" : "them"}.`
+            : ""
+        }`,
+        confirmLabel: "Delete agent",
+        onConfirm: () =>
+          void changeAgents(
+            () => requireClient().request("agents.delete", { id: agent.id }),
+            `Deleted ${agent.name}.`
+          ),
+      });
+    },
+    onToggleAgent: (agent, enabled) =>
+      void changeAgents(
+        () => requireClient().request("agents.update", { id: agent.id, enabled }),
+        `${agent.name} is ${enabled ? "enabled" : "disabled"}.`
+      ),
+    onSaveRoute: async (rule, replaces) => {
+      await changeRoutes((rules) => {
+        if (rule.id !== replaces && rules.some((item) => item.id === rule.id)) {
+          throw new Error(`A rule with the ID ${rule.id} already exists.`);
+        }
+        return replaces
+          ? rules.map((item) => (item.id === replaces ? rule : item))
+          : [...rules, rule];
+      });
+      notify("success", `Saved rule ${rule.id}.`);
+    },
+    onDeleteRoute: (rule) =>
+      setConfirmRequest({
+        title: "Delete this routing rule?",
+        body: `${rule.id} is removed. Messages it matched go to the next rule that fits.`,
+        confirmLabel: "Delete rule",
+        onConfirm: () =>
+          void changeAgents(
+            () => changeRoutes((rules) => rules.filter((item) => item.id !== rule.id)),
+            `Deleted rule ${rule.id}.`
+          ),
+      }),
+  };
+
+  async function changeAgents(change: () => Promise<unknown>, done: string): Promise<void> {
+    try {
+      await change();
+      notify("success", done);
+    } catch (err: unknown) {
+      notify("error", err instanceof Error ? err.message : "The change could not be saved");
+    }
+    void load("agents");
+  }
+
+  /** The gateway replaces the whole list, so start from its latest copy, not this page's. */
+  async function changeRoutes(
+    change: (rules: RoutingRuleView[]) => RoutingRuleView[]
+  ): Promise<void> {
+    const client = requireClient();
+    const latest = await client.request<{ rules: RoutingRuleView[] }>("agents.routes.list");
+    const saved = await client.request<{ rules: RoutingRuleView[] }>("agents.routes.set", {
+      rules: change(latest.rules ?? []),
+    });
+    setRoutingRules(saved.rules);
+  }
+
+  const indexActions: SignedIndexActions = {
+    request: (method, params) => requireClient().request(method, params),
+    confirm: setConfirmRequest,
+    notify,
+    onChanged: () => {
+      void load("indexes");
+      void load("skills");
+    },
+  };
+
   const selectedWorkflow =
     discoveredWorkflows.find((item) => item.path === selectedWorkflowPath) ?? null;
   const selectedWorkflowRun =
     workflowRuns.find((item) => item.runId === selectedWorkflowRunId) ?? null;
-  const selectedWorktree =
-    worktrees.find((item) => item.runId === selectedWorktreeRunId) ?? null;
+  const selectedWorktree = worktrees.find((item) => item.runId === selectedWorktreeRunId) ?? null;
 
   async function inspectWorkflow(path: string): Promise<void> {
+    if (path !== selectedWorkflowPath) {
+      // Values for one workflow are unknown inputs to another.
+      setWorkflowInputsJson("{}");
+      setWorkflowFields([]);
+    }
     setSelectedWorkflowPath(path);
     setWorkflowValidation(null);
     try {
@@ -1698,11 +1813,9 @@ export function App() {
         { path }
       );
       if (validated) setWorkflowValidation(validated);
+      if (validated?.workflow) setWorkflowFields(workflowInputFields(validated.workflow.inputs));
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Workflow validation failed"
-      );
+      notify("error", err instanceof Error ? err.message : "Workflow validation failed");
     }
   }
 
@@ -1717,10 +1830,7 @@ export function App() {
       );
       if (validated) setWorkflowValidation(validated);
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Workflow validation failed"
-      );
+      notify("error", err instanceof Error ? err.message : "Workflow validation failed");
     } finally {
       setWorkflowsBusy(false);
     }
@@ -1754,10 +1864,7 @@ export function App() {
       notify("success", `Cancelled workflow run ${runId}.`);
       await refreshWorkflowsVcs();
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Workflow cancel failed"
-      );
+      notify("error", err instanceof Error ? err.message : "Workflow cancel failed");
     } finally {
       setWorkflowsBusy(false);
     }
@@ -1773,10 +1880,7 @@ export function App() {
         setWorkflowRuns((prev) => [run, ...prev.filter((item) => item.runId !== run.runId)]);
       }
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to load workflow run"
-      );
+      notify("error", err instanceof Error ? err.message : "Unable to load workflow run");
     }
   }
 
@@ -1784,16 +1888,12 @@ export function App() {
     setSelectedWorktreeRunId(runId);
     setWorkflowsBusy(true);
     try {
-      const preview = await clientRef.current?.request<WorktreeDiffShape>(
-        "vcs.worktree.diff",
-        { runId }
-      );
+      const preview = await clientRef.current?.request<WorktreeDiffShape>("vcs.worktree.diff", {
+        runId,
+      });
       if (preview) setWorktreeDiff(preview);
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Unable to inspect worktree diff"
-      );
+      notify("error", err instanceof Error ? err.message : "Unable to inspect worktree diff");
     } finally {
       setWorkflowsBusy(false);
     }
@@ -1819,10 +1919,7 @@ export function App() {
       }
       await refreshWorkflowsVcs();
     } catch (err: unknown) {
-      notify(
-        "error",
-        err instanceof Error ? err.message : "Worktree remove failed"
-      );
+      notify("error", err instanceof Error ? err.message : "Worktree remove failed");
     } finally {
       setWorkflowsBusy(false);
     }
@@ -1857,6 +1954,161 @@ export function App() {
     }),
     [connectionEpoch]
   );
+
+  function newChat(): void {
+    openSession(createSessionId());
+    focusComposer();
+  }
+
+  function writeMessage(): void {
+    if (route.area !== "chat") openSession(sessionIdRef.current);
+    focusComposer();
+  }
+
+  function moveInList(step: 1 | -1): boolean {
+    const selector = LIST_ITEMS[route.view];
+    if (!selector) return false;
+    const items = [...document.querySelectorAll<HTMLElement>(selector)];
+    const current = items.findIndex((item) => item.contains(document.activeElement));
+    const next = items[nextListIndex(current, items.length, step)];
+    next?.focus();
+    return next !== undefined;
+  }
+
+  function runShortcut(action: ShortcutAction): boolean {
+    switch (action.type) {
+      case "palette":
+        // The wizard has unsaved steps, so nothing may navigate away beneath it.
+        if (!wizardOpen) setOverlay((open) => (open === "palette" ? null : "palette"));
+        return true;
+      case "new-chat":
+        newChat();
+        return true;
+      case "focus-composer":
+        writeMessage();
+        return true;
+      case "help":
+        setOverlay("help");
+        return true;
+      case "go":
+        navigate(areaHref(action.area, sessionIdRef.current));
+        return true;
+      case "move":
+        return moveInList(action.step);
+      default: {
+        const exhaustive: never = action;
+        return exhaustive;
+      }
+    }
+  }
+
+  const matchShortcut = useRef(createShortcutMatcher());
+  const latestShortcut = useRef(runShortcut);
+  latestShortcut.current = runShortcut;
+  useEffect(() => {
+    if (!opened) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      // A focused table row already moved on J or K.
+      if (event.defaultPrevented) return;
+      const action = matchShortcut.current(event, {
+        typing: isTypingTarget(event.target),
+        modalOpen: isModalOpen(document),
+      });
+      if (action && latestShortcut.current(action)) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [opened]);
+
+  function runCommand(command: Command): void {
+    // Close first, so focus returns to the page before the command moves it. An
+    // open confirmation is cancelled: the operator chose something else.
+    flushSync(() => {
+      setOverlay(null);
+      setConfirmRequest(null);
+    });
+    command.run();
+  }
+
+  async function verifyAuditNow(): Promise<void> {
+    try {
+      const check = await requireClient().request<AuditCheck>("audit.verify");
+      if (check.ok) {
+        notify("success", `Audit chain verified: ${check.count.toLocaleString()} events intact.`);
+      } else {
+        notify("error", `The audit chain is broken at event ${check.brokenAt ?? "unknown"}.`);
+      }
+    } catch (err: unknown) {
+      notify("error", err instanceof Error ? err.message : "The audit check could not run");
+    }
+  }
+
+  function applyPreset(preset: PosturePresetView): void {
+    void updateSettings(
+      {
+        capabilities: preset.capabilities,
+        regulatory: { enabled: preset.regulatoryEnabled },
+      },
+      `Applied the ${preset.label} preset.`,
+      "The preset could not be applied"
+    );
+  }
+
+  function currentCommands(): Command[] {
+    const activePreset = settings ? matchingPreset(settings, presets) : undefined;
+    return consoleCommands({
+      modifier: MODIFIER,
+      sessionId,
+      sessions: sessions.map((item) => ({ id: item.sessionId, title: sessionTitle(item) })),
+      presets:
+        settings && meta.length > 0
+          ? presets.map((preset) => ({ ...preset, current: preset === activePreset }))
+          : [],
+      theme,
+      regulatoryReady: settings !== null && connection.phase === "online",
+      regulatoryOn: settings?.regulatory.enabled === true,
+      activeSubagents: subagents.filter(isSubagentActive).length,
+      persistentRunActive: persistentRun !== null && !isRunFinished(persistentRun),
+      go: navigate,
+      openSession,
+      setTheme,
+      newChat,
+      focusComposer: writeMessage,
+      showShortcuts: () => setOverlay("help"),
+      verifyAudit: () => void verifyAuditNow(),
+      refreshAll: () => {
+        void loadVersion();
+        void Promise.all(PANEL_LOAD_KEYS.map(load)).then(() =>
+          notify("success", "Everything is up to date.")
+        );
+      },
+      checkProviders: () => {
+        navigate("#/settings/providers");
+        void checkProviderHealth();
+      },
+      checkIntegrity: () => void checkIntegrityNow(),
+      openWizard: () => setWizardOpen(true),
+      confirm: {
+        preset: (id) => {
+          const preset = presets.find((item) => item.id === id);
+          if (!preset || !settings) return;
+          if (preset === activePreset) notify("success", `${preset.label} is already in use.`);
+          else setConfirmRequest(presetRequest(preset, settings, meta, () => applyPreset(preset)));
+        },
+        regulatory: confirmRegulatory,
+        stopSubagents: confirmKillAllSubagents,
+        stopPersistentRun: confirmStopPersistentRun,
+        signOut: () =>
+          setConfirmRequest({
+            title: "Sign out?",
+            body: "This tab forgets the gateway token. You need the token, or a new launch link, to come back.",
+            confirmLabel: "Sign out",
+            tone: "primary",
+            onConfirm: signOut,
+          }),
+      },
+    });
+  }
 
   if (!opened) {
     return (
@@ -2057,38 +2309,38 @@ export function App() {
         );
       case "schedules":
         return (
-        <>
-          {slot(
-            "schedules",
-            <CronPanel
-              jobs={jobs}
-              cronName={cronName}
-              cronExpr={cronExpr}
-              cronChannel={cronChannel}
-              cronRegulatory={cronRegulatory}
-              cronPrompt={cronPrompt}
-              onName={setCronName}
-              onExpr={setCronExpr}
-              onChannel={setCronChannel}
-              onRegulatory={setCronRegulatory}
-              onPrompt={setCronPrompt}
-              onCreate={(event) => void createCron(event)}
-              onToggle={(id, enabled) => void setCronEnabled(id, enabled)}
-              onTrigger={(id) => void triggerCron(id)}
-              onDelete={(id) => confirmDeleteCron(id)}
-            />
-          )}
-          {slot(
-            "history",
-            <SchedulerHistoryPanel
-              jobs={jobs}
-              runs={schedulerRuns}
-              receipts={schedulerReceipts}
-              onRefresh={() => void load("history")}
-            />
-          )}
-        </>
-      );
+          <>
+            {slot(
+              "schedules",
+              <CronPanel
+                jobs={jobs}
+                cronName={cronName}
+                cronExpr={cronExpr}
+                cronChannel={cronChannel}
+                cronRegulatory={cronRegulatory}
+                cronPrompt={cronPrompt}
+                onName={setCronName}
+                onExpr={setCronExpr}
+                onChannel={setCronChannel}
+                onRegulatory={setCronRegulatory}
+                onPrompt={setCronPrompt}
+                onCreate={(event) => void createCron(event)}
+                onToggle={(id, enabled) => void setCronEnabled(id, enabled)}
+                onTrigger={(id) => void triggerCron(id)}
+                onDelete={(id) => confirmDeleteCron(id)}
+              />
+            )}
+            {slot(
+              "history",
+              <SchedulerHistoryPanel
+                jobs={jobs}
+                runs={schedulerRuns}
+                receipts={schedulerReceipts}
+                onRefresh={() => void load("history")}
+              />
+            )}
+          </>
+        );
       case "workflows":
         return slot(
           "workflows",
@@ -2102,6 +2354,7 @@ export function App() {
             selectedWorktree={selectedWorktree}
             validation={workflowValidation}
             diff={worktreeDiff}
+            inputFields={workflowFields}
             inputsJson={workflowInputsJson}
             worktreeError={worktreeError}
             pushNotice={vcsPushNotice}
@@ -2117,7 +2370,14 @@ export function App() {
             onInputsJson={setWorkflowInputsJson}
             onValidate={() => void validateSelectedWorkflow()}
             onRun={() => void runSelectedWorkflow()}
-            onCancel={(runId) => void cancelWorkflowRun(runId)}
+            onCancel={(runId) =>
+              setConfirmRequest({
+                title: "Cancel this workflow run?",
+                body: `${runId} stops at its current step and cannot be resumed. Steps that already finished are not undone.`,
+                confirmLabel: "Cancel run",
+                onConfirm: () => void cancelWorkflowRun(runId),
+              })
+            }
             onInspectDiff={(runId) => void inspectWorktreeDiff(runId)}
             onRemoveWorktree={(runId) => confirmRemoveWorktree(runId)}
             onRemotePush={(runId) => void requestRemotePush(runId)}
@@ -2148,7 +2408,7 @@ export function App() {
             onStart={(event) => void startPersistentRun(event)}
             onPause={() => void pausePersistentRun()}
             onResume={() => void resumePersistentRun()}
-            onStop={() => void stopPersistentRun()}
+            onStop={confirmStopPersistentRun}
             onRollback={confirmRollbackPersistentRun}
           />
         );
@@ -2180,58 +2440,54 @@ export function App() {
           />
         );
       case "skills":
-        return (
-        <>
-          {slot(
-            "skills",
-            <SkillsPanel
-              skills={skills}
-              invalidSkills={invalidSkills}
-              selectedName={selectedSkillName}
-              selectedInvalid={selectedSkillInvalid}
-              view={skillView}
-              editorOpen={skillEditorOpen}
-              editorName={skillEditorName}
-              editorContent={skillEditorContent}
-              validation={skillValidation}
-              validating={skillValidating}
-              saving={skillSaving}
-              saveResult={skillSaveResult}
-              onRefresh={() => void refreshSkills()}
-              onSelect={(name) => void loadSkillView(name)}
-              onSelectInvalid={(skill) =>
-                void loadSkillView(skill.name, skill.layer, true)
-              }
-              onNew={() => openNewSkill()}
-              onEdit={() => openSkillEditor()}
-              onEditorName={(value) => {
-                setSkillEditorName(value);
-                scheduleSkillValidation(value, skillEditorContent);
-              }}
-              onEditorContent={(value) => {
-                setSkillEditorContent(value);
-                const nextName = skillEditorName || extractSkillName(value);
-                scheduleSkillValidation(nextName, value);
-              }}
-              onCancelEdit={() => {
-                setSkillEditorOpen(false);
-                setSkillValidation(null);
-              }}
-              onSave={(event) => void saveSkillDraft(event)}
-              onOpenSnapshots={() => navigate("#/activity/snapshots")}
-            />
-          )}
-          {slot(
-            "indexes",
-            <SignedIndexPanel
-              keys={indexKeys}
-              lastVerification={indexVerification}
-              importedSkills={importedSkills}
-              onRefresh={() => void load("indexes")}
-            />
-          )}
-        </>
-      );
+        return slot(
+          "skills",
+          <SkillsPanel
+            skills={skills}
+            invalidSkills={invalidSkills}
+            selectedName={selectedSkillName}
+            selectedInvalid={selectedSkillInvalid}
+            view={skillView}
+            editorOpen={skillEditorOpen}
+            editorName={skillEditorName}
+            editorContent={skillEditorContent}
+            validation={skillValidation}
+            validating={skillValidating}
+            saving={skillSaving}
+            saveResult={skillSaveResult}
+            onRefresh={() => void refreshSkills()}
+            onSelect={(name) => void loadSkillView(name)}
+            onSelectInvalid={(skill) => void loadSkillView(skill.name, skill.layer, true)}
+            onNew={() => openNewSkill()}
+            onEdit={() => openSkillEditor()}
+            onEditorName={(value) => {
+              setSkillEditorName(value);
+              scheduleSkillValidation(value, skillEditorContent);
+            }}
+            onEditorContent={(value) => {
+              setSkillEditorContent(value);
+              const nextName = skillEditorName || extractSkillName(value);
+              scheduleSkillValidation(nextName, value);
+            }}
+            onCancelEdit={() => {
+              setSkillEditorOpen(false);
+              setSkillValidation(null);
+            }}
+            onSave={(event) => void saveSkillDraft(event)}
+            onOpenSnapshots={() => navigate("#/activity/snapshots")}
+          />
+        );
+      case "indexes":
+        return slot(
+          "indexes",
+          <SignedIndexPanel
+            keys={indexKeys}
+            lastVerification={indexVerification}
+            importedSkills={importedSkills}
+            actions={indexActions}
+            onRefresh={() => void load("indexes")}
+          />
+        );
       case "plugins":
         return slot(
           "plugins",
@@ -2248,6 +2504,8 @@ export function App() {
             agents={agentProfiles}
             routes={routingRules}
             messages={agentMessages}
+            meta={meta}
+            actions={agentActions}
             onRefresh={() => void load("agents")}
           />
         );
@@ -2262,16 +2520,7 @@ export function App() {
             online={online}
             focusKey={route.capability}
             onMode={changeCapability}
-            onPreset={(preset) =>
-              void updateSettings(
-                {
-                  capabilities: preset.capabilities,
-                  regulatory: { enabled: preset.regulatoryEnabled },
-                },
-                `Applied the ${preset.label} preset.`,
-                "The preset could not be applied"
-              )
-            }
+            onPreset={applyPreset}
             onRegulatory={confirmRegulatory}
             onTestPolicy={(params) =>
               requireClient().request<PolicyVerdict>("policy.testToolCall", params)
@@ -2332,6 +2581,7 @@ export function App() {
         connection={connection}
         gateway={gateway}
         version={version}
+        modifier={MODIFIER}
         integrityBanner={
           <IntegrityBanner
             lockdown={integrityLockdown}
@@ -2348,6 +2598,8 @@ export function App() {
         regulatoryReady={settings !== null && online}
         onToggleRegulatory={confirmRegulatory}
         onOpenWizard={() => setWizardOpen(true)}
+        onOpenPalette={() => setOverlay("palette")}
+        onOpenHelp={() => setOverlay("help")}
         onSignOut={signOut}
         onRetryConnection={() => supervisorRef.current?.retryNow()}
       >
@@ -2392,6 +2644,17 @@ export function App() {
         />
       ) : null}
       <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+      {/* Last, so it opens above any other dialog. */}
+      {overlay === "palette" ? (
+        <CommandPalette
+          commands={currentCommands()}
+          onClose={() => setOverlay(null)}
+          onRun={runCommand}
+        />
+      ) : null}
+      {overlay === "help" ? (
+        <ShortcutHelp modifier={MODIFIER} onClose={() => setOverlay(null)} />
+      ) : null}
       <ToastRegion toasts={toasts} onDismiss={dismiss} />
     </>
   );

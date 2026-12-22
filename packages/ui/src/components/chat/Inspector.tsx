@@ -1,7 +1,8 @@
-import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { ChatTurn } from "../../chatStore.js";
 import { formatDuration, totalTokens, toolPhrase } from "../../chatFormat.js";
 import { IconX } from "../icons.js";
+import { TabList, TabPanel } from "../ui/Tabs.js";
 import { StepDetails } from "./ToolStep.js";
 
 const TABS = [
@@ -145,18 +146,6 @@ export function Inspector({
   onClose: () => void;
 }) {
   const id = useId();
-  const list = useRef<HTMLDivElement | null>(null);
-
-  function onKeyDown(event: KeyboardEvent): void {
-    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-    if (!step) return;
-    event.preventDefault();
-    const index = TABS.findIndex((item) => item.id === tab);
-    const next = (index + step + TABS.length) % TABS.length;
-    onTab(TABS[next]!.id);
-    list.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
-  }
-
   const content: Record<InspectorTab, ReactNode> = {
     step: <StepTab turns={turns} selection={selection} />,
     sources: <SourcesTab turns={turns} />,
@@ -171,25 +160,7 @@ export function Inspector({
       className="vp-panel flex h-full min-h-0 flex-col overflow-hidden rounded-[10px]"
     >
       <div className="flex items-center justify-between gap-1 border-b border-vp-border px-2 py-2">
-        <div ref={list} role="tablist" aria-label="Inspector" onKeyDown={onKeyDown} className="flex">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              id={`${id}-${item.id}`}
-              aria-selected={item.id === tab}
-              aria-controls={`${id}-panel`}
-              tabIndex={item.id === tab ? 0 : -1}
-              onClick={() => onTab(item.id)}
-              className={`cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                item.id === tab ? "bg-vp-elevated text-vp-text" : "text-vp-muted hover:text-vp-text"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <TabList idBase={id} label="Inspector" value={tab} tabs={TABS} onChange={onTab} />
         <button
           type="button"
           aria-label="Close inspector"
@@ -199,14 +170,13 @@ export function Inspector({
           <IconX />
         </button>
       </div>
-      <div
-        role="tabpanel"
-        id={`${id}-panel`}
-        aria-labelledby={`${id}-${tab}`}
-        className="vp-scroll min-h-0 flex-1 overflow-y-auto p-4"
+      <TabPanel
+        idBase={id}
+        value={tab}
+        className="vp-scroll min-h-0 flex-1 overflow-y-auto p-4 focus-visible:outline-offset-[-2px]"
       >
         {content[tab]}
-      </div>
+      </TabPanel>
     </aside>
   );
 }

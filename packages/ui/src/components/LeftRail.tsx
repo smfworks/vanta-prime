@@ -1,7 +1,10 @@
 import { CONSOLE_AREAS, areaBadge, type AreaId, type NavCounts } from "../consoleNav.js";
 import { areaHref } from "../router.js";
+import { IconKeyboard } from "./icons.js";
 import { areaIcon } from "./navIcons.js";
 import { Badge } from "./primitives.js";
+import { ThemeSelector } from "./ThemeSelector.js";
+import { Kbd } from "./ui/Kbd.js";
 
 interface AreaNavProps {
   active: AreaId;
@@ -14,7 +17,8 @@ export function LeftRail({
   sessionId,
   counts,
   version,
-}: AreaNavProps & { version: string }) {
+  onOpenHelp,
+}: AreaNavProps & { version: string; onOpenHelp: () => void }) {
   return (
     <aside className="vp-scroll sticky top-0 hidden h-dvh w-52 shrink-0 flex-col justify-between gap-6 overflow-y-auto border-r border-vp-border bg-vp-surface px-3 py-4 lg:flex">
       <div className="flex flex-col gap-6">
@@ -35,13 +39,13 @@ export function LeftRail({
                 className={`flex min-h-10 items-center gap-3 rounded-md px-3 text-sm font-medium ${
                   selected
                     ? "bg-vp-electric/10 text-vp-electric"
-                    : "text-vp-muted hover:bg-vp-elevated hover:text-vp-text"
+                    : "text-vp-muted hover:bg-vp-fill hover:text-vp-text"
                 }`}
               >
                 {areaIcon(area.id)}
                 <span className="flex-1">{area.label}</span>
                 {badge ? (
-                  <Badge tone={badge.tone} title={badge.label}>
+                  <Badge tone={badge.tone} title={badge.label} icon={null}>
                     <span aria-hidden="true">{badge.count}</span>
                     <span className="sr-only">{badge.label}</span>
                   </Badge>
@@ -51,7 +55,23 @@ export function LeftRail({
           })}
         </nav>
       </div>
-      <p className="px-2 text-xs text-vp-muted">{version || "Version unavailable"}</p>
+      <div className="space-y-3">
+        <ThemeSelector />
+        <button
+          type="button"
+          aria-label="Keyboard shortcuts"
+          aria-keyshortcuts="?"
+          onClick={onOpenHelp}
+          className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-xs font-medium text-vp-muted hover:bg-vp-fill hover:text-vp-text"
+        >
+          <IconKeyboard className="h-4 w-4" />
+          <span className="flex-1 text-left">Shortcuts</span>
+          <span aria-hidden="true">
+            <Kbd>?</Kbd>
+          </span>
+        </button>
+        <p className="px-2 text-xs text-vp-muted">{version || "Version unavailable"}</p>
+      </div>
     </aside>
   );
 }

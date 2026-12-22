@@ -98,7 +98,7 @@ const COMPONENTS: Components = {
     return <CodeBlock language={language} code={nodeText(node).replace(/\n$/, "")} />;
   },
   code: ({ children }) => (
-    <code className="rounded bg-vp-elevated px-1 py-0.5 font-mono text-[0.85em] break-words">
+    <code className="rounded bg-vp-fill px-1 py-0.5 font-mono text-[0.85em] break-words">
       {children}
     </code>
   ),

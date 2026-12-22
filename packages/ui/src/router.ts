@@ -21,6 +21,8 @@ export function isRoutableSessionId(value: string): boolean {
 /** Unknown areas fall back to Chat; unknown views fall back to the area default. */
 export function parseRoute(hash: string): Route {
   const segments = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  // Agents moved from Library to Settings. Saved links to the old address still work.
+  if (segments[0] === "library" && segments[1] === "agents") segments[0] = "settings";
   const area = areaById(segments[0] ?? "");
   if (!area) return HOME;
   if (area.id === "chat") {

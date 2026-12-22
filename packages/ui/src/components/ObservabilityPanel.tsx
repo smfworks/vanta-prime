@@ -10,7 +10,7 @@ import {
 } from "../phase7Ui.js";
 import { SpanStatusBadge, TraceWaterfall } from "./activity/TraceWaterfall.js";
 import { IconBolt, IconRefresh } from "./icons.js";
-import { Button, EmptyState, SectionTitle, StatCard, Timestamp } from "./primitives.js";
+import { Button, EmptyState, SectionTitle, StatCard, Timestamp, Tabs } from "./primitives.js";
 import { DataTable, type DataColumn } from "./ui/DataTable.js";
 import { Select } from "./ui/Select.js";
 
@@ -74,8 +74,7 @@ function TraceExplorer({
   loadRun.current = onLoadRun;
   const traces = useMemo(() => summarizeTraces(spans), [spans]);
   const shown = traces.filter(
-    (trace) =>
-      !status || spans.some((span) => span.runId === trace.runId && span.status === status)
+    (trace) => !status || spans.some((span) => span.runId === trace.runId && span.status === status)
   );
   const selected = shown.find((trace) => trace.runId === selectedId) ?? shown[0];
   const runId = selected?.runId;
@@ -134,6 +133,11 @@ function TraceExplorer({
   );
 }
 
+const TABS = [
+  { id: "timeline", label: "Run timeline" },
+  { id: "costs", label: "Token & cost" },
+] as const;
+
 export function ObservabilityPanel({
   spans,
   summary,
@@ -154,12 +158,12 @@ export function ObservabilityPanel({
   };
 
   return (
-    <section id="observe" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
+    <section id="observe" className="vp-panel overflow-hidden rounded-[10px]">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border px-5 py-4">
         <SectionTitle
           icon={<IconBolt />}
           kicker="What each run did, how long it took and what it cost"
-          title="Observability"
+          title="Traces"
           meta={`${spans.length} spans · ${totals.records} usage records`}
         />
         <Button size="sm" onClick={onRefresh}>
@@ -179,78 +183,52 @@ export function ObservabilityPanel({
             <StatCard label="Cached tokens" value={String(totals.cachedTokens)} tone="muted" />
           </div>
           <div data-observe-stat="cost">
-            <StatCard
-              label="Estimated cost"
-              value={costLabel(totals)}
-              tone="muted"
-            />
+            <StatCard label="Estimated cost" value={costLabel(totals)} tone="muted" />
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Observability views">
-          {(
-            [
-              ["timeline", "Run timeline"],
-              ["costs", "Token & cost"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium ${
-                tab === id
-                  ? "border border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
-                  : "vp-button-ghost"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Tabs label="Observability views" value={tab} tabs={TABS} onChange={setTab}>
+          {tab === "timeline" ? <TraceExplorer spans={spans} onLoadRun={onLoadRun} /> : null}
 
-        {tab === "timeline" ? <TraceExplorer spans={spans} onLoadRun={onLoadRun} /> : null}
-
-        {tab === "costs" ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs" data-observe-costs="table">
-              <thead className="text-xs text-vp-muted">
-                <tr>
-                  <th className="px-2 py-2">Group</th>
-                  <th className="px-2 py-2">Key</th>
-                  <th className="px-2 py-2">Input</th>
-                  <th className="px-2 py-2">Output</th>
-                  <th className="px-2 py-2">Cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(summary?.byAgent ?? []).map((row) => (
-                  <tr key={`agent:${row.key}`} data-cost-agent={row.key}>
-                    <td className="px-2 py-2 text-vp-muted">agent</td>
-                    <td className="px-2 py-2 font-mono text-vp-text">{row.key}</td>
-                    <td className="px-2 py-2">{row.inputTokens}</td>
-                    <td className="px-2 py-2">{row.outputTokens}</td>
-                    <td className="px-2 py-2">{costLabel(row)}</td>
+          {tab === "costs" ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs" data-observe-costs="table">
+                <thead className="text-xs text-vp-muted">
+                  <tr>
+                    <th className="px-2 py-2">Group</th>
+                    <th className="px-2 py-2">Key</th>
+                    <th className="px-2 py-2">Input</th>
+                    <th className="px-2 py-2">Output</th>
+                    <th className="px-2 py-2">Cost</th>
                   </tr>
-                ))}
-                {(summary?.byModel ?? []).map((row) => (
-                  <tr key={`model:${row.key}`} data-cost-model={row.key}>
-                    <td className="px-2 py-2 text-vp-muted">model</td>
-                    <td className="px-2 py-2 font-mono text-vp-text">{row.key}</td>
-                    <td className="px-2 py-2">{row.inputTokens}</td>
-                    <td className="px-2 py-2">{row.outputTokens}</td>
-                    <td className="px-2 py-2">{costLabel(row)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {(summary?.byAgent.length ?? 0) === 0 ? (
-              <p className="mt-2 text-xs text-vp-muted">No token or cost records yet.</p>
-            ) : null}
-          </div>
-        ) : null}
+                </thead>
+                <tbody>
+                  {(summary?.byAgent ?? []).map((row) => (
+                    <tr key={`agent:${row.key}`} data-cost-agent={row.key}>
+                      <td className="px-2 py-2 text-vp-muted">agent</td>
+                      <td className="px-2 py-2 font-mono text-vp-text">{row.key}</td>
+                      <td className="px-2 py-2">{row.inputTokens}</td>
+                      <td className="px-2 py-2">{row.outputTokens}</td>
+                      <td className="px-2 py-2">{costLabel(row)}</td>
+                    </tr>
+                  ))}
+                  {(summary?.byModel ?? []).map((row) => (
+                    <tr key={`model:${row.key}`} data-cost-model={row.key}>
+                      <td className="px-2 py-2 text-vp-muted">model</td>
+                      <td className="px-2 py-2 font-mono text-vp-text">{row.key}</td>
+                      <td className="px-2 py-2">{row.inputTokens}</td>
+                      <td className="px-2 py-2">{row.outputTokens}</td>
+                      <td className="px-2 py-2">{costLabel(row)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {(summary?.byAgent.length ?? 0) === 0 ? (
+                <p className="mt-2 text-xs text-vp-muted">No token or cost records yet.</p>
+              ) : null}
+            </div>
+          ) : null}
+        </Tabs>
       </div>
     </section>
   );

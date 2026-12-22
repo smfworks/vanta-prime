@@ -1,6 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { IconBolt } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Select,
+  TextField,
+  Timestamp,
+  type Tone,
+} from "./primitives.js";
 
 export interface PersistentRunShape {
   runId: string;
@@ -61,6 +69,20 @@ export interface PersistentRunShape {
   }>;
 }
 
+const STATE_TONES: Record<string, Tone> = {
+  active: "active",
+  waiting: "active",
+  completed: "success",
+  paused: "attention",
+  blocked: "danger",
+  failed: "danger",
+  budget_exceeded: "danger",
+};
+
+export function isRunFinished(run: PersistentRunShape): boolean {
+  return ["completed", "stopped", "failed", "budget_exceeded"].includes(run.state);
+}
+
 export function PersistentRunCard({
   run,
   online,
@@ -110,8 +132,7 @@ export function PersistentRunCard({
   onStop: () => void;
   onRollback?: (round: number) => void;
 }) {
-  const reason =
-    run?.pauseReason ?? run?.blockReason ?? run?.budgetReason ?? run?.stopReason ?? "";
+  const reason = run?.pauseReason ?? run?.blockReason ?? run?.budgetReason ?? run?.stopReason ?? "";
   const roundsPct = run
     ? Math.min(100, Math.round((run.usage.roundsCompleted / run.budget.maxRounds) * 100))
     : 0;
@@ -120,9 +141,7 @@ export function PersistentRunCard({
     : 0;
   const tokenCap = run?.budget.maxTotalTokens ?? 0;
   const tokenPct =
-    run && tokenCap > 0
-      ? Math.min(100, Math.round((run.usage.totalTokens / tokenCap) * 100))
-      : 0;
+    run && tokenCap > 0 ? Math.min(100, Math.round((run.usage.totalTokens / tokenCap) * 100)) : 0;
   const waitingUntil = run?.waitingUntil ?? null;
   const [waitRemainingMs, setWaitRemainingMs] = useState(0);
 
@@ -142,21 +161,17 @@ export function PersistentRunCard({
   const recentSpecialist = run?.recentSpecialists?.at(-1);
 
   return (
-    <section id="persistent" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
-        <SectionTitle
-          icon={<IconBolt />}
-          kicker="Long-running work"
-          title="Persistent run"
-          meta={run ? run.runId : "idle"}
-        />
-        {run ? (
-          <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-1 text-xs text-vp-electric">
-            {run.state}
-          </span>
-        ) : null}
-      </div>
-      <div className="space-y-4 p-5">
+    <Card
+      id="persistent"
+      title="Persistent run"
+      description="Work that continues over many rounds until its finish line is met. You can pause or stop it at any time."
+      actions={
+        run ? (
+          <Badge tone={STATE_TONES[run.state] ?? "neutral"}>{run.state.replaceAll("_", " ")}</Badge>
+        ) : null
+      }
+    >
+      <div className="space-y-4">
         {run ? (
           <div className="space-y-3">
             <div className="flex flex-wrap gap-3 font-mono text-xs text-vp-muted">
@@ -165,19 +180,19 @@ export function PersistentRunCard({
               <span>ledger {run.ledger.entries.length}</span>
               <span>slots {run.concurrencySlots ?? 1}</span>
               {(run.compactionCount ?? 0) > 0 ? (
-                <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-0.5 text-vp-electric">
+                <span className="rounded-full border border-vp-electric/40 bg-vp-electric/10 px-2 py-0.5 text-vp-electric">
                   compacted {run.compactionCount}
                 </span>
               ) : null}
             </div>
             {waitingUntil ? (
-              <div className="rounded-xl border border-vp-electric/30 bg-vp-electric/10 p-3 text-xs text-vp-electric">
+              <div className="rounded-[10px] border border-vp-electric/40 bg-vp-electric/10 p-3 text-xs text-vp-electric">
                 Waiting {Math.ceil(waitRemainingMs / 1000)}s
                 {run.waitReason ? ` — ${run.waitReason}` : ""}
               </div>
             ) : null}
             {(run.specialistCount ?? 0) > 0 ? (
-              <div className="rounded-xl border border-vp-border/70 bg-vp-void/30 p-3 text-xs text-vp-muted">
+              <div className="rounded-[10px] border border-vp-border p-3 text-xs text-vp-muted">
                 <div className="font-semibold text-vp-text">
                   Specialists {run.specialistCount} · {run.concurrencySlots ?? 1} slot
                   {(run.concurrencySlots ?? 1) === 1 ? "" : "s"}
@@ -189,7 +204,11 @@ export function PersistentRunCard({
                 ) : null}
               </div>
             ) : null}
-            <Meter label="Rounds" value={`${run.usage.roundsCompleted}/${run.budget.maxRounds}`} pct={roundsPct} />
+            <Meter
+              label="Rounds"
+              value={`${run.usage.roundsCompleted}/${run.budget.maxRounds}`}
+              pct={roundsPct}
+            />
             <Meter
               label="Active wall clock"
               value={`${Math.round(run.usage.activeMs / 1000)}s`}
@@ -204,7 +223,7 @@ export function PersistentRunCard({
               }
               pct={tokenPct}
             />
-            <div className="rounded-xl border border-vp-border/70 bg-vp-void/30 p-3 text-xs text-vp-muted">
+            <div className="rounded-[10px] border border-vp-border p-3 text-xs text-vp-muted">
               <div className="font-semibold text-vp-text">Completion contract</div>
               <p>Outcome: {run.contract.outcome}</p>
               <p>Verification: {run.contract.verification}</p>
@@ -222,17 +241,23 @@ export function PersistentRunCard({
               </ul>
             ) : null}
             {run.taskLedger && (run.taskLedger.planSummary || run.taskLedger.steps.length > 0) ? (
-              <div className="rounded-xl border border-vp-border/70 bg-vp-void/30 p-3 text-xs text-vp-muted">
+              <div className="rounded-[10px] border border-vp-border p-3 text-xs text-vp-muted">
                 <div className="font-semibold text-vp-text">Task ledger</div>
                 {run.taskLedger.planSummary ? <p>{run.taskLedger.planSummary}</p> : null}
                 <ul className="mt-2 space-y-2">
                   {run.taskLedger.steps.map((step) => (
-                    <li key={step.id} className="rounded-lg border border-vp-border/50 p-2">
+                    <li key={step.id} className="rounded-md border border-vp-border p-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-vp-text">{step.title}</span>
-                        <span className="rounded-full border border-vp-electric/30 bg-vp-electric/10 px-2 py-0.5 text-xs text-vp-electric">
+                        <Badge
+                          tone={
+                            step.status === "done" || step.status === "completed"
+                              ? "success"
+                              : "neutral"
+                          }
+                        >
                           {step.status}
-                        </span>
+                        </Badge>
                       </div>
                       {step.note ? <p className="mt-1">{step.note}</p> : null}
                       {step.evidence.length > 0 ? (
@@ -254,7 +279,7 @@ export function PersistentRunCard({
               </div>
             ) : null}
             {(run.checkpoints ?? []).length > 0 ? (
-              <div className="rounded-xl border border-vp-border/70 bg-vp-void/30 p-3 text-xs text-vp-muted">
+              <div className="rounded-[10px] border border-vp-border p-3 text-xs text-vp-muted">
                 <div className="font-semibold text-vp-text">Checkpoints</div>
                 <ul className="mt-2 space-y-2">
                   {(run.checkpoints ?? []).map((checkpoint) => (
@@ -263,92 +288,107 @@ export function PersistentRunCard({
                       className="flex flex-wrap items-center justify-between gap-2"
                     >
                       <span>
-                        Round {checkpoint.round} · {checkpoint.snapshotId} · {checkpoint.createdAt}
+                        Round {checkpoint.round} · {checkpoint.snapshotId} ·{" "}
+                        <Timestamp value={checkpoint.createdAt} />
                       </span>
-                      <button
-                        type="button"
-                        className="rounded-lg border border-vp-border px-2 py-1 text-xs"
+                      <Button
+                        size="sm"
                         onClick={() => onRollback?.(checkpoint.round)}
                         disabled={!online}
                       >
                         Restore
-                      </button>
+                      </Button>
                     </li>
                   ))}
                 </ul>
               </div>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="rounded-lg border border-vp-border px-3 py-1.5 text-xs"
-                onClick={onPause}
-                disabled={!online || run.state !== "active"}
-              >
+              <Button onClick={onPause} disabled={!online || run.state !== "active"}>
                 Pause persistent run
-              </button>
-              <button
-                type="button"
-                className="rounded-lg border border-vp-border px-3 py-1.5 text-xs"
+              </Button>
+              <Button
                 onClick={onResume}
                 disabled={!online || (run.state !== "paused" && run.state !== "blocked")}
               >
                 Resume persistent run
-              </button>
-              <button
-                type="button"
-                className="rounded-lg border border-vp-border px-3 py-1.5 text-xs"
-                onClick={onStop}
-                disabled={!online || ["completed", "stopped", "failed", "budget_exceeded"].includes(run.state)}
-              >
+              </Button>
+              <Button variant="danger" onClick={onStop} disabled={!online || isRunFinished(run)}>
                 Stop persistent run
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
-          <p className="text-sm text-vp-muted">
-            Start a human-supervised persistent run for this session.
-          </p>
+          <EmptyState title="No persistent run in this chat">
+            Describe the result you want below, and how to tell that it is done.
+          </EmptyState>
         )}
 
-        <form className="grid gap-2 sm:grid-cols-2" onSubmit={onStart}>
-          <input className="vp-control w-full rounded-lg px-3 py-2 text-xs" placeholder="Outcome" value={outcome} onChange={(e) => onOutcome(e.target.value)} />
-          <input className="vp-control w-full rounded-lg px-3 py-2 text-xs" placeholder="Verification" value={verification} onChange={(e) => onVerification(e.target.value)} />
-          <input className="vp-control w-full rounded-lg px-3 py-2 text-xs" placeholder="Constraints" value={constraints} onChange={(e) => onConstraints(e.target.value)} />
-          <input className="vp-control w-full rounded-lg px-3 py-2 text-xs" placeholder="Boundaries" value={boundaries} onChange={(e) => onBoundaries(e.target.value)} />
-          <input className="vp-control w-full rounded-lg px-3 py-2 text-xs sm:col-span-2" placeholder="Stop when" value={stopWhen} onChange={(e) => onStopWhen(e.target.value)} />
-          <select
-            className="vp-control w-full rounded-lg px-3 py-2 text-xs"
-            value={profile}
-            onChange={(e) => onProfile(e.target.value === "frontier" ? "frontier" : "local")}
-          >
-            <option value="local">local</option>
-            <option value="frontier">frontier</option>
-          </select>
-          <input
-            className="vp-control w-full rounded-lg px-3 py-2 text-xs"
-            placeholder="Optional gate command"
-            value={gateCommand}
-            onChange={(e) => onGateCommand(e.target.value)}
-          />
-          <label className="flex items-center gap-2 text-xs text-vp-muted sm:col-span-2">
+        <form className="space-y-4 border-t border-vp-border pt-5" onSubmit={onStart}>
+          <h3 className="text-sm font-semibold">Start a new run</h3>
+          <div className="grid items-start gap-4 sm:grid-cols-2">
+            <TextField
+              label="Outcome"
+              hint="The result you want."
+              value={outcome}
+              onChange={onOutcome}
+            />
+            <TextField
+              label="Verification"
+              hint="How to tell it is done."
+              value={verification}
+              onChange={onVerification}
+            />
+            <TextField
+              label="Constraints"
+              hint="Rules to follow."
+              value={constraints}
+              onChange={onConstraints}
+            />
+            <TextField
+              label="Boundaries"
+              hint="What it must not touch."
+              value={boundaries}
+              onChange={onBoundaries}
+            />
+            <TextField
+              label="Stop when"
+              hint="When to give up or ask you."
+              value={stopWhen}
+              onChange={onStopWhen}
+            />
+            <TextField
+              label="Check command (optional)"
+              hint="Must succeed before the run counts as done."
+              mono
+              value={gateCommand}
+              onChange={onGateCommand}
+            />
+            <Select
+              label="Budget"
+              value={profile}
+              options={[
+                { value: "local", label: "Local model limits" },
+                { value: "frontier", label: "Hosted model limits" },
+              ]}
+              onChange={(value) => onProfile(value === "frontier" ? "frontier" : "local")}
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
             <input
               type="checkbox"
               checked={allowUnverified}
               onChange={(e) => onAllowUnverified(e.target.checked)}
+              className="accent-vp-electric"
             />
-            Allow unverified completion
+            Allow it to finish without passing a check
           </label>
-          <button
-            type="submit"
-            className="rounded-lg border border-vp-electric/40 bg-vp-electric/10 px-3 py-2 text-xs text-vp-electric sm:col-span-2"
-            disabled={!online}
-          >
+          <Button type="submit" variant="primary" disabled={!online}>
             Start persistent run
-          </button>
+          </Button>
         </form>
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -359,7 +399,7 @@ function Meter({ label, value, pct }: { label: string; value: string; pct: numbe
         <span>{label}</span>
         <span>{value}</span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-vp-void">
+      <div className="h-1.5 overflow-hidden rounded-full bg-vp-fill">
         <div className="h-full bg-vp-electric" style={{ width: `${pct}%` }} />
       </div>
     </div>

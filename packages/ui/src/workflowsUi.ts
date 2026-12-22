@@ -1,5 +1,13 @@
 export type WorkflowsVcsTab = "workflows" | "worktrees";
 
+export interface WorkflowInputSpecView {
+  type?: string;
+  required?: boolean;
+  default?: unknown;
+  description?: string;
+  schema?: Record<string, unknown>;
+}
+
 export interface DiscoveredWorkflowShape {
   path: string;
   name?: string;
@@ -17,7 +25,7 @@ export interface WorkflowValidationShape {
     description?: string;
     capabilities: string[];
     budget: { profile: string; maxSteps?: number; maxDurationMs?: number; maxTokens?: number };
-    inputs?: Record<string, { type?: string; required?: boolean; default?: unknown }>;
+    inputs?: Record<string, WorkflowInputSpecView>;
   };
   budget?: {
     profile: string;
@@ -148,10 +156,76 @@ export function parseWorkflowInputs(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-export function worktreeStatus(
-  worktree: WorktreeShape,
-  runs: readonly WorkflowRunShape[]
-): string {
+export function worktreeStatus(worktree: WorktreeShape, runs: readonly WorkflowRunShape[]): string {
   const match = runs.find((run) => run.runId === worktree.runId);
   return match?.state ?? "active";
+}
+
+export interface WorkflowInputField {
+  name: string;
+  kind: "text" | "number" | "choice" | "json";
+  /** Set for whole numbers, so the field steps by one. */
+  integer: boolean;
+  /** The workflow cannot run without a value here. */
+  required: boolean;
+  hint: string;
+  /** Only for choices. Values are JSON, so true and "true" stay different. */
+  options: Array<{ value: string; label: string }>;
+}
+
+/** One form field per declared input, following the gateway's own rules for required. */
+export function workflowInputFields(
+  inputs: Record<string, WorkflowInputSpecView> | undefined
+): WorkflowInputField[] {
+  return Object.entries(inputs ?? {}).map(([name, spec]) => {
+    const choices = Array.isArray(spec.schema?.enum)
+      ? spec.schema.enum
+      : spec.type === "boolean"
+        ? [true, false]
+        : null;
+    const kind = choices
+      ? "choice"
+      : spec.type === "number" || spec.type === "integer"
+        ? "number"
+        : spec.type === "string"
+          ? "text"
+          : "json";
+    const fallback =
+      spec.default === undefined ? "" : `Uses ${JSON.stringify(spec.default)} if left empty.`;
+    return {
+      name,
+      kind,
+      integer: spec.type === "integer",
+      required: spec.required !== false && spec.default === undefined,
+      hint: [spec.description, fallback].filter(Boolean).join(" "),
+      options: (choices ?? []).map((value: unknown) => ({
+        value: JSON.stringify(value),
+        label: value === true ? "Yes" : value === false ? "No" : String(value),
+      })),
+    };
+  });
+}
+
+/** Returns the inputs with one value changed. Undefined removes it, so its default applies. */
+export function setWorkflowInput(raw: string, name: string, value: unknown): string {
+  const inputs = parseWorkflowInputs(raw);
+  if (value === undefined) delete inputs[name];
+  else inputs[name] = value;
+  return JSON.stringify(inputs, null, 2);
+}
+
+/** Names of required inputs that have no value yet. */
+export function missingWorkflowInputs(
+  fields: readonly WorkflowInputField[],
+  raw: string
+): string[] {
+  let inputs: Record<string, unknown>;
+  try {
+    inputs = parseWorkflowInputs(raw);
+  } catch {
+    return [];
+  }
+  return fields
+    .filter((field) => field.required && inputs[field.name] === undefined)
+    .map((field) => field.name);
 }

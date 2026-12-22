@@ -1,6 +1,25 @@
 import type { SubagentShape } from "../types.js";
-import { IconNodes } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
+import { IconRefresh } from "./icons.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  StatusBadge,
+  Timestamp,
+  listItemClass,
+  type StatusTone,
+} from "./primitives.js";
+
+export function isSubagentActive(child: { status: string }): boolean {
+  return child.status === "running" || child.status === "queued";
+}
+
+function statusTone(status: string): StatusTone {
+  if (status === "completed") return "verified";
+  if (status === "failed" || status === "error") return "block";
+  return "muted";
+}
 
 export function SubagentsPanel({
   subagents,
@@ -13,91 +32,77 @@ export function SubagentsPanel({
   onKill: (id: string) => void;
   onKillAll: () => void;
 }) {
-  const running = subagents.filter(
-    (child) => child.status === "running" || child.status === "queued"
-  );
+  const active = subagents.filter(isSubagentActive).length;
   return (
-    <section id="subagents" className="vp-panel overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
-        <SectionTitle
-          icon={<IconNodes />}
-          kicker="Isolated children"
-          title="Subagents"
-          meta={`${subagents.length} recorded`}
-        />
+    <Card
+      id="subagents"
+      title="Subagents"
+      description="Helpers an agent starts for part of its work, with fewer permissions than its own."
+      actions={
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-          >
-            Refresh
-          </button>
-          <button
-            type="button"
-            onClick={onKillAll}
-            disabled={running.length === 0}
-            className="vp-button-ghost cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-vp-block disabled:opacity-40"
-          >
-            Kill All
-          </button>
+          <Button size="sm" onClick={onRefresh}>
+            <IconRefresh className="h-3.5 w-3.5" /> Refresh
+          </Button>
+          {active > 0 ? (
+            <Button size="sm" variant="danger" onClick={onKillAll}>
+              Stop all
+            </Button>
+          ) : null}
         </div>
-      </div>
-      <div className="vp-scroll max-h-[320px] overflow-y-auto p-5">
-        {subagents.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-vp-border/80 bg-vp-void/30 px-4 py-6 text-center">
-            <div className="text-xs font-medium text-vp-text">No subagents yet</div>
-            <div className="mt-1 text-xs text-vp-muted">
-              Subagents run with a narrowed capability subset. Kill stops a running child immediately.
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {subagents.map((child) => (
-              <div
-                key={child.id}
-                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-vp-border/80 bg-vp-void/35 p-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-xs font-medium text-vp-text">
-                      {child.name ?? child.id}
-                    </span>
-                    <span className="rounded-full border border-vp-electric/25 bg-vp-electric/[0.06] px-2 py-0.5 text-xs text-vp-electric">
-                      {child.role}
-                    </span>
-                    <span className="rounded-full border border-vp-border/80 bg-vp-void/50 px-2 py-0.5 text-xs text-vp-muted">
-                      {child.isolation ?? child.backend}
-                    </span>
-                    <span className="rounded-full border border-vp-border/80 px-2 py-0.5 text-xs text-vp-muted">
-                      {child.status}
-                    </span>
-                  </div>
-                  <div className="mt-1 truncate text-xs text-vp-muted">{child.task}</div>
-                  <div className="mt-1 font-mono text-xs text-vp-muted">
-                    {child.capabilities.length}{" "}
-                    {child.capabilities.length === 1 ? "capability" : "capabilities"}
-                    {child.usage
-                      ? ` · ${child.usage.rounds} rounds · ${child.usage.tokens} tokens · ${child.usage.toolCalls} tools`
-                      : ""}
-                    {child.killedAt ? ` · killed ${child.killedAt.replace("T", " ").slice(0, 19)}` : ""}
-                    {child.terminationVerified === true ? " · termination verified" : ""}
-                  </div>
+      }
+    >
+      {subagents.length === 0 ? (
+        <EmptyState title="No subagents yet">
+          They appear here when an agent hands off part of a task. You can stop one at any time.
+        </EmptyState>
+      ) : (
+        <ul className="space-y-3">
+          {subagents.map((child) => (
+            <li
+              key={child.id}
+              data-subagent={child.id}
+              className={`${listItemClass()} flex flex-wrap items-start justify-between gap-3`}
+            >
+              <div className="min-w-0 flex-1 basis-60">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-medium">{child.name ?? child.id}</h3>
+                  {child.status === "running" ? (
+                    <Badge tone="active">running</Badge>
+                  ) : (
+                    <StatusBadge status={child.status} tone={statusTone(child.status)} />
+                  )}
                 </div>
-                {(child.status === "running" || child.status === "queued") && (
-                  <button
-                    type="button"
-                    onClick={() => onKill(child.id)}
-                    className="vp-button-ghost cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium text-vp-block"
-                  >
-                    Kill
-                  </button>
-                )}
+                <p className="mt-1 text-sm text-vp-muted">{child.task}</p>
+                <p className="mt-1 text-xs text-vp-muted">
+                  {child.role} · runs in {child.isolation ?? child.backend} ·{" "}
+                  {child.capabilities.length}{" "}
+                  {child.capabilities.length === 1 ? "permission" : "permissions"}
+                  {child.usage
+                    ? ` · ${child.usage.rounds} rounds · ${child.usage.tokens} tokens · ${child.usage.toolCalls} tool calls`
+                    : ""}
+                  {child.killedAt ? (
+                    <>
+                      {" "}
+                      · stopped <Timestamp value={child.killedAt} />
+                    </>
+                  ) : null}
+                  {child.terminationVerified === true ? " · confirmed stopped" : ""}
+                </p>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </section>
+              {isSubagentActive(child) ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  aria-label={`Stop ${child.name ?? child.id}`}
+                  onClick={() => onKill(child.id)}
+                >
+                  Stop
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }

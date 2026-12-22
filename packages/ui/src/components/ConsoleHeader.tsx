@@ -1,6 +1,7 @@
 import type { ConnectionPhase } from "../connectionState.js";
-import { IconPower } from "./icons.js";
+import { IconPower, IconSearch } from "./icons.js";
 import { Badge, type Tone } from "./primitives.js";
+import { Kbd } from "./ui/Kbd.js";
 import { Switch } from "./ui/Switch.js";
 
 const STATUS: Record<ConnectionPhase, { label: string; tone: Tone }> = {
@@ -15,7 +16,7 @@ export function ConnectionBadge({ phase }: { phase: ConnectionPhase }) {
   const { label, tone } = STATUS[phase];
   return (
     <span role="status" data-connection={phase}>
-      <Badge tone={tone}>
+      <Badge tone={tone} icon={null}>
         <span
           aria-hidden="true"
           className={`h-1.5 w-1.5 rounded-full bg-current ${
@@ -28,32 +29,62 @@ export function ConnectionBadge({ phase }: { phase: ConnectionPhase }) {
   );
 }
 
+/** Route changes move focus here, so screen readers announce the new page. */
+export const PAGE_TITLE_ID = "page-title";
+
 export function ConsoleHeader({
   title,
+  view,
+  modifier,
   phase,
   regulatoryOn,
   regulatoryReady,
   onToggleRegulatory,
   onOpenWizard,
+  onOpenPalette,
   onSignOut,
 }: {
   title: string;
+  /** The open view, spoken after the title when it says something new. */
+  view: string | null;
+  modifier: string;
   phase: ConnectionPhase;
   regulatoryOn: boolean;
   /** False until settings load, so the switch never shows a guessed value. */
   regulatoryReady: boolean;
   onToggleRegulatory: () => void;
   onOpenWizard: () => void;
+  onOpenPalette: () => void;
   onSignOut: () => void;
 }) {
   return (
     <header className="border-b border-vp-border bg-vp-surface">
       <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
-          <h1 className="text-lg font-semibold text-vp-text sm:text-2xl">{title}</h1>
+          <h1
+            id={PAGE_TITLE_ID}
+            tabIndex={-1}
+            className="vp-focus-quiet text-lg font-semibold text-vp-text sm:text-2xl"
+          >
+            {title}
+            {view ? <span className="sr-only">: {view}</span> : null}
+          </h1>
           <ConnectionBadge phase={phase} />
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            aria-keyshortcuts="Control+K Meta+K"
+            onClick={onOpenPalette}
+            className="vp-button-ghost inline-flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium"
+          >
+            <IconSearch className="h-4 w-4" />
+            <span className="sr-only xl:not-sr-only">Search</span>
+            <span className="sr-only">commands</span>
+            <span aria-hidden="true" className="hidden lg:inline">
+              <Kbd>{modifier === "⌘" ? "⌘K" : `${modifier}+K`}</Kbd>
+            </span>
+          </button>
           <Switch
             label="Regulatory mode"
             shortLabel="Reg."
@@ -72,10 +103,11 @@ export function ConsoleHeader({
             type="button"
             aria-label="Sign out"
             onClick={onSignOut}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium"
+            // Small screens sign out from Settings, under Connection.
+            className="vp-button-ghost hidden cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium sm:inline-flex"
           >
             <IconPower className="h-4 w-4" />
-            <span className="hidden sm:inline">Sign out</span>
+            Sign out
           </button>
         </div>
       </div>

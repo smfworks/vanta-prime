@@ -36,7 +36,7 @@ function contrast(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const SURFACES = ["bg", "surface", "raised"];
+const SURFACES = ["bg", "surface", "raised", "fill"];
 const TEXT = ["text", "text-secondary"];
 const TONES = ["accent", "neutral", "active", "success", "attention", "danger"];
 
@@ -75,10 +75,35 @@ describe.each([
     expect(contrast(color("on-accent"), color("accent"))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("bg"), color("danger"))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("bg"), color("attention"))).toBeGreaterThanOrEqual(4.5);
+    // A disabled primary button.
+    expect(contrast(color("text-secondary"), color("fill"))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("passes WCAG AA for a hovered danger button, which has a stronger tint", () => {
+    for (const surface of SURFACES) {
+      const tinted = mix(color("danger"), color(surface), 0.15);
+      expect(contrast(color("danger"), tinted), surface).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
 
-describe("component typography", () => {
+describe("light and dark tokens", () => {
+  it("defines the same tokens in both themes", () => {
+    expect(Object.keys(tokens(':root[data-theme="light"]')).sort()).toEqual(
+      Object.keys(tokens(":root")).sort()
+    );
+  });
+
+  it("keeps selected and hovered items distinct from the card behind them", () => {
+    for (const selector of [":root", ':root[data-theme="light"]']) {
+      const theme = tokens(selector);
+      expect(theme.fill, selector).not.toBe(theme.surface);
+      expect(theme.fill, selector).not.toBe(theme.bg);
+    }
+  });
+});
+
+describe("component colours and typography", () => {
   const files = fs
     .readdirSync(src, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".tsx"))
@@ -88,6 +113,24 @@ describe("component typography", () => {
     for (const [file, text] of files) {
       const small = [...text.matchAll(/text-\[([\d.]+)px\]/g)].filter((m) => Number(m[1]) < 12);
       expect(small.map((m) => m[0]), file).toEqual([]);
+    }
+  });
+
+  it("uses semantic tokens, so both themes apply everywhere", () => {
+    for (const [file, text] of files) {
+      // The scrim behind dialogs is black in both themes.
+      const source = text.replaceAll("bg-black/60", "");
+      const fixed =
+        source.match(
+          /#[0-9a-fA-F]{6}\b|\brgba?\(|\b(?:bg|text|border)-(?:black|white|(?:slate|gray|zinc|neutral|stone|red|orange|amber|green|emerald|cyan|sky|blue)-\d{2,3})\b/g
+        ) ?? [];
+      expect(fixed, file).toEqual([]);
+    }
+  });
+
+  it("never dims a disabled control with opacity", () => {
+    for (const [file, text] of files) {
+      expect(text.match(/\bdisabled:opacity-\S+/g) ?? [], file).toEqual([]);
     }
   });
 

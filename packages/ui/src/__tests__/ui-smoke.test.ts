@@ -389,25 +389,26 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
 
     const rail = page.getByRole("navigation", { name: "Console areas" });
     const areas: Record<string, string[]> = {
-      Activity: ["Approvals", "Audit", "Improvements", "Observability", "Snapshots"],
+      Activity: ["Approvals", "Audit", "Improvements", "Traces", "Recovery"],
       Automate: ["Schedules", "Workflows & VCS", "Persistent run", "Subagents"],
-      Library: ["Sources", "Skills", "Plugins", "Agents"],
-      Settings: ["Capabilities", "Providers & media", "Channels", "Connection"],
+      Library: ["Sources", "Skills", "Signed index", "Plugins"],
+      Settings: ["Permissions", "Providers & media", "Agents & routing", "Channels", "Connection"],
     };
     const panels: Record<string, string> = {
       Audit: "#audit",
       Improvements: "#improve",
-      Observability: "#observe",
-      Snapshots: "#snapshots",
+      Traces: "#observe",
+      Recovery: "#snapshots",
       Schedules: "#scheduler, #history",
       "Workflows & VCS": "#workflows",
       "Persistent run": "#persistent",
       Subagents: "#subagents",
       Sources: "#sources",
-      Skills: "#skills, #indexes",
+      Skills: "#skills",
+      "Signed index": "#indexes",
       Plugins: "#plugins",
-      Agents: "#agents",
-      Capabilities: "#capabilities",
+      "Agents & routing": "#agents",
+      Permissions: "#capabilities",
       "Providers & media": "#providers",
       Channels: "#channels",
       Connection: "#connection",
@@ -528,8 +529,8 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
       ...Object.entries({
         activity: ["approvals", "audit", "improve", "observability", "snapshots"],
         automate: ["schedules", "workflows", "persistent", "subagents"],
-        library: ["sources", "skills", "plugins", "agents"],
-        settings: ["capabilities", "providers", "channels", "connection"],
+        library: ["sources", "skills", "indexes", "plugins"],
+        settings: ["capabilities", "providers", "agents", "channels", "connection"],
       }).flatMap(([area, views]) => views.map((view) => `${area}/${view}`)),
       "chat",
     ];
@@ -689,11 +690,11 @@ Collect merged changes and summarize them.
       state: "visible",
       timeout: 10000,
     });
-    await card.getByPlaceholder("Outcome").fill("Write a status note");
-    await card.getByPlaceholder("Verification").fill("note exists");
-    await card.getByPlaceholder("Constraints").fill("workspace only");
-    await card.getByPlaceholder("Boundaries").fill("no network");
-    await card.getByPlaceholder("Stop when").fill("note written");
+    await card.getByLabel("Outcome").fill("Write a status note");
+    await card.getByLabel("Verification").fill("note exists");
+    await card.getByLabel("Constraints").fill("workspace only");
+    await card.getByLabel("Boundaries").fill("no network");
+    await card.getByLabel("Stop when").fill("note written");
     await card.getByRole("button", { name: "Start persistent run" }).click();
     await card.getByText("active", { exact: true }).waitFor({
       state: "visible",
@@ -705,6 +706,7 @@ Collect merged changes and summarize them.
       timeout: 10000,
     });
     await card.getByRole("button", { name: "Stop persistent run" }).click();
+    await confirmDialog(page, "Stop this persistent run?", "Stop run");
     await card.getByText("stopped", { exact: true }).waitFor({
       state: "visible",
       timeout: 10000,
@@ -948,9 +950,16 @@ outputs:
     expect(await panel.locator("[data-workflow-capabilities='declared']").innerText()).toContain(
       "(none)"
     );
-    await panel.locator("[data-workflow-inputs='json']").fill('{"message":"hello"}');
+    // The declared input has its own field, and the JSON view shows the same value.
+    const run = panel.getByRole("button", { name: "Run", exact: true });
+    expect(await run.isDisabled()).toBe(true);
+    await panel.locator("[data-workflow-field='message'] input").fill("hello");
+    await panel.getByRole("button", { name: "Edit as JSON" }).click();
+    expect(
+      JSON.parse(await panel.locator("[data-workflow-inputs='json']").inputValue())
+    ).toEqual({ message: "hello" });
     await panel.getByRole("button", { name: "Validate" }).click();
-    await panel.getByRole("button", { name: "Run" }).click();
+    await run.click();
     await panel.locator("[data-workflow-run]").first().waitFor({
       state: "visible",
       timeout: 10000,
@@ -973,7 +982,7 @@ outputs:
     await panel.getByRole("tab", { name: "Worktrees & Diff-First VCS" }).click();
     await panel.locator("[data-vcs-push-policy='notice']").waitFor({ state: "visible" });
     expect(await panel.locator("[data-vcs-push-policy='notice']").innerText()).toMatch(
-      /capability and explicit human approval/i
+      /permission and your explicit human approval/i
     );
     await panel.locator("[data-worktree-run='run_ui']").click();
     await panel.getByRole("button", { name: "Inspect diff" }).click();
@@ -1390,7 +1399,7 @@ Summarize the release notes.
     const errors = collectErrors(page);
     await signIn(page);
 
-    await gotoRoute(page, "library/agents");
+    await gotoRoute(page, "settings/agents");
     const agents = page.locator("#agents");
     await agents
       .getByRole("heading", { name: "Agents" })
@@ -1400,7 +1409,7 @@ Summarize the release notes.
       "release-notes"
     );
     expect(await agents.locator("[data-agent-grants='alpha']").innerText()).toContain(
-      "filesystem.readWorkspace"
+      "Read workspace files (allow)"
     );
     await agents.getByRole("tab", { name: "Routing rules" }).click();
     await agents.locator("[data-route-id='alpha-default']").waitFor({ state: "visible" });
@@ -1416,10 +1425,10 @@ Summarize the release notes.
     await agents.getByRole("tab", { name: "Profiles" }).click();
     await agents.locator("[data-agent-id='beta']").waitFor({ state: "visible" });
 
-    await gotoRoute(page, "library/skills");
+    await gotoRoute(page, "library/indexes");
     const indexes = page.locator("#indexes");
     await indexes
-      .getByRole("heading", { name: "Signed indexes" })
+      .getByRole("heading", { name: "Signed index" })
       .waitFor({ state: "visible" });
     await indexes.locator("[data-index-key='ops-1']").waitFor({ state: "visible" });
     expect(await indexes.locator("[data-index-verification='status']").innerText()).toMatch(
@@ -1437,7 +1446,7 @@ Summarize the release notes.
 
     await gotoRoute(page, "activity/observability");
     const observe = page.locator("#observe");
-    await observe.getByRole("heading", { name: "Observability" }).waitFor({
+    await observe.getByRole("heading", { name: "Traces" }).waitFor({
       state: "visible",
     });
     await expect
@@ -1453,7 +1462,7 @@ Summarize the release notes.
     await observe.getByRole("tab", { name: "Run timeline" }).click();
     await observe.getByText("agents.send").first().waitFor({ state: "visible" });
 
-    await gotoRoute(page, "library/agents");
+    await gotoRoute(page, "settings/agents");
     await agents.getByRole("heading", { name: "Agents" }).waitFor({
       state: "visible",
     });

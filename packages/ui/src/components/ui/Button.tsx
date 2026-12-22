@@ -6,7 +6,7 @@ const VARIANTS: Record<ButtonVariant, string> = {
   primary: "vp-button-primary font-semibold",
   secondary: "vp-button-ghost font-medium",
   danger:
-    "border border-vp-block/50 bg-vp-block/10 font-semibold text-vp-block hover:bg-vp-block/20",
+    "border border-vp-block/50 bg-vp-block/10 font-semibold text-vp-block not-disabled:hover:bg-vp-block/15 disabled:border-dashed disabled:border-vp-border disabled:bg-transparent disabled:text-vp-muted",
 };
 
 export function Button({
