@@ -270,11 +270,10 @@ export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   ".vanta/artifacts",
   ".vanta/artifacts/**",
   "vanta.db",
-  "vanta.db*",
+  "vanta.db-wal",
+  "vanta.db-shm",
   "vanta.db.anchor.json",
   "vanta.db.checkpoint.json",
-  "*.anchor.json",
-  "*.checkpoint.json",
   "verify/skills-provenance.json",
 ];
 

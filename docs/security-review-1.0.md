@@ -28,6 +28,7 @@ Out of scope for this internal pass: network attackers beyond the existing loopb
 - Inbound channel messages and relayed agent messages automatically start a routed agent turn. Those turns still require a resolved `AgentContext` and the same isolation and relay-capability intersection as an operator prompt.
 - The live tool hook calls `evaluateAgentCapability`, or `evaluateAgentRelayedCapability` for relayed turns, then `assertAgentWorkspacePath` for filesystem path arguments rooted at `profile.workspaceRoot`, and `assertAgentSkill` before loading a skill.
 - Isolated agents cannot run `shell_exec` on an unsandboxed host shell. The runtime forces `cwd` to `profile.workspaceRoot` and denies the call with `AGENT_SHELL_SANDBOX_REQUIRED` unless a workspace-confined sandbox backend is active.
+- Isolated `subagent_spawn` propagates the parent `AgentContext` into the child: capabilities are the parent profile grants intersected with the requested subset, `workspaceRoot` and `allowedSkills` stay those of the parent, and `isolate` remains true. Isolated agents cannot call `persistent_consult_specialists`, which runs specialists under an unrestricted system context.
 - Relayed turns never inherit the sender's grants, never escalate beyond the target grant ∩ global policy ∩ `allowedRelayCapabilities`, and never convert `ask` into `allow`.
 - `agents.send` and `agents.messages.ack` bind identity to the connection. An operator-token connection is the authenticated operator acting on behalf of the requested `agentId`. An agent-scoped session ticket binds that connection to one agent and cannot override it.
 
@@ -87,7 +88,7 @@ Evidence: `packages/agents/src/store.ts`, `packages/agents/src/messages.ts`, `pa
 ### Secret redaction and observability allowlists
 
 - Instrumented RPC spans persist a per-method allowlist of safe metadata. Prompts, inbound bodies, and payloads are recorded as byte length plus SHA-256, never as raw text.
-- Observability attributes redact secret-like keys, including `key`, `auth`, `session`, `signature`, and `dsn`, omit binary values, and scrub secret patterns in strings before SQLite persistence.
+- Observability attributes redact secret-like keys by splitting names into word tokens, including `accessToken`, `refresh_token`, `clientSecret`, `credentials`, `cookies`, `key`, `auth`, `session`, `signature`, and `dsn`. Benign identifier suffixes such as `sessionId`, `keyId`, `tokenCount`, and `authType` stay visible unless the key also contains a high-sensitivity word. Binary values are omitted, and secret patterns in strings are scrubbed before SQLite persistence.
 - Policy and observability scrubbers catch `xai-`, `sk_live_`, `sk_test_`, `AIza`, and JWT (`eyJ...`) tokens.
 
 Evidence: `packages/observability/src/allowlist.ts`, `packages/observability/src/sanitize.ts`, `packages/policy/src/hooks.ts`, `packages/gateway/src/__tests__/security-review-1.0.test.ts`.
@@ -96,10 +97,12 @@ Evidence: `packages/observability/src/allowlist.ts`, `packages/observability/src
 
 - Each audit entry hash includes the row `id`.
 - After append, the SQLite transaction commits first. The gateway then writes the external anchor with an atomic temp-file rename and mode `0600`, plus periodic checkpoints.
+- If the process crashes after the SQLite commit and before the anchor rename, the database can be ahead of the last durable anchor. On the next boot, a missing anchor is treated as an upgrade/reset: the existing chain is verified and a new anchor is written, recording `legacyWatermarkId` when the database already had rows. A present but stale anchor whose row count or head hash no longer matches the database fails `verifyChain()` and engages integrity lockdown.
+- Deleting the anchor file alone does not prove tampering. Boot re-verifies the remaining chain and rewrites the anchor. A coordinated truncation that also deletes the anchor is not detected by the missing-anchor path; blocked path patterns and operator review remain the controls for that residual.
 - On first boot, an existing database with rows and no anchor verifies the current chain and bootstraps the anchor, recording `legacyWatermarkId` so legacy hashes are accepted only for rows at or below that watermark.
-- `verifyChain()` walks forward from the last valid checkpoint and checks the external anchor, so deleting trailing rows or rewriting the SQLite database fails closed.
-- Default blocked path patterns include `vanta.db*` and audit anchor/checkpoint sidecars so a workspace write cannot tamper with the audit database.
-- Workspace checkpoints skip exact gateway-owned control-plane paths (`vanta.db*`, audit sidecars, `workflows/runs.sqlite*`, and the provenance ledger) so `persistent.rollback` cannot rewind those files. User `*.db` and `*.checkpoint.json` files remain in the checkpoint set.
+- `verifyChain()` walks forward from the last valid checkpoint and checks the external anchor, so deleting trailing rows or rewriting the SQLite database fails closed when the anchor is still present.
+- Default blocked path patterns include the exact gateway audit files `vanta.db`, `vanta.db-wal`, `vanta.db-shm`, `vanta.db.anchor.json`, and `vanta.db.checkpoint.json` so a workspace write cannot tamper with the audit database.
+- Workspace checkpoints skip exact gateway-owned control-plane paths (`vanta.db`, `vanta.db-wal`, `vanta.db-shm`, `vanta.db.anchor.json`, `vanta.db.checkpoint.json`, `workflows/runs.sqlite`, and the provenance ledger) so `persistent.rollback` cannot rewind those files. User `*.db` and `*.checkpoint.json` files remain in the checkpoint set.
 
 Evidence: `packages/policy/src/audit.ts`, `packages/gateway/src/integrity.ts`, `packages/gateway/src/__tests__/security-review-1.0.test.ts`.
 

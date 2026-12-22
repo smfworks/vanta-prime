@@ -31,18 +31,42 @@ describe("secret scrubbing formats", () => {
       session: "visible-name",
       signature: "visible-name",
       dsn: "visible-name",
+      accessToken: "visible-name",
+      refreshToken: "visible-name",
+      refresh_token: "visible-name",
+      authToken: "visible-name",
+      bearerToken: "visible-name",
+      clientSecret: "visible-name",
+      secretKey: "visible-name",
+      "x-api-key": "visible-name",
+      credentials: "visible-name",
+      cookies: "visible-name",
+      password_hash: "visible-name",
     });
     expect(sanitized.key).toBe("[redacted]");
     expect(sanitized.auth).toBe("[redacted]");
     expect(sanitized.session).toBe("[redacted]");
     expect(sanitized.signature).toBe("[redacted]");
     expect(sanitized.dsn).toBe("[redacted]");
+    expect(sanitized.accessToken).toBe("[redacted]");
+    expect(sanitized.refreshToken).toBe("[redacted]");
+    expect(sanitized.refresh_token).toBe("[redacted]");
+    expect(sanitized.authToken).toBe("[redacted]");
+    expect(sanitized.bearerToken).toBe("[redacted]");
+    expect(sanitized.clientSecret).toBe("[redacted]");
+    expect(sanitized.secretKey).toBe("[redacted]");
+    expect(sanitized["x-api-key"]).toBe("[redacted]");
+    expect(sanitized.credentials).toBe("[redacted]");
+    expect(sanitized.cookies).toBe("[redacted]");
+    expect(sanitized.password_hash).toBe("[redacted]");
   });
 
   it("keeps benign identifiers readable while redacting secret keys", () => {
     const sanitized = sanitizeAttributes({
       sessionId: "sess-1",
       keyId: "ops-1",
+      tokenCount: 3,
+      authType: "ticket",
       session: "secret-session",
       sessionToken: "secret-token",
       apiKey: "secret-api",
@@ -55,6 +79,8 @@ describe("secret scrubbing formats", () => {
     });
     expect(sanitized.sessionId).toBe("sess-1");
     expect(sanitized.keyId).toBe("ops-1");
+    expect(sanitized.tokenCount).toBe(3);
+    expect(sanitized.authType).toBe("ticket");
     expect(sanitized.session).toBe("[redacted]");
     expect(sanitized.sessionToken).toBe("[redacted]");
     expect(sanitized.apiKey).toBe("[redacted]");

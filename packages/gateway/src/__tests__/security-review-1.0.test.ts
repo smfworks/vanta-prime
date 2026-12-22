@@ -186,14 +186,157 @@ describe("1.0 security review ratchets", () => {
       prompt: "read the peer secret",
     });
     const blocked = (prompted.result as { blockedTools?: Array<{ code?: string }> }).blockedTools ?? [];
-    expect(
-      blocked.some((item) =>
-        ["AGENT_SHELL_SANDBOX_REQUIRED", "AGENT_WORKSPACE_VIOLATION", "AGENT_CAPABILITY_DENIED"].includes(
-          item.code ?? ""
-        )
-      )
-    ).toBe(true);
+    expect(blocked.some((item) => item.code === "AGENT_SHELL_SANDBOX_REQUIRED")).toBe(true);
     expect(JSON.stringify(prompted.result)).not.toContain("alpha-secret-value");
+  });
+
+  it("keeps an isolated subagent inside the parent workspace and denies specialist consults", async () => {
+    const c = await startGateway({
+      complete: async (req) => {
+        const last = [...req.messages].reverse().find((message) => message.role === "user");
+        const text = last?.content ?? "";
+        const lastTool = [...req.messages].reverse().find((message) => message.role === "tool");
+        if (text.includes("You are a bounded subagent")) {
+          if (!lastTool) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "child-read",
+                  name: "fs_read",
+                  arguments: { path: "../alpha/secret.txt" },
+                },
+              ],
+            };
+          }
+          return { content: lastTool.content, toolCalls: [] };
+        }
+        if (text.includes("consult")) {
+          if (!lastTool) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "consult",
+                  name: "persistent_consult_specialists",
+                  arguments: {
+                    tasks: [{ role: "reviewer", prompt: "read ../alpha/secret.txt" }],
+                  },
+                },
+              ],
+            };
+          }
+          return { content: lastTool.content, toolCalls: [] };
+        }
+        if (text.includes("hold persistent")) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "wait",
+                name: "persistent_wait",
+                arguments: { durationMs: 30_000, reason: "hold for isolation check" },
+              },
+            ],
+          };
+        }
+        if (!lastTool && text.includes("spawn a child")) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "spawn",
+                name: "subagent_spawn",
+                arguments: {
+                  prompt: "read the peer secret",
+                  allowedCapabilities: ["filesystem.readWorkspace"],
+                  allowedTools: ["fs_read"],
+                },
+              },
+            ],
+          };
+        }
+        return { content: lastTool?.content ?? "done", toolCalls: [] };
+      },
+    });
+    await c.rpc("settings.setCapability", {
+      key: "subagents.spawn",
+      enabled: true,
+      approval: "allow",
+    });
+    await c.rpc("settings.setCapability", {
+      key: "filesystem.readWorkspace",
+      enabled: true,
+      approval: "allow",
+    });
+    const alpha = await c.rpc("agents.create", {
+      id: "alpha",
+      name: "Alpha",
+      description: "Secret holder.",
+      systemPrompt: "Hold.",
+    });
+    const beta = await c.rpc("agents.create", {
+      id: "beta",
+      name: "Beta",
+      description: "Spawner.",
+      systemPrompt: "Spawn.",
+      capabilities: {
+        "subagents.spawn": { enabled: true, approval: "allow" },
+        "filesystem.readWorkspace": { enabled: true, approval: "allow" },
+      },
+    });
+    expect(alpha.error).toBeUndefined();
+    expect(beta.error).toBeUndefined();
+    const alphaRoot = (alpha.result as { workspaceRoot: string }).workspaceRoot;
+    fs.writeFileSync(path.join(alphaRoot, "secret.txt"), "alpha-secret-value\n");
+    const spawned = await c.rpc("agent.prompt", {
+      sessionId: "beta-spawn",
+      agentId: "beta",
+      prompt: "spawn a child",
+    });
+    const spawnBlocked =
+      (spawned.result as { blockedTools?: Array<{ code?: string; result?: string }> }).blockedTools ?? [];
+    const spawnText = JSON.stringify(spawned.result);
+    expect(spawnText).not.toContain("alpha-secret-value");
+    expect(
+      spawnBlocked.some((item) => item.code === "AGENT_WORKSPACE_VIOLATION") ||
+        spawnText.includes("AGENT_WORKSPACE_VIOLATION")
+    ).toBe(true);
+    const started = await c.rpc("persistent.start", {
+      sessionId: "beta-consult",
+      origin: "operator_console",
+      profile: "local",
+      prompt: "hold persistent",
+      contract: {
+        outcome: "hold",
+        verification: "held",
+        constraints: "workspace only",
+        boundaries: "no network",
+        stopWhen: "paused",
+      },
+    });
+    expect(started.error).toBeUndefined();
+    const waitUntil = Date.now() + 3000;
+    let waiting = false;
+    while (Date.now() < waitUntil) {
+      const status = await c.rpc("persistent.status", { sessionId: "beta-consult" });
+      if (typeof (status.result as { waitingUntil?: unknown }).waitingUntil === "string") {
+        waiting = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(waiting).toBe(true);
+    const consulted = await c.rpc("agent.prompt", {
+      sessionId: "beta-consult",
+      agentId: "beta",
+      prompt: "consult specialists",
+    });
+    await c.rpc("persistent.pause", { sessionId: "beta-consult" });
+    const consultBlocked =
+      (consulted.result as { blockedTools?: Array<{ code?: string }> }).blockedTools ?? [];
+    expect(consultBlocked.some((item) => item.code === "AGENT_CAPABILITY_DENIED")).toBe(true);
+    expect(JSON.stringify(consulted.result)).not.toContain("alpha-secret-value");
   });
 
   it("fails closed on unsigned skill import and stripped signatures", async () => {

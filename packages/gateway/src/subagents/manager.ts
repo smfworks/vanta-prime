@@ -9,7 +9,11 @@ import {
 } from "@vanta-prime/backends";
 import type { MemoryStore } from "@vanta-prime/memory";
 import type { AuditLog, PolicyEngine } from "@vanta-prime/policy";
-import { systemAgentContext } from "@vanta-prime/runtime";
+import {
+  agentContextFromProfile,
+  systemAgentContext,
+  type AgentContext,
+} from "@vanta-prime/runtime";
 import {
   SlotQueue,
   SubagentRunStore,
@@ -80,6 +84,7 @@ interface LiveSubagent {
   abort: AbortController;
   backend?: ExecutionBackend;
   completion: Promise<SubagentRunRecord>;
+  parentContext?: AgentContext;
 }
 
 export interface GeneralSubagentManagerOptions {
@@ -266,14 +271,19 @@ export class GeneralSubagentManager {
   async spawn(
     params: Record<string, unknown>,
     origin: string,
-    opts: { wait?: boolean } = {}
+    opts: { wait?: boolean; parentContext?: AgentContext } = {}
   ): Promise<{ spawned: boolean; record: SubagentRunRecord; output?: string }> {
     if (this.options.isLockdownActive()) {
       throw new Error("INTEGRITY_LOCKDOWN: subagent.spawn refused.");
     }
     this.refreshSlots();
     const spec = this.parseSpec(params, origin);
-    const parentEnabled = enabledParentCapabilities(this.options.policy.getSettings());
+    const parentContext = opts.parentContext;
+    const parentEnabled = parentContext?.isolate
+      ? enabledParentCapabilities(this.options.policy.getSettings()).filter(
+          (key) => parentContext.profile.capabilities[key]?.enabled === true
+        )
+      : enabledParentCapabilities(this.options.policy.getSettings());
     const caps = intersectSubagentCapabilities(parentEnabled, spec.allowedCapabilities);
     const parentTools = parentToolNames(
       this.options.parentRuntime.listRegisteredTools() as RegisteredTool[],
@@ -357,6 +367,7 @@ export class GeneralSubagentManager {
       record,
       abort,
       completion: Promise.resolve(record),
+      parentContext: parentContext?.isolate ? parentContext : undefined,
     };
     this.live.set(record.id, live);
 
@@ -573,6 +584,7 @@ export class GeneralSubagentManager {
       maxTokens: record.budget.maxTotalTokens,
       backend: record.isolation === "docker" ? "docker" : "local",
       verifier: this.options.verifier,
+      confinedShellBackend: false,
     });
     registerSubagentTools({
       runtime,
@@ -598,11 +610,35 @@ export class GeneralSubagentManager {
     try {
       const turn = await runtime.runTurn({
         sessionId: `${record.parentSessionId}:${record.id}`,
-        agentContext: systemAgentContext({
-          agentId: `subagent:${record.id}`,
-          workspaceRoot: this.options.workspaceRoot,
-          settings: childPolicy.getSettings(),
-        }),
+        agentContext: live.parentContext
+          ? agentContextFromProfile({
+              profile: {
+                ...live.parentContext.profile,
+                id: live.parentContext.profile.id,
+                workspaceRoot: live.parentContext.workspaceRoot,
+                skills: [...live.parentContext.allowedSkills],
+                capabilities: Object.fromEntries(
+                  Object.entries(live.parentContext.profile.capabilities).map(
+                    ([key, grant]) => [
+                      key,
+                      {
+                        ...grant,
+                        enabled:
+                          grant.enabled && record.allowedCapabilities.includes(key),
+                      },
+                    ]
+                  )
+                ) as typeof live.parentContext.profile.capabilities,
+              },
+              backendWorkspaceRoot: this.options.workspaceRoot,
+              peerWorkspaceRoots: live.parentContext.peerWorkspaceRoots,
+              isolate: true,
+            })
+          : systemAgentContext({
+              agentId: `subagent:${record.id}`,
+              workspaceRoot: this.options.workspaceRoot,
+              settings: childPolicy.getSettings(),
+            }),
         userPrompt: [
           "You are a bounded subagent.",
           "Use only the tools provided. Do not spawn subagents or start persistent runs.",

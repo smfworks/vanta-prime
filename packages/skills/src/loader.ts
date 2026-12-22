@@ -37,6 +37,16 @@ import {
   defaultProvenanceLedgerPath,
   readProvenanceLedger,
 } from "./provenanceLedger.js";
+import {
+  listConfinedSkillResources,
+  readConfinedSkillResource,
+  type SkillResourceReadResult,
+} from "./resources.js";
+import {
+  validateSkillDirectory,
+  validateSkillDraft,
+  validateSkillMarkdown,
+} from "./validate.js";
 
 export const SKILL_PROVENANCE_TAMPERED = "SKILL_PROVENANCE_TAMPERED";
 
@@ -82,16 +92,6 @@ async function verifySkillProvenance(
     );
   }
 }
-import {
-  listConfinedSkillResources,
-  readConfinedSkillResource,
-  type SkillResourceReadResult,
-} from "./resources.js";
-import {
-  validateSkillDirectory,
-  validateSkillDraft,
-  validateSkillMarkdown,
-} from "./validate.js";
 
 export interface SaveSkillResult {
   saved: boolean;

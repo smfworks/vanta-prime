@@ -40,6 +40,7 @@ import {
   AgentMessageStore,
   AgentProfileStore,
   AgentRouter,
+  AGENT_ID_REGEX,
   assertAgentSkill,
   assertAgentWorkspacePath,
   evaluateAgentCapability,
@@ -1110,10 +1111,21 @@ export async function createGateway(
         return;
       }
       const chunks: Buffer[] = [];
+      let received = 0;
+      let overflow = false;
       req.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > 8 * 1024) {
+          overflow = true;
+          return;
+        }
         chunks.push(chunk);
       });
       req.on("end", () => {
+        if (overflow) {
+          writeJson(res, 413, { error: "Ticket request body exceeds 8KB." }, cors);
+          return;
+        }
         let agentId: string | undefined;
         if (chunks.length > 0) {
           try {
@@ -1125,6 +1137,12 @@ export async function createGateway(
             }
           } catch {
             writeJson(res, 400, { error: "Ticket request body must be JSON." }, cors);
+            return;
+          }
+        }
+        if (agentId) {
+          if (!AGENT_ID_REGEX.test(agentId) || !agentStore.get(agentId)) {
+            writeJson(res, 400, { error: "Ticket agentId must be an existing agent slug." }, cors);
             return;
           }
         }

@@ -1,4 +1,5 @@
 import type { CapabilityKey } from "@vanta-prime/policy";
+import type { AgentContext } from "./agentContext.js";
 import type {
   PropertyCheckResult,
   ToolPostVerifyFn,
@@ -60,6 +61,8 @@ export function formatImageAuditSummary(part: ChatImagePart): string {
 export interface ToolExecutionContext {
   sessionId: string;
   agentId: string;
+  /** Parent turn isolation context, when the tool runs inside runTurn. */
+  agentContext?: AgentContext;
   approvalSource?: string;
   /** AbortSignal for the active turn; tools should stop work when it fires. */
   signal?: AbortSignal;

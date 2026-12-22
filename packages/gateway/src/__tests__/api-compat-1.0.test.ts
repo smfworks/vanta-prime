@@ -173,11 +173,11 @@ describe("1.0 API compatibility", () => {
     expect(snapshot["agents.send"]?.invalid?.message).toMatch(/Authenticated agentId is required/);
     expect(snapshot["agents.messages.ack"]?.invalid?.message).toMatch(/id is required/);
     expect(snapshot["skills.import"]?.invalid?.message).toMatch(/sourceDir is required/);
-    expect(JSON.stringify(snapshot["index.verify"]?.invalid)).toMatch(
-      /INDEX_SIGNATURE_INVALID|INDEX_PAYLOAD_INVALID|envelope/
-    );
-    expect(snapshot["cron.create"]?.invalid?.message).toMatch(
-      /CAPABILITY_DISABLED|name|cronExpr|prompt|scheduler/
+    expect(
+      (snapshot["index.verify"]?.invalid as { code?: string } | undefined)?.code
+    ).toBe("INDEX_SIGNATURE_INVALID");
+    expect(snapshot["cron.create"]?.invalid?.message).toBe(
+      "name, cronExpr and prompt are required."
     );
     expect(Object.keys(snapshot).every((method) => FROZEN_RPC_METHODS_V1.includes(method as never))).toBe(
       true

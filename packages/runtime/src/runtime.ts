@@ -1013,6 +1013,13 @@ export class AgentRuntime {
           "AGENT_SHELL_SANDBOX_REQUIRED: isolated agents cannot run shell_exec without a workspace-confined sandbox backend.",
       };
     }
+    if (toolName === "persistent_consult_specialists") {
+      return {
+        code: "AGENT_CAPABILITY_DENIED",
+        reason:
+          "AGENT_CAPABILITY_DENIED: isolated agents cannot consult specialists that run under an unrestricted system context.",
+      };
+    }
     try {
       if (toolName === "skill_load" || toolName === "skill_resource_read") {
         const skillId =
@@ -1455,6 +1462,7 @@ export class AgentRuntime {
       const executeCtx: ToolExecutionContext = {
         sessionId: params.sessionId,
         agentId,
+        agentContext: params.agentContext,
         approvalSource: params.approvalSource,
         signal: params.signal,
         deadlineAt: params.deadlineAt,

@@ -6,26 +6,61 @@ import {
   MAX_ATTRIBUTE_STRING,
 } from "./schema.js";
 
-const SECRET_KEYS = new Set([
+const SECRET_WORDS = new Set([
   "secret",
   "token",
   "password",
   "passwd",
+  "pwd",
   "authorization",
   "auth",
   "session",
-  "sessiontoken",
   "signature",
   "dsn",
   "key",
-  "apikey",
-  "privatekey",
   "credential",
   "cookie",
+  "bearer",
+  "private",
 ]);
+const HIGH_SENSITIVITY_WORDS = new Set([
+  "secret",
+  "password",
+  "passwd",
+  "pwd",
+  "credential",
+  "cookie",
+  "bearer",
+  "private",
+  "dsn",
+  "signature",
+]);
+const BENIGN_SUFFIXES = new Set(["id", "ids", "count", "length", "type"]);
+const PLURAL_TOKENS: Record<string, string> = {
+  credentials: "credential",
+  cookies: "cookie",
+  secrets: "secret",
+  tokens: "token",
+  keys: "key",
+  passwords: "password",
+};
+
+function splitKeyTokens(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((token) => PLURAL_TOKENS[token.toLowerCase()] ?? token.toLowerCase());
+}
 
 function isSecretKey(key: string): boolean {
-  return SECRET_KEYS.has(key.replace(/[_-]/g, "").toLowerCase());
+  const tokens = splitKeyTokens(key);
+  if (tokens.length === 0) return false;
+  const last = tokens[tokens.length - 1]!;
+  const hasHighSensitivity = tokens.some((token) => HIGH_SENSITIVITY_WORDS.has(token));
+  if (BENIGN_SUFFIXES.has(last) && !hasHighSensitivity) return false;
+  return tokens.some((token) => SECRET_WORDS.has(token));
 }
 const BINARY_KEY = /(bytes|binary|buffer|image|base64|data[_-]?uri|blob)/i;
 const DATA_URI = /^data:[a-z0-9.+/-]+;base64,/i;
