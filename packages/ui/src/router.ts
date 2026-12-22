@@ -6,9 +6,12 @@ export interface Route {
   view: ViewId;
   /** Only set for chat routes such as #/chat/<sessionId>. */
   sessionId?: string;
+  /** Only set for #/settings/capabilities/<key>: the control to scroll to. */
+  capability?: string;
 }
 
 const HOME: Route = { area: "chat", view: "conversation" };
+const CAPABILITY_KEY = /^[A-Za-z]+\.[A-Za-z]+$/;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export function isRoutableSessionId(value: string): boolean {
@@ -30,14 +33,25 @@ export function parseRoute(hash: string): Route {
     return isRoutableSessionId(sessionId) ? { ...HOME, sessionId } : HOME;
   }
   const view = viewById(area.id, segments[1] ?? "") ?? area.views[0];
-  return { area: area.id, view: view.id };
+  const capability = view.id === "capabilities" ? (segments[2] ?? "") : "";
+  return {
+    area: area.id,
+    view: view.id,
+    ...(CAPABILITY_KEY.test(capability) ? { capability } : {}),
+  };
 }
 
 export function formatRoute(route: Route): string {
   if (route.area === "chat") {
     return route.sessionId ? `#/chat/${encodeURIComponent(route.sessionId)}` : "#/chat";
   }
-  return `#/${route.area}/${route.view}`;
+  const base = `#/${route.area}/${route.view}`;
+  return route.capability ? `${base}/${route.capability}` : base;
+}
+
+/** Links to one capability control. Opening it never changes the setting. */
+export function capabilityHref(capability: string): string {
+  return formatRoute({ area: "settings", view: "capabilities", capability });
 }
 
 export function areaHref(area: AreaId, sessionId?: string): string {

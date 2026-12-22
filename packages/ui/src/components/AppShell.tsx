@@ -3,9 +3,9 @@ import type { ConnectionSnapshot } from "../connectionState.js";
 import { areaById, viewBadge, type NavCounts } from "../consoleNav.js";
 import { formatRoute, type Route } from "../router.js";
 import type { ApprovalRecord, IntegrityLockdownShape } from "../types.js";
+import { ApprovalBanner } from "./ApprovalBanner.js";
 import { ConsoleHeader } from "./ConsoleHeader.js";
 import { IntegrityBanner } from "./IntegrityBanner.js";
-import { IconAlert } from "./icons.js";
 import { BottomBar, LeftRail } from "./LeftRail.js";
 import { viewIcon } from "./navIcons.js";
 import { Badge, Button } from "./primitives.js";
@@ -35,33 +35,6 @@ function ReconnectingBar({
         <Button size="sm" onClick={onRetry}>
           Retry now
         </Button>
-      </div>
-    </div>
-  );
-}
-
-function ApprovalStrip({ approvals }: { approvals: ApprovalRecord[] }) {
-  const count = approvals.length;
-  return (
-    <div
-      role="status"
-      id="approval-strip"
-      className="border-b border-vp-warn/40 bg-vp-warn/10 px-4 py-2 sm:px-6"
-    >
-      <div className="mx-auto flex max-w-[1352px] items-center justify-between gap-3 text-sm">
-        <p className="flex min-w-0 items-center gap-2">
-          <IconAlert className="h-4 w-4 shrink-0 text-vp-warn" />
-          <span className="shrink-0 font-semibold text-vp-warn">
-            {count} approval{count === 1 ? "" : "s"} waiting
-          </span>
-          <span className="truncate text-vp-muted">{approvals[0]!.summary}</span>
-        </p>
-        <a
-          href="#/activity/approvals"
-          className="vp-button-ghost shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium"
-        >
-          Review
-        </a>
       </div>
     </div>
   );
@@ -101,11 +74,17 @@ export function AppShell({
   children: ReactNode;
 }) {
   const area = areaById(route.area)!;
-  // Chat and Approvals show the full approval card, so they skip the strip.
+  // Chat and Approvals show the full approval card, so they skip the banner.
   const showsApprovalCard = route.area === "chat" || route.view === "approvals";
 
   return (
     <div className="flex min-h-dvh bg-vp-void text-vp-text">
+      {/* Always mounted, because screen readers only announce changes to a known region. */}
+      <p role="status" className="sr-only">
+        {counts.approvals > 0
+          ? `${counts.approvals} approval${counts.approvals === 1 ? "" : "s"} waiting`
+          : ""}
+      </p>
       <LeftRail active={route.area} sessionId={sessionId} counts={counts} version={version} />
       <div className="flex min-w-0 flex-1 flex-col pb-16 lg:pb-0">
         <div className="sticky top-0 z-30">
@@ -128,9 +107,7 @@ export function AppShell({
                 onRetry={onRetryConnection}
               />
             ) : null}
-            {approvals.length > 0 && !showsApprovalCard ? (
-              <ApprovalStrip approvals={approvals} />
-            ) : null}
+            {showsApprovalCard ? null : <ApprovalBanner approvals={approvals} />}
           </div>
         </div>
 

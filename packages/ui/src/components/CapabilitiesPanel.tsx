@@ -1,88 +1,129 @@
-import { groupCapabilities } from "../capabilityGroups.js";
-import type { CapMeta, CapState, SettingsShape } from "../types.js";
+import { useEffect, useRef } from "react";
+import { groupCapabilities, type CapabilityMode } from "../capabilityGroups.js";
+import type { PolicyVerdict } from "../policyTest.js";
+import type { CapMeta, SettingsShape } from "../types.js";
 import { CapabilityCard } from "./CapabilityCard.js";
 import { IconShield } from "./icons.js";
-import { SectionTitle } from "./primitives.js";
+import { SectionTitle, Skeleton } from "./primitives.js";
+import { PolicyTester } from "./settings/PolicyTester.js";
+import { PostureSelector, type PosturePresetView } from "./settings/PostureSelector.js";
+import { Switch } from "./ui/Switch.js";
 
 export function CapabilitiesPanel({
   meta,
   settings,
+  presets,
   enabledCount,
-  onToggle,
-  onApproval,
+  online,
+  focusKey,
+  onMode,
+  onPreset,
+  onRegulatory,
+  onTestPolicy,
 }: {
   meta: CapMeta[];
   settings: SettingsShape | null;
+  presets: readonly PosturePresetView[];
   enabledCount: number;
-  onToggle: (key: string, enabled: boolean) => void;
-  onApproval: (key: string, approval: "ask" | "allow") => void;
+  online: boolean;
+  /** The capability a link asked for. It is shown, never changed. */
+  focusKey?: string;
+  onMode: (cap: CapMeta, mode: CapabilityMode) => void;
+  onPreset: (preset: PosturePresetView) => void;
+  onRegulatory: () => void;
+  onTestPolicy: (params: Record<string, unknown>) => Promise<PolicyVerdict>;
 }) {
-  const groups = groupCapabilities(meta);
+  const panel = useRef<HTMLElement | null>(null);
+  const ready = meta.length > 0 && settings !== null;
+
+  useEffect(() => {
+    if (!ready || !focusKey) return;
+    const card = [
+      ...(panel.current?.querySelectorAll<HTMLElement>("[data-capability]") ?? []),
+    ].find((node) => node.dataset.capability === focusKey);
+    card?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "center" });
+  }, [ready, focusKey]);
 
   return (
     <section
       id="capabilities"
-      className="vp-panel overflow-hidden rounded-2xl p-5"
+      ref={panel}
+      className="vp-panel space-y-6 rounded-[10px] p-4 sm:p-5"
     >
       <SectionTitle
         icon={<IconShield />}
-        kicker="Security posture"
-        title="Capabilities"
+        kicker="Everything starts off. Turn on only what the work needs."
+        title="Permissions"
         meta={`${enabledCount} of ${meta.length} on`}
       />
-      <p className="mt-3 text-xs leading-5 text-vp-muted">
-        Every privileged capability starts off. Enable only what the
-        mission needs; approvals stay with the operator.
-      </p>
-      {meta.length === 0 ? (
-        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-          {[0, 1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="vp-pulse h-36 rounded-xl border border-vp-border/60"
-            />
-          ))}
-        </div>
+      {!ready ? (
+        <Skeleton />
       ) : (
-        <div className="mt-5 space-y-5">
-          {groups.map((group) => (
-            <article
+        <>
+          <PostureSelector
+            presets={presets}
+            settings={settings}
+            meta={meta}
+            disabled={!online}
+            onApply={onPreset}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-vp-border p-4">
+            <div className="min-w-0 flex-1 basis-60">
+              <h3 className="text-sm font-semibold text-vp-text">Regulatory Mode</h3>
+              <p className="mt-1 text-xs leading-5 text-vp-muted">
+                Answers may only use validated sources and must cite them.
+              </p>
+            </div>
+            <Switch
+              label="Regulatory mode"
+              checked={settings.regulatory.enabled}
+              disabled={!online}
+              onChange={onRegulatory}
+            />
+          </div>
+          <PolicyTester settings={settings} onTest={onTestPolicy} />
+          <p className="text-xs leading-5 text-vp-muted">
+            <strong className="text-vp-text">Off</strong> blocks the action.{" "}
+            <strong className="text-vp-text">Ask me</strong> waits for your approval each time.{" "}
+            <strong className="text-vp-text">Allow</strong> runs it without asking.
+          </p>
+          {groupCapabilities(meta).map((group) => (
+            <section
               key={group.id}
               data-capability-group={group.id}
-              className="rounded-2xl border border-vp-border/70 bg-vp-void/25 p-4"
+              aria-labelledby={`capability-group-${group.id}`}
             >
               <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
                 <div>
-                  <div className="text-xs text-vp-electric">
-                    {group.kicker}
-                  </div>
-                  <h3 className="text-sm font-semibold text-vp-text">{group.title}</h3>
+                  <h3
+                    id={`capability-group-${group.id}`}
+                    className="text-sm font-semibold text-vp-text"
+                  >
+                    {group.title}
+                  </h3>
+                  <p className="text-xs text-vp-muted">{group.kicker}</p>
                 </div>
-                <span className="font-mono text-xs text-vp-muted">
-                  {group.capabilities.filter((cap) => settings?.capabilities[cap.key]?.enabled).length}
-                  /{group.capabilities.length} on
+                <span className="text-xs text-vp-muted">
+                  {group.capabilities.filter((cap) => settings.capabilities[cap.key]?.enabled).length}{" "}
+                  of {group.capabilities.length} on
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                {group.capabilities.map((cap) => {
-                  const state = settings?.capabilities[cap.key] ?? {
-                    enabled: false,
-                    approval: cap.defaultApproval,
-                  };
-                  return (
-                    <CapabilityCard
-                      key={cap.key}
-                      cap={cap}
-                      state={state}
-                      onToggle={(enabled) => onToggle(cap.key, enabled)}
-                      onApproval={(approval) => onApproval(cap.key, approval)}
-                    />
-                  );
-                })}
-              </div>
-            </article>
+              <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+                {group.capabilities.map((cap) => (
+                  <CapabilityCard
+                    key={cap.key}
+                    cap={cap}
+                    state={settings.capabilities[cap.key]}
+                    highlighted={cap.key === focusKey}
+                    disabled={!online}
+                    onMode={(mode) => onMode(cap, mode)}
+                  />
+                ))}
+              </ul>
+            </section>
           ))}
-        </div>
+        </>
       )}
     </section>
   );

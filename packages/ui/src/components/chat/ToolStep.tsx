@@ -1,7 +1,10 @@
 import { useState } from "react";
 import type { ToolStep as ToolStepData, ToolStepState } from "../../chatStore.js";
 import { stepDuration, stepStatus, toolPhrase } from "../../chatFormat.js";
-import { capabilityForTool } from "../../approvalPreview.js";
+import { blockedCapability } from "../../approvalPreview.js";
+import { capabilityHref } from "../../router.js";
+import type { ApprovalRecord } from "../../types.js";
+import { ApprovalCard } from "../approvals/ApprovalCard.js";
 import { IconAlert, IconCheck, IconLock, IconX } from "../icons.js";
 import { Badge, Button, type Tone } from "../primitives.js";
 
@@ -39,10 +42,29 @@ function argText(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? "");
 }
 
+/** Opens the control that governs a blocked tool. It never changes the setting. */
+export function PermissionLink({
+  blocked,
+}: {
+  blocked: { toolName: string; reason?: string; capability?: string };
+}) {
+  const capability = blockedCapability(blocked);
+  if (!capability) return null;
+  return (
+    <a
+      href={capabilityHref(capability)}
+      data-permission-link={capability}
+      className="text-vp-electric underline"
+    >
+      Review <span className="font-mono">{capability}</span> in Settings
+    </a>
+  );
+}
+
 /** Arguments, policy detail and output of one step. Also used by the inspector. */
 export function StepDetails({ step }: { step: ToolStepData }) {
   const args = Object.entries(step.args);
-  const capability = capabilityForTool(step.toolName);
+  const capability = blockedCapability(step);
   const block =
     "vp-scroll max-h-60 overflow-auto rounded-md bg-vp-void p-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words";
   return (
@@ -52,12 +74,12 @@ export function StepDetails({ step }: { step: ToolStepData }) {
         <dd className="mt-1 space-y-1 break-words">
           <p>
             <span className="font-mono">{step.toolName}</span>
-            {capability === "unknown" ? null : (
+            {capability ? (
               <>
                 {" uses "}
                 <span className="font-mono">{capability}</span>
               </>
-            )}
+            ) : null}
             {" · "}
             {stepStatus(step)}
           </p>
@@ -104,19 +126,22 @@ export function StepDetails({ step }: { step: ToolStepData }) {
 export function ToolStep({
   step,
   selected,
+  approval,
+  responding,
   onInspect,
   onRespond,
 }: {
   step: ToolStepData;
   selected: boolean;
+  /** The pending request this step is waiting for. */
+  approval?: ApprovalRecord;
+  responding: boolean;
   onInspect: () => void;
   onRespond: (approvalId: string, approved: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { verb, target } = toolPhrase(step);
   const duration = stepDuration(step);
-  const label = target ? `${verb} ${target}` : verb;
-  const approvalId = step.state === "waiting" ? step.approvalId : undefined;
 
   return (
     <li
@@ -152,20 +177,20 @@ export function ToolStep({
       {step.reason && !open && (step.state === "blocked" || step.state === "failed") ? (
         <p className="px-3 pb-2 pl-9 text-xs break-words text-vp-muted">{step.reason}</p>
       ) : null}
-      {approvalId ? (
-        <div className="flex flex-wrap items-center gap-2 px-3 pb-3 pl-9">
-          <p className="min-w-0 flex-1 text-xs break-words text-vp-muted">{step.approvalSummary}</p>
-          <Button size="sm" aria-label={`Deny: ${label}`} onClick={() => onRespond(approvalId, false)}>
-            Deny
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            aria-label={`Approve: ${label}`}
-            onClick={() => onRespond(approvalId, true)}
-          >
-            Approve
-          </Button>
+      {step.state === "blocked" ? (
+        <p className="px-3 pb-2 pl-9 text-xs break-words">
+          <PermissionLink blocked={step} />
+        </p>
+      ) : null}
+      {step.state === "waiting" ? (
+        <div className="px-2 pb-2 sm:px-3 sm:pb-3">
+          {approval ? (
+            <ApprovalCard inline approval={approval} responding={responding} onRespond={onRespond} />
+          ) : (
+            <a href="#/activity/approvals" className="text-xs text-vp-electric underline">
+              Review this request in the approvals inbox
+            </a>
+          )}
         </div>
       ) : null}
       {open ? (

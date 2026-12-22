@@ -5,10 +5,11 @@ import {
   shortHash,
   type ChannelReceiptView,
   type ChannelView,
-  type PendingApprovalView,
   type Phase6Tone,
 } from "../phase6Ui.js";
 import { IconRefresh, IconSend } from "./icons.js";
+import type { ApprovalRecord } from "../types.js";
+import { ApprovalCard } from "./approvals/ApprovalCard.js";
 import { SectionTitle } from "./primitives.js";
 
 const BADGE_TONES: Record<Phase6Tone, string> = {
@@ -40,13 +41,15 @@ export function ExternalChannelsPanel({
   channels,
   receipts,
   approvals,
+  responding,
   busy,
   onRefresh,
   onRespondApproval,
 }: {
   channels: ChannelView[];
   receipts: ChannelReceiptView[];
-  approvals: PendingApprovalView[];
+  approvals: ApprovalRecord[];
+  responding: ReadonlySet<string>;
   busy: boolean;
   onRefresh: () => void;
   onRespondApproval: (id: string, approved: boolean) => void;
@@ -87,36 +90,12 @@ export function ExternalChannelsPanel({
               Pending channel send approvals
             </h3>
             {pending.map((approval) => (
-              <div
-                key={approval.id}
-                data-channel-approval={approval.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-vp-warn/40 bg-vp-warn/10 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-vp-text">{approval.summary}</div>
-                  <div className="mt-1 font-mono text-xs text-vp-muted">
-                    {approval.toolName}
-                    {approval.riskLevel ? ` · ${approval.riskLevel}` : ""}
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onRespondApproval(approval.id, true)}
-                    className="cursor-pointer rounded-lg border border-vp-verified/40 bg-vp-verified/10 px-3 py-1.5 text-xs font-medium text-vp-verified disabled:opacity-50"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onRespondApproval(approval.id, false)}
-                    className="cursor-pointer rounded-lg border border-vp-block/40 bg-vp-block/10 px-3 py-1.5 text-xs font-medium text-vp-block disabled:opacity-50"
-                  >
-                    Deny
-                  </button>
-                </div>
+              <div key={approval.id} data-channel-approval={approval.id}>
+                <ApprovalCard
+                  approval={approval}
+                  responding={responding.has(approval.id)}
+                  onRespond={onRespondApproval}
+                />
               </div>
             ))}
           </div>

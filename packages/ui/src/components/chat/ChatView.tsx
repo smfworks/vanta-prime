@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { runningTurn, type PromptInput, type SessionChat } from "../../chatStore.js";
 import { SUGGESTIONS } from "../../chatFormat.js";
-import type { SettingsShape } from "../../types.js";
+import type { ApprovalRecord, SettingsShape } from "../../types.js";
 import { IconFolder, IconSliders } from "../icons.js";
 import { Button, EmptyState } from "../primitives.js";
 import { Composer, type AgentOption } from "./Composer.js";
@@ -66,6 +66,8 @@ export function ChatView({
   posture,
   agents,
   visionReady,
+  approvals,
+  responding,
   notice,
   renderSessions,
   onDraft,
@@ -85,7 +87,10 @@ export function ChatView({
   posture: string;
   agents: AgentOption[];
   visionReady: boolean;
-  /** Approvals and load errors, shown above the conversation. */
+  approvals: readonly ApprovalRecord[];
+  /** Ids of approvals whose answer is on its way. */
+  responding: ReadonlySet<string>;
+  /** Approvals from elsewhere and load errors, shown above the conversation. */
   notice: ReactNode;
   renderSessions: (close: () => void) => ReactNode;
   onDraft: (patch: Partial<PromptInput>) => void;
@@ -104,6 +109,7 @@ export function ChatView({
   const lastTop = useRef(0);
   const { turns } = chat;
   const running = runningTurn(chat);
+  const waiting = running?.steps.some((step) => step.state === "waiting") === true;
 
   function follow(): void {
     following.current = true;
@@ -121,6 +127,18 @@ export function ChatView({
   useLayoutEffect(() => {
     if (following.current) follow();
   }, [turns]);
+
+  // A banner or a smaller window shrinks the view, which must not push the
+  // newest approval buttons out of sight.
+  useEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      if (following.current) follow();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!sessionsOpen && !inspectorOpen) return;
@@ -233,6 +251,8 @@ export function ChatView({
                     selectedStepId={
                       inspectorOpen && selection?.turnId === turn.id ? selection.stepId : undefined
                     }
+                    approvals={approvals}
+                    responding={responding}
                     onInspect={inspect}
                     onOpenTab={openTab}
                     onRespond={handleRespond}
@@ -257,7 +277,7 @@ export function ChatView({
                 onClick={follow}
                 className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-vp-elevated"
               >
-                Jump to latest
+                {waiting ? "Approval needed. Jump to it" : "Jump to latest"}
               </Button>
             ) : null}
           </div>

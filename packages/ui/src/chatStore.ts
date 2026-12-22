@@ -40,6 +40,8 @@ export interface ToolStep {
   error?: string;
   approvalId?: string;
   approvalSummary?: string;
+  /** Capability named by the approval request. */
+  capability?: string;
   approved?: boolean;
   /** Policy code and plain reason for a step that did not complete. */
   code?: string;
@@ -557,6 +559,7 @@ function applyApprovalRequest(
     state: "waiting" as const,
     approvalId: approval.id,
     approvalSummary: approval.summary,
+    ...(approval.capability ? { capability: approval.capability } : {}),
   };
   const step = open.turn.steps.find(
     (item) => item.toolName === approval.toolName && item.state === "running" && !item.executedAt
@@ -570,7 +573,7 @@ function applyApprovalRequest(
         id: `approval-${approval.id}`,
         callId: "",
         toolName: approval.toolName,
-        // Approval arguments are unscrubbed; the approval card shows them instead.
+        // The approval card shows the arguments.
         args: {},
         startedAt: at,
         provisional: true,

@@ -384,11 +384,17 @@ describe.skipIf(!SMOKE_ENABLED)("Flagship chat", () => {
     await composer(page).press("Enter");
     const step = stream(page).locator('[data-tool-step="fs_read"][data-state="waiting"]');
     await step.waitFor({ state: "visible", timeout: 10_000 });
-    const banner = (await page.locator("#approval-banner").boundingBox())!;
     const chat = (await stream(page).boundingBox())!;
-    expect(banner.height).toBeLessThan(220);
     expect(chat.height).toBeGreaterThan(350);
-    expect(chat.y).toBeGreaterThanOrEqual(banner.y + banner.height);
+    // One card, inside the conversation, with both answers in view.
+    expect(await page.locator("#approval-banner").count()).toBe(0);
+    expect(await page.locator("[data-approval]").count()).toBe(1);
+    for (const name of ["Deny", "Approve once"]) {
+      const button = (await step.getByRole("button", { name, exact: true }).boundingBox())!;
+      expect(button.y).toBeGreaterThanOrEqual(chat.y);
+      expect(button.y + button.height).toBeLessThanOrEqual(chat.y + chat.height);
+      expect(button.x + button.width).toBeLessThanOrEqual(390);
+    }
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= document.documentElement.clientWidth

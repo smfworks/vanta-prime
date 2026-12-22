@@ -1,6 +1,7 @@
 import type { ConnectionPhase } from "../connectionState.js";
 import { IconPower } from "./icons.js";
 import { Badge, type Tone } from "./primitives.js";
+import { Switch } from "./ui/Switch.js";
 
 const STATUS: Record<ConnectionPhase, { label: string; tone: Tone }> = {
   idle: { label: "Not connected", tone: "neutral" },
@@ -53,24 +54,13 @@ export function ConsoleHeader({
           <ConnectionBadge phase={phase} />
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={regulatoryOn}
-            aria-label="Regulatory mode"
+          <Switch
+            label="Regulatory mode"
+            shortLabel="Reg."
             title="Answer only from validated sources, with strict citations"
-            disabled={!regulatoryReady}
-            onClick={onToggleRegulatory}
-            className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed ${
-              regulatoryOn
-                ? "border-vp-electric/40 bg-vp-electric/10 text-vp-electric"
-                : "border-vp-border text-vp-muted hover:text-vp-text"
-            }`}
-          >
-            <span className="hidden sm:inline">Regulatory mode</span>
-            <span className="sm:hidden">Reg.</span>
-            <span>{regulatoryReady ? (regulatoryOn ? "on" : "off") : "…"}</span>
-          </button>
+            checked={regulatoryReady ? regulatoryOn : undefined}
+            onChange={onToggleRegulatory}
+          />
           <button
             type="button"
             onClick={onOpenWizard}
