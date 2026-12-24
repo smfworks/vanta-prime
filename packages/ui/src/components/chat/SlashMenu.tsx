@@ -88,7 +88,7 @@ export function SlashMenu({
       return true;
     },
   }));
-  let parsed;
+  let parsed: ReturnType<typeof parseWorkflowInputs> | undefined;
   try {
     parsed = parseWorkflowInputs(inputs);
   } catch {}
