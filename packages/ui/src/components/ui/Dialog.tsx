@@ -19,6 +19,8 @@ export function Dialog({
 
   return (
     <dialog
+      role="dialog"
+      aria-modal="true"
       ref={ref}
       aria-labelledby={titleId}
       onKeyDown={keepTabInside}

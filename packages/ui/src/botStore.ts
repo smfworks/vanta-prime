@@ -25,7 +25,7 @@ export interface Bot {
     tagline: string;
     tags: string[];
     accentColor: string;
-    avatar: { glyph?: string };
+    avatar: { glyph?: string;assetId?:string };
   };
   skills: number;
   workflows: number;

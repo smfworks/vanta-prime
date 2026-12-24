@@ -90,6 +90,7 @@ export class BotBindings {
     patch: {
       enabled?: boolean;
       expectedRevision?: number;
+      configuration?: Record<string, unknown>;
       defaultInputs?: Record<string, unknown>;
       source?: "shared" | "local";
     },
@@ -101,10 +102,7 @@ export class BotBindings {
         kind === "skill"
           ? this.skills(botId).find((b) => b.skillId === id)
           : this.list<BotWorkflowBinding>(botId, kind).find((b) => b.workflowId === id);
-      if (
-        patch.expectedRevision !== undefined &&
-        patch.expectedRevision !== old?.revision
-      )
+      if (patch.expectedRevision !== undefined && patch.expectedRevision !== old?.revision)
         throw new BotError("BOT_REVISION_CONFLICT", "Binding changed.");
       const enabled = patch.enabled ?? old?.enabled ?? true;
       const common = { botId, enabled, revision: (old?.revision ?? 0) + 1 };
@@ -113,15 +111,15 @@ export class BotBindings {
           ? {
               ...common,
               skillId: id,
-              configuration: {},
+              configuration:
+                patch.configuration ?? (old && "configuration" in old ? old.configuration : {}),
               source: patch.source ?? (old && "source" in old ? old.source : "shared"),
             }
           : {
               ...common,
               workflowId: id,
               defaultInputs:
-                patch.defaultInputs ??
-                (old && "defaultInputs" in old ? old.defaultInputs : {}),
+                patch.defaultInputs ?? (old && "defaultInputs" in old ? old.defaultInputs : {}),
             };
       if (kind === "skill") {
         const skills = profile.skills.filter((s) => s !== id);

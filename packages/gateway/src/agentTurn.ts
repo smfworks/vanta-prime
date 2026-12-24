@@ -33,7 +33,7 @@ export function peerWorkspaceRoots(
     .filter((profile) => profile.id !== agentId)
     .filter((profile) => !(SYSTEM_AGENT_IDS as readonly string[]).includes(profile.id))
     .map((profile) => profile.workspaceRoot)
-    .concat(path.join(store.workspaceRoot, ".bot-data"));
+    .concat(store.retiredRoots(),path.join(store.workspaceRoot, ".bot-data"));
 }
 
 export function contextForProfile(input: {

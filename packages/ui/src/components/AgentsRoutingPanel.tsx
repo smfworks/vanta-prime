@@ -1,3 +1,4 @@
+import { BotResourceLink } from "./bots/BotResourceLink.js";
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
   MODE_LABELS,
@@ -386,6 +387,7 @@ function AgentCard({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold">{agent.name}</h3>
+            <BotResourceLink section="studio" id={agent.id} />
             <StatusBadge
               status={agentStatusLabel(agent.enabled)}
               tone={agent.enabled ? "verified" : "muted"}

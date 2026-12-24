@@ -1,3 +1,4 @@
+import { BotResourceLink } from "./bots/BotResourceLink.js";
 import type { FormEvent } from "react";
 import {
   SKILL_LAYER_LABELS,
@@ -83,6 +84,7 @@ export function SkillsPanel({
         <div className="space-y-4 xl:col-span-5">
           <div>
             <h3 className="mb-2 text-sm font-semibold">Active skills</h3>
+            <BotResourceLink section="skills" />
             {skills.length === 0 ? (
               <EmptyState title="No active skills discovered" />
             ) : (

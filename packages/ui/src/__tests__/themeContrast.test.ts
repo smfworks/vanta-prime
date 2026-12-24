@@ -18,8 +18,7 @@ function tokens(selector: string): Record<string, string> {
   );
 }
 
-const rgb = (hex: string): Rgb =>
-  [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
+const rgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
 
 const mix = (top: Rgb, under: Rgb, alpha: number): Rgb =>
   top.map((value, i) => value * alpha + under[i]! * (1 - alpha)) as Rgb;
@@ -50,6 +49,11 @@ describe.each([
     expect(theme[name], name).toBeDefined();
     return rgb(theme[name]!);
   };
+
+  it("keeps Studio controls and focus outlines legible", () => {
+    for (const layer of ["fill", "surface", "raised"])
+      expect(contrast(color("text"), color(layer))).toBeGreaterThanOrEqual(4.5);
+  });
 
   it("distinguishes controls and keyboard focus across all layers", () => {
     for (const layer of SURFACES) {
@@ -121,7 +125,10 @@ describe("component colours and typography", () => {
   it("never sets text below 12px", () => {
     for (const [file, text] of files) {
       const small = [...text.matchAll(/text-\[([\d.]+)px\]/g)].filter((m) => Number(m[1]) < 12);
-      expect(small.map((m) => m[0]), file).toEqual([]);
+      expect(
+        small.map((m) => m[0]),
+        file
+      ).toEqual([]);
     }
   });
 

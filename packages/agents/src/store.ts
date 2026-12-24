@@ -106,6 +106,9 @@ this.bindings = new BotBindings(this.db, this);
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS bot_retirements(
+        id TEXT PRIMARY KEY, root TEXT NOT NULL, result TEXT NOT NULL, completed_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS routing_rules (
         id TEXT PRIMARY KEY,
         priority INTEGER NOT NULL,
@@ -168,12 +171,17 @@ this.bindings = new BotBindings(this.db, this);
     });
   }
 
+  retiredRoots(): string[] {
+    return this.db.prepare("SELECT root FROM bot_retirements").pluck().all() as string[];
+  }
+
   private peerRoots(exceptId?: string): string[] {
     const gatewayRoot = this.workspaceRoot;
     return this.list()
       .filter((profile) => profile.id !== exceptId)
       .filter((profile) => profile.workspaceRoot !== gatewayRoot)
-      .map((profile) => profile.workspaceRoot);
+      .map((profile) => profile.workspaceRoot)
+      .concat(this.retiredRoots());
   }
 
   create(input: AgentProfileInput | unknown): AgentProfile {
@@ -183,7 +191,7 @@ this.bindings = new BotBindings(this.db, this);
   private createRow(input: AgentProfileInput | unknown): AgentProfile {
     const parsed = parseAgentProfileInput(input);
     protectSystem(parsed.id);
-    if (this.get(parsed.id)) {
+    if (this.get(parsed.id) || this.bots.retirement(parsed.id)) {
       throw new AgentError(
         AGENT_PROFILE_EXISTS,
         `Agent '${parsed.id}' already exists.`

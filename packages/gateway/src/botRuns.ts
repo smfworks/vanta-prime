@@ -114,6 +114,11 @@ export class BotRuns {
       ...run.events.replay(after),
     };
   }
+  stop(botId: string) {
+    for (const run of this.runs.values()) {
+      if (run.status === "running" && run.events.identity.botId === botId) run.controller.abort();
+    }
+  }
   async close() {
     for (const r of this.runs.values()) r.controller.abort();
     await Promise.all([...this.runs.values()].map((r) => r.done));

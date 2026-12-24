@@ -629,6 +629,11 @@ Commands:
   bots create <id> [--template <slug>] [--operation-id <key>]
   bots update <id> --revision <n> [--name <name>] [--description <text>] [--prompt <text>]
   bots pause|resume|archive|restore <id> --revision <n>
+  bots export <id> [yaml] | preview <file> | import <file> [--operation-id <key>]
+  bots clone|impact|policy <id> | delete <id> <confirm-id> --revision <n>
+  bots skills <id> list|attach|update|detach [skill] [--inputs-json <options>]
+  workflow list|bind|unbind|run|runs|status [file-or-run] --agent <bot-id>
+  scheduler list|history|create|update|trigger|preview --agent <bot-id> [--job <id>] [--inputs-json <options>]
   agents list          List multi-agent profiles
   agents show <id>     Show one agent profile
   agents create <id>   Create an agent profile with an isolated workspace

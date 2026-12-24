@@ -48,10 +48,12 @@ export function WorkflowInputFields({
   fields,
   json,
   onJson,
+  jsonLabel="Inputs as JSON",
 }: {
   fields: readonly WorkflowInputField[];
   json: string;
   onJson: (value: string) => void;
+  jsonLabel?:string;
 }) {
   const [advanced, setAdvanced] = useState(false);
   let inputs: Record<string, unknown> | null = null;
@@ -124,7 +126,7 @@ export function WorkflowInputFields({
       </div>
       {showJson ? (
         <TextArea
-          label="Inputs as JSON"
+          label={jsonLabel}
           data-workflow-inputs="json"
           mono
           rows={5}

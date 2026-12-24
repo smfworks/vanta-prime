@@ -1,3 +1,17 @@
+import { retirement } from "./botOperations.js";
+import { importBot } from "./botImport.js";
+import { uploadAvatar } from "./botAssets.js";
+import {
+  discoverWorkflowFiles,
+  readWorkflowFile,
+  validateWorkflowYaml,
+} from "@vanta-prime/workflows";
+import {
+  skillConfiguration,
+  exportBundle,
+  serializeBundle,
+  normalizeAgentCapabilities,
+} from "@vanta-prime/agents";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -29,6 +43,7 @@ import { BotAutomations } from "./botAutomations.js";
 
 type Params = Record<string, unknown>;
 interface Services {
+  pendingApprovals?: (id: string) => string[];
   store: AgentProfileStore;
   policy: PolicyEngine;
   runtime: AgentRuntime;
@@ -47,6 +62,9 @@ export class BotResources {
   private memories = new Map<string, ScopedMemory>();
   private workflows = new Map<string, WorkflowRunner>();
   readonly listeners = new Set<(id: string | null) => void>();
+  stopActive(botId: string) {
+    this.runs.stop(botId);
+  }
   notify(id: string) {
     for (const callback of this.listeners) callback(id);
   }
@@ -235,7 +253,17 @@ export class BotResources {
         const { temperature, contextLimit } = snapshot.metadata.modelSettings;
         agentContext.profile = {
           ...profile,
-          systemPrompt: [profile.systemPrompt, ...snapshot.metadata.persona.guardrails].join("\n"),
+          systemPrompt: [
+            profile.systemPrompt,
+            snapshot.metadata.persona.responseStyle,
+            ...snapshot.metadata.persona.guardrails,
+            ...store.bindings
+              .skills(botId)
+              .filter((s) => s.enabled)
+              .map((s) => s.configuration.instructions),
+          ]
+            .filter(Boolean)
+            .join("\n"),
         };
         let usedModel: string | undefined;
         const selected =
@@ -342,9 +370,76 @@ export class BotResources {
   async handle(method: string, p: Params) {
     const { store, skills } = this.services;
     if (method === "fleet.summary") return this.summary.fleet(p);
+    const catalog = () => skills.listSummaries().map((s) => s.name);
+    const definitions = () =>
+      discoverWorkflowFiles(store.workspaceRoot).flatMap((file) => {
+        const id = path.relative(store.workspaceRoot, file).split(path.sep).join("/");
+
+        try {
+          assertAgentWorkspacePath(store.require("primary"), id, {
+            peerWorkspaceRoots: peerWorkspaceRoots(store, "primary"),
+          });
+          const source = readWorkflowFile(store.workspaceRoot, id);
+          if (!source.ok) return [];
+          const validated = validateWorkflowYaml(source.source);
+          return validated.ok ? [{ id, inputs: validated.workflow.inputs }] : [];
+        } catch {
+          return [];
+        }
+      });
+    if (["studio.provision", "studio.apply", "studio.preview", "studio.clone"].includes(method)) {
+      const result = importBot(
+        store,
+        this.services.policy,
+        catalog(),
+        definitions().map((w) => w.id),
+        method,
+        p
+      );
+      if (method !== "studio.preview") this.notify("");
+      return result;
+    }
     const botId = requiredString(p.botId);
-    store.bots.get(botId);
+    if (method !== "studio.delete") store.bots.get(botId);
     if (p.agentId !== undefined && p.agentId !== botId) return mismatch();
+    if (method === "studio.export") {
+      try {
+        return { bundle: serializeBundle(exportBundle(store, botId), p.format === "yaml") };
+      } catch {
+        throw new BotError(
+          "BOT_INVALID",
+          "Export blocked. Check for nonportable paths, credentials or unsupported configuration."
+        );
+      }
+    }
+    if (method === "studio.impact" || method === "studio.delete") {
+      const pendingApprovals = this.services.pendingApprovals?.(botId) ?? [];
+      if (method === "studio.delete" && pendingApprovals.length)
+        throw new BotError("BOT_DELETE_CONFLICT", "Resolve pending approvals first.");
+      const result = retirement(store, this.runs, botId, p, method === "studio.delete");
+      if (method === "studio.delete") this.notify("");
+      return { ...result, pendingApprovals };
+    }
+    if (method === "studio.avatar") {
+      const result = uploadAvatar(store, botId, p.pixels, p.expectedRevision);
+      this.notify(botId);
+      return result;
+    }
+    if (method === "studio.image") {
+      const avatar = store.bots.metadata(botId).identity.avatar;
+      return avatar.kind === "image" ? (store.bindings.list(botId, "avatar")[0] ?? {}) : {};
+    }
+    if (method === "studio.policy") {
+      const settings = this.services.policy.getSettings();
+      const agent = store.require(botId);
+      if (p.capabilities) agent.capabilities = normalizeAgentCapabilities(p.capabilities);
+      return {
+        providers: settings.providers.entries.map(({ id, model }) => ({ id, model })),
+        modes: Object.fromEntries(
+          CAPABILITY_KEYS.map((k) => [k, evaluateAgentCapability(settings, agent, k, {}).mode])
+        ),
+      };
+    }
     if (method === "botActivity.list") return page(this.summary.activity(botId), p.offset, p.limit);
     if (method === "botActivity.read") {
       let sessionId: string | undefined;
@@ -359,7 +454,16 @@ export class BotResources {
       this.notify(botId);
       return view;
     }
-    if (method.startsWith("automations.")) return this.automation.handle(method, botId, p);
+    const mutation = /\.(create|update|delete|attach|detach|bind|unbind|remove|branch)$/.test(
+      method
+    );
+    if (mutation && store.bots.metadata(botId).status === "archived")
+      throw new BotError("BOT_ARCHIVED", "Restore before editing.");
+    if (method.startsWith("automations.")) {
+      const result = await this.automation.handle(method, botId, p);
+      if (mutation) this.notify(botId);
+      return result;
+    }
     const memory = this.memory(botId);
     const sessions = memory.ownership;
     const session = () => {
@@ -370,7 +474,8 @@ export class BotResources {
       }
     };
     if (method.startsWith("botSkills.")) {
-      if (method === "botSkills.list") return { bindings: store.bindings.skills(botId) };
+      if (method === "botSkills.list")
+        return { bindings: store.bindings.skills(botId), catalog: catalog() };
       const id = requiredString(p.skillId);
       const source =
         p.source ?? store.bindings.skills(botId).find((b) => b.skillId === id)?.source ?? "shared";
@@ -387,22 +492,32 @@ export class BotResources {
           local?.close();
         }
       }
-      if (p.configuration && Object.keys(p.configuration).length)
-        throw new Error("No configuration schema");
+      const configuration = skillConfiguration.optional().parse(p.configuration);
+      const attached = store.bindings.skills(botId).some((b) => b.skillId === id);
+      if (attached === (method === "botSkills.attach"))
+        throw new BotError("BOT_REVISION_CONFLICT", "Skill membership changed.");
       if (p.enabled !== undefined && typeof p.enabled !== "boolean")
         throw new Error("Invalid enabled");
-      return store.bindings.bind(
+      const result = store.bindings.bind(
         botId,
         "skill",
         id,
-        { ...p, source },
+        { ...p, source, configuration },
         method === "botSkills.detach"
       );
+      this.notify(botId);
+      return result;
     }
     if (method.startsWith("botWorkflows.")) {
       const runner = this.runner(botId);
-      if (method === "botWorkflows.list")
-        return { bindings: store.bindings.list(botId, "workflow") };
+      if (method === "botWorkflows.list") {
+        const available = definitions();
+        return {
+          bindings: store.bindings.list(botId, "workflow"),
+          catalog: available.map((w) => w.id),
+          inputs: Object.fromEntries(available.map((w) => [w.id, w.inputs])),
+        };
+      }
       if (method === "botWorkflows.runs") return { runs: runner.listRuns() };
       if (method === "botWorkflows.status" || method === "botWorkflows.cancel") {
         const id = requiredString(p.runId);
@@ -416,15 +531,41 @@ export class BotResources {
       const id = requiredString(p.workflowId);
       if (method === "botWorkflows.run")
         return this.workflow(botId, id, (p.inputs ?? {}) as Params, []);
+      const bound = store.bindings
+        .list<BotWorkflowBinding>(botId, "workflow")
+        .some((b) => b.workflowId === id);
+      if (bound === (method === "botWorkflows.bind"))
+        throw new BotError("BOT_REVISION_CONFLICT", "Workflow membership changed.");
+      if (
+        p.defaultInputs !== undefined &&
+        (!p.defaultInputs || typeof p.defaultInputs !== "object" || Array.isArray(p.defaultInputs))
+      )
+        throw new BotError("BOT_INVALID", "Expected workflow inputs.");
       if (method !== "botWorkflows.unbind") {
         assertAgentWorkspacePath(store.require("primary"), id, {
           peerWorkspaceRoots: peerWorkspaceRoots(store, "primary"),
         });
-        if (!runner.discover().some((w) => w.path === id && w.valid)) return mismatch();
+        const file = readWorkflowFile(store.workspaceRoot, id);
+        if (
+          !file.ok ||
+          !validateWorkflowYaml(file.source, {
+            inputs: p.defaultInputs as Params | undefined,
+            requireInputs: false,
+          }).ok
+        )
+          return mismatch();
       }
       if (p.enabled !== undefined && typeof p.enabled !== "boolean")
         throw new Error("Invalid enabled");
-      return store.bindings.bind(botId, "workflow", id, p, method === "botWorkflows.unbind");
+      const result = store.bindings.bind(
+        botId,
+        "workflow",
+        id,
+        p,
+        method === "botWorkflows.unbind"
+      );
+      this.notify(botId);
+      return result;
     }
     switch (method) {
       case "botSessions.branch": {
@@ -454,6 +595,19 @@ export class BotResources {
       case "botSessions.search":
       case "botContext.search":
         return { hits: await memory.searchSessionsHybrid(requiredString(p.query)) };
+      case "studio.note": {
+        resolveBotScope(store, botId);
+        if (!this.allowed(botId, "memory.autoPersist"))
+          throw new BotError("BOT_POLICY_DENIED", "Memory writes require permission.");
+        return memory.writeMemoryNote({
+          agentId: botId,
+          sessionId: session().sessionId,
+          target: "curated",
+          heading: "Studio",
+          content: requiredString(p.content),
+          regulatoryMode: this.services.policy.getSettings().regulatory.enabled,
+        });
+      }
       case "botContext.summary":
         return {
           botId,

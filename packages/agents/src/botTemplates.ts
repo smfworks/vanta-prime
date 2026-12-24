@@ -19,4 +19,4 @@ export const botTemplates = [
     name: "Writing Coach",
     description: "Suggest clear edits while preserving the author's voice.",
   },
-].map((template) => ({ ...template, systemPrompt: template.description }));
+].map((template) => ({ ...template, version: 1, systemPrompt: template.description }));

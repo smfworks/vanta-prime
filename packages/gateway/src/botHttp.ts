@@ -25,7 +25,11 @@ export async function handleBotHttp(
         new URLSearchParams(query).get("execution") === "1"
           ? {
               ...botCapabilities,
-              features: { profiles: true, execution: true },
+              features: {
+                profiles: true,
+                execution: true,
+                studio: Object.hasOwn(handlers, "studio.apply"),
+              },
               methods: Object.keys(handlers),
             }
           : botCapabilities
@@ -43,9 +47,7 @@ export async function handleBotHttp(
     const body = length ? object(JSON.parse(Buffer.concat(chunks).toString("utf8"))) : {};
     let method: unknown;
     let params = body;
-    const match = /^\/bots\/([a-z0-9_-]+)(?:\/(pause|resume|archive|restore))?$/.exec(
-      path
-    );
+    const match = /^\/bots\/([a-z0-9_-]+)(?:\/(pause|resume|archive|restore))?$/.exec(path);
     if (path === "/rpc" && req.method === "POST") {
       if (typeof body.id === "number" || typeof body.id === "string") id = body.id;
       method = body.method;
@@ -77,9 +79,9 @@ export async function handleBotHttp(
     } catch {
       throw new BotError("BOT_POLICY_DENIED", "Gateway integrity check failed.");
     }
-    const result = await (
-      handlers as Record<string, (p: Record<string, unknown>) => unknown>
-    )[method](params);
+    const result = await (handlers as Record<string, (p: Record<string, unknown>) => unknown>)[
+      method
+    ](params);
     reply(200, path === "/rpc" ? { id, result } : object(result));
   } catch (err) {
     const error =
@@ -87,9 +89,7 @@ export async function handleBotHttp(
         ? err
         : isAgentError(err)
           ? new BotError(err.code, err.message)
-          : err instanceof Error &&
-              "code" in err &&
-              err.code === "SQLITE_CONSTRAINT_UNIQUE"
+          : err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE"
             ? new BotError("BOT_SLUG_CONFLICT", "Slug already in use.")
             : new BotError("BOT_INVALID", "Invalid bot request.");
     const status =

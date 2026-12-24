@@ -1,3 +1,4 @@
+import { CreateBot } from "./BotWizard.js";
 import { useState } from "react";
 import { matches } from "../../botSelectors.js";
 import { BotCard } from "./BotCard.js";
@@ -26,6 +27,7 @@ export function FleetOverview() {
         {stale && "· Showing cached status"}
       </p>
       <div className="flex flex-wrap gap-3">
+        <CreateBot />
         <input
           aria-label="Search bots"
           className="vp-control min-w-0 rounded-lg p-2"

@@ -211,5 +211,13 @@ export function BotPage({ children, route }: { children: ReactNode; route: Route
   if (w.kind === "fleet") return <FleetOverview />;
   const bot = platform.selected;
   if (!bot) return <a href="#/fleet">Bot unavailable · Return to Fleet</a>;
-  return <BotWorkspace key={bot.botId} bot={bot} tab={w.tab} thread={w.thread} />;
+  return (
+    <BotWorkspace
+      studioRoute={route.studio}
+      key={bot.botId}
+      bot={bot}
+      tab={w.tab}
+      thread={w.thread}
+    />
+  );
 }

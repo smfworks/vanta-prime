@@ -1,3 +1,4 @@
+import { BotResourceLink } from "../bots/BotResourceLink.js";
 import { useState, type FormEvent } from "react";
 import {
   POLICY_TEST_ACTIONS,
@@ -59,6 +60,7 @@ export function PolicyTester({
       <h3 id="policy-test-title" className="text-sm font-semibold text-vp-text">
         Test this policy
       </h3>
+      <BotResourceLink section="studio" />
       <p className="mt-1 text-xs leading-5 text-vp-muted">
         See what would happen if the agent tried something now. Nothing runs, though the check can
         appear in the audit log.

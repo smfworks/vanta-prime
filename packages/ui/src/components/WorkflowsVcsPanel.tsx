@@ -1,3 +1,4 @@
+import { BotResourceLink } from "./bots/BotResourceLink.js";
 import { useState } from "react";
 import {
   gateStatus,
@@ -120,6 +121,7 @@ export function WorkflowsVcsPanel({
             <div className="grid gap-4 lg:grid-cols-2">
               <div className="space-y-3">
                 <h3 className="text-sm font-semibold">Discovered workflows</h3>
+                <BotResourceLink section="workflows" />
                 {workflows.length === 0 ? (
                   <EmptyState title="No *.vanta.yaml files discovered" />
                 ) : (

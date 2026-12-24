@@ -10,3 +10,6 @@ export * from "./botRegistry.js";
 export * from "./botTemplates.js";
 export * from "./botMigrations.js";
 export * from "./botBindings.js";
+export * from "./botBundle.js";
+export * from "./botBundleValidation.js";
+export * from "./botLifecycle.js";

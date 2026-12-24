@@ -406,3 +406,19 @@ nav[aria-label="Console areas"] a[aria-current="page"] {
     animation-iteration-count: 3;
   }
 }
+
+.bot-editor :is(input,textarea,select,button) {
+  background: var(--vp-surface);
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: .55rem;
+  padding: .48rem .7rem;
+  max-width: 100%;
+}
+.bot-editor label { display:block; margin-block:.5rem; }
+.bot-editor label :is(input,textarea,select) { display:block; width:100%; margin-top:.25rem; }
+.bot-editor button { margin:.25rem; }
+.bot-editor button:is(:hover,[aria-pressed=true]) { background:var(--vp-fill); text-decoration:underline; }
+.bot-editor button:disabled { cursor:not-allowed; border-style:dashed; }
+.bot-editor :focus-visible { outline: 2px solid currentColor; outline-offset:2px; }
+.bot-editor pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }

@@ -240,6 +240,17 @@ export type BotDiscovery =
   | { state: "unavailable"; previous?: BotCapabilities }
   | { state: "available"; capabilities: BotCapabilities };
 export type BotMethod =
+  | "studio.preview"
+  | "studio.provision"
+  | "studio.apply"
+  | "studio.export"
+  | "studio.clone"
+  | "studio.impact"
+  | "studio.delete"
+  | "studio.policy"
+  | "studio.avatar"
+  | "studio.image"
+  | "studio.note"
   | "fleet.summary"
   | "botActivity.list"
   | "botActivity.read"

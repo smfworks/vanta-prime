@@ -1,13 +1,11 @@
+import { cmdBots } from "./bots.js";
 import type { CliFlags } from "./args.js";
 import { DEFAULT_PORT, isInitialized, readToken, type HomeLayout } from "./home.js";
 import { fail, printJson, printLine } from "./output.js";
 
 function requireInitialized(layout: HomeLayout, json: boolean): number | null {
   if (isInitialized(layout)) return null;
-  return fail(
-    `Vanta Prime is not initialized at ${layout.home}. Run 'vanta init' first.`,
-    json
-  );
+  return fail(`Vanta Prime is not initialized at ${layout.home}. Run 'vanta init' first.`, json);
 }
 
 async function gatewayRpc(
@@ -18,9 +16,7 @@ async function gatewayRpc(
 ): Promise<unknown> {
   const token = readToken(layout.tokenPath);
   const port = flags.port ?? DEFAULT_PORT;
-  const ws = new WebSocket(
-    `ws://${flags.host}:${port}/?token=${encodeURIComponent(token)}`
-  );
+  const ws = new WebSocket(`ws://${flags.host}:${port}/?token=${encodeURIComponent(token)}`);
   try {
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve());
@@ -66,6 +62,15 @@ export async function cmdScheduler(
   const missing = requireInitialized(layout, flags.json);
   if (missing !== null) return missing;
   try {
+    if (flags.agent) {
+      if (["receipts", "missed"].includes(action)) throw Error("This operation is global.");
+      return cmdBots(layout, flags, action, [], {
+        method: "automations." + action,
+        params: { ...JSON.parse(flags.inputsJson ?? "{}"), botId: flags.agent, jobId: flags.job },
+      });
+    }
+    if (!["history", "receipts", "missed"].includes(action))
+      throw Error("Specify --agent <bot-id>.");
     let result: unknown;
     switch (action) {
       case "history":

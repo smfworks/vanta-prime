@@ -12,6 +12,7 @@
   "dependencies": {
     "@vanta-prime/policy": "workspace:*",
     "better-sqlite3": "^13.2.0",
+    "yaml": "^2.7.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {

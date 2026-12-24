@@ -1,3 +1,4 @@
+import { CreateBot } from "./BotWizard.js";
 import { useState } from "react";
 import { Dialog } from "../ui/Dialog.js";
 import { botHref } from "../../botNavigation.js";
@@ -55,6 +56,7 @@ export function BotSwitcher({ close }: { close: () => void }) {
         </a>
       ))}
       <div className="mt-4 flex justify-between">
+        <CreateBot done={close} />
         <a onClick={close} href="#/fleet">
           Fleet
         </a>

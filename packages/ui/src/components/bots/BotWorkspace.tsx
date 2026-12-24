@@ -1,3 +1,4 @@
+import { BotStudio, resources } from "./BotStudio.js";
 import { useState, useEffect, useRef } from "react";
 import { botTabs, type BotTab } from "../../consoleNav.js";
 import { botHref } from "../../botNavigation.js";
@@ -15,51 +16,36 @@ import { BotContextSidebar, type Thread } from "./BotContextSidebar.js";
 import { useBots } from "./BotPlatformProvider.js";
 import { Portrait } from "./BotRail.js";
 
-type Resource = { skillId?: string; workflowId?: string; name?: string; enabled: boolean };
-type Panel = { bindings?: Resource[]; jobs?: Resource[]; items?: Activity[]; memory?: string };
-function Resources({ id, tab }: { id: string; tab: keyof typeof botPanels }) {
+type Panel = { items: Activity[] };
+function ActivityList({ id }: { id: string }) {
   const { client, selected } = useBots()!;
   const [data, set] = useState<Panel>();
   const [error, fail] = useState(false);
   useEffect(() => {
     let live = true;
     client
-      .call<Panel>(botPanels[tab], { botId: id })
+      .call<Panel>(botPanels.activity, { botId: id })
       .then((v) => live && set(v))
       .catch(() => live && fail(true));
     return () => {
       live = false;
     };
-  }, [id, tab, client, selected?.latest?.runId]);
-  if (error) return <p role="alert">Could not load {tab}.</p>;
+  }, [id, client, selected?.latest?.runId]);
+  if (error) return <p role="alert">Could not load activity.</p>;
   if (!data) return <p>Loading…</p>;
-  if (tab === "memory")
-    return (
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {data.memory || "No memory yet."}
-      </p>
-    );
-  const rows =
-    data.items?.map((a) => (
-      <li key={a.runId}>
-        <a
-          href={
-            a.family === "workflow" ? botHref(id, "workflows") : botHref(id, "chat", a.sessionId)
-          }
-        >
-          {new Date(a.timestamp).toLocaleString()} · {a.reason || a.status}
-        </a>
-      </li>
-    )) ??
-    (data.jobs ?? data.bindings ?? []).map((r, i) => (
-      <li key={i}>
-        {r.name || r.skillId || r.workflowId} · {r.enabled ? "Enabled" : "Disabled"}
-      </li>
-    ));
+  const rows = data.items.map((a) => (
+    <li key={a.runId}>
+      <a
+        href={a.family === "workflow" ? botHref(id, "workflows") : botHref(id, "chat", a.sessionId)}
+      >
+        {new Date(a.timestamp).toLocaleString()} · {a.reason || a.status}
+      </a>
+    </li>
+  ));
   return rows.length ? (
     <ul className="space-y-3 rounded-xl bg-vp-surface p-5">{rows}</ul>
   ) : (
-    <p>No {tab} yet.</p>
+    <p>No activity yet.</p>
   );
 }
 
@@ -130,7 +116,7 @@ function Conversation({ bot, sessionId }: { bot: Bot; sessionId?: string }) {
         if (!current) return;
         afterSequence = result.cursor;
         output = result.resyncRequired
-          ? result.partial ?? "Receiving reply…"
+          ? (result.partial ?? "Receiving reply…")
           : output + replay(identity, result.events);
         show(output);
         if (result.status !== "running") {
@@ -172,7 +158,8 @@ function Conversation({ bot, sessionId }: { bot: Bot; sessionId?: string }) {
       }
       p.refresh();
       if (!sessionId) botPreference(p.base, botId, id);
-      if (!sessionId && live.current && hash === location.hash) replaceRoute(botHref(botId, "chat", id));
+      if (!sessionId && live.current && hash === location.hash)
+        replaceRoute(botHref(botId, "chat", id));
     } catch {
       fail("Message could not be sent. Your draft is saved.");
     } finally {
@@ -217,7 +204,17 @@ function Conversation({ bot, sessionId }: { bot: Bot; sessionId?: string }) {
     </div>
   );
 }
-export function BotWorkspace({ bot, tab, thread }: { bot: Bot; tab: BotTab; thread?: string }) {
+export function BotWorkspace({
+  bot,
+  tab,
+  thread,
+  studioRoute,
+}: {
+  studioRoute?: boolean;
+  bot: Bot;
+  tab: BotTab;
+  thread?: string;
+}) {
   const { client, base, online, drafts } = useBots()!;
   const botId = bot.botId;
   const [threads, set] = useState<Thread[]>([]);
@@ -240,7 +237,8 @@ export function BotWorkspace({ bot, tab, thread }: { bot: Bot; tab: BotTab; thre
             (bot.latest?.family !== "workflow" ? bot.latest?.sessionId : undefined);
           if (
             tab === "chat" &&
-            !thread && !drafts.has(threadKey(botId)) &&
+            !thread &&
+            !drafts.has(threadKey(botId)) &&
             hash === location.hash &&
             sessions.some((s) => s.sessionId === saved)
           )
@@ -273,10 +271,24 @@ export function BotWorkspace({ bot, tab, thread }: { bot: Bot; tab: BotTab; thre
       busy(false);
     }
   }
+  const [studio, openStudio] = useState(false);
+  const Resource = resources[tab as keyof typeof resources];
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex items-center gap-3">
         <Portrait bot={bot} />
+        <button className="rounded-lg bg-vp-fill px-3 py-2" onClick={() => openStudio(true)}>
+          Open Studio
+        </button>
+        {(studio || studioRoute) && (
+          <BotStudio
+            botId={botId}
+            close={() => {
+              openStudio(false);
+              if (studioRoute) replaceRoute(botHref(botId));
+            }}
+          />
+        )}
         <div className="min-w-0">
           <h2 className="truncate font-semibold">
             {bot.name} · {botId}
@@ -315,8 +327,12 @@ export function BotWorkspace({ bot, tab, thread }: { bot: Bot; tab: BotTab; thre
             <p>Loading conversations…</p>
           )}
         </div>
+      ) : Resource ? (
+        <div className="bot-editor overflow-auto p-2">
+          <Resource botId={botId} />
+        </div>
       ) : (
-        <Resources id={botId} key={tab} tab={tab} />
+        <ActivityList id={botId} />
       )}
     </section>
   );

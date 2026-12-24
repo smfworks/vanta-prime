@@ -11,7 +11,7 @@ export class BotClient {
       fetch(url, init)
   ) {}
 
-  private request(path: string, body?: string) {
+  private request(path: string, body?: string, timeout = 10000) {
     return this.transport(this.base.replace(/\/$/, "") + "/api/bots/v1/" + path, {
       method: body ? "POST" : "GET",
       body,
@@ -19,7 +19,7 @@ export class BotClient {
         Authorization: "Bearer " + this.token,
         "Content-Type": "application/json",
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(timeout),
       redirect: "error",
     });
   }
@@ -67,7 +67,12 @@ export class BotClient {
     ) {
       throw new Error("Bot method unavailable.");
     }
-    const response = await this.request("rpc", JSON.stringify({ id: 1, method, params }));
+    const executing = method === "botWorkflows.run" || method === "automations.trigger";
+    const response = await this.request(
+      "rpc",
+      JSON.stringify({ id: 1, method, params }),
+      executing ? 120000 : 10000
+    );
     const data = await response.json();
     if (!response.ok || data.error)
       throw Object.assign(new Error(data.error?.message ?? "Bot request failed."), data.error);

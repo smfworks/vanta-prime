@@ -1000,6 +1000,8 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       case "persistent checkpoints":
       case "persistent rollback":
         return await cmdPersistent(layout, flags, command[1] ?? "", rest);
+      case "workflow bind":
+      case "workflow unbind":
       case "workflow list":
       case "workflow validate":
       case "workflow run":
@@ -1033,6 +1035,14 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       case "channels receipts":
         return await cmdChannels(layout, flags, command[1] ?? "", rest);
       case "bots":
+      case "bots export":
+      case "bots preview":
+      case "bots import":
+      case "bots clone":
+      case "bots impact":
+      case "bots delete":
+      case "bots policy":
+      case "bots skills":
       case "bots list":
       case "bots get":
       case "bots create":
@@ -1069,6 +1079,11 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
         const { cmdObserve } = await import("./observe.js");
         return await cmdObserve(layout, flags, command[1] ?? "");
       }
+      case "scheduler list":
+      case "scheduler create":
+      case "scheduler update":
+      case "scheduler trigger":
+      case "scheduler preview":
       case "scheduler history":
       case "scheduler receipts":
       case "scheduler missed":
