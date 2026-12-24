@@ -671,7 +671,7 @@ export function App() {
       route.workspace?.kind === "fleet"
         ? "Fleet"
         : route.workspace?.kind === "bot"
-          ? route.workspace.botId + " · " + route.workspace.tab
+          ? route.workspace.botId + " · " + (route.studio?"Bot Studio":route.workspace.tab)
           : route.area === "chat"
             ? "Chat"
             : label;

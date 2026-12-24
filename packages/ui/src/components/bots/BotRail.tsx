@@ -1,8 +1,36 @@
+import { useRef, useEffect } from "react";
 import { Avatar } from "../ui/Avatar.js";
 import { status } from "../../botSelectors.js";
 import { botHref } from "../../botNavigation.js";
 import type { Bot } from "../../botStore.js";
 import { useBots } from "./BotPlatformProvider.js";
+export function Raster({ botId, assetId }: { botId: string; assetId: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const platform = useBots();
+  useEffect(() => {
+    let live = true;
+    platform?.client
+      .call<{ pixels: string; assetId: string }>("studio.image", { botId })
+      .then((image) => {
+        if (!live || image.assetId !== assetId) return;
+        const data = Uint8ClampedArray.from(atob(image.pixels), (c) => c.charCodeAt(0));
+        canvas.current?.getContext("2d")?.putImageData(new ImageData(data, 64, 64), 0, 0);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [platform?.client, botId, assetId]);
+  return (
+    <canvas
+      aria-hidden="true"
+      width={64}
+      height={64}
+      ref={canvas}
+      className="size-10 rounded-full"
+    />
+  );
+}
 export function Portrait({ bot: b }: { bot: Bot }) {
   return (
     <span
@@ -10,17 +38,27 @@ export function Portrait({ bot: b }: { bot: Bot }) {
         "relative inline-flex rounded-full " + (b.active.length ? "ring-2 ring-current" : "")
       }
     >
-      <Avatar name={b.identity.avatar.glyph || b.name} accent={b.identity.accentColor} />
-      <span aria-hidden="true" className="absolute -right-1 -bottom-1 rounded-full bg-vp-surface text-xs font-bold">
-        {b.approval
-          ? "?"
-          : b.status === "paused"
-            ? <svg viewBox="0 0 12 12" aria-hidden="true" className="size-3 fill-current"><rect x="2.5" y="2" width="2.5" height="8" rx="0.5" /><rect x="7" y="2" width="2.5" height="8" rx="0.5" /></svg>
-            : status(b) === "failed"
-              ? "!"
-              : b.active.length
-                ? "…"
-                : null}
+      {b.identity.avatar.assetId ? (
+        <Raster botId={b.botId} assetId={b.identity.avatar.assetId} />
+      ) : (
+        <Avatar name={b.identity.avatar.glyph || b.name} accent={b.identity.accentColor} />
+      )}
+      <span
+        aria-hidden="true"
+        className="absolute -right-1 -bottom-1 rounded-full bg-vp-surface text-xs font-bold"
+      >
+        {b.approval ? (
+          "?"
+        ) : b.status === "paused" ? (
+          <svg viewBox="0 0 12 12" aria-hidden="true" className="size-3 fill-current">
+            <rect x="2.5" y="2" width="2.5" height="8" rx="0.5" />
+            <rect x="7" y="2" width="2.5" height="8" rx="0.5" />
+          </svg>
+        ) : status(b) === "failed" ? (
+          "!"
+        ) : b.active.length ? (
+          "…"
+        ) : null}
       </span>
       {b.unread && (
         <span

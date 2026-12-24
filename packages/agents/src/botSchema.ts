@@ -39,6 +39,7 @@ export const BotIdentitySchema = z
   .strict();
 export const BotPersonaSchema = z
   .object({
+    responseStyle: z.string().max(512).optional(),
     guardrails: z.array(label.max(1024)).max(32),
     starterPrompts: z.array(label.max(512)).max(12),
   })
@@ -100,6 +101,7 @@ const fields = z
 export const CreateBotSchema = z
   .object({
     operationId: label,
+    paused: z.boolean().optional(),
     templateId: AgentIdSchema.optional(),
     profile: fields.extend({ id: AgentIdSchema }),
   })

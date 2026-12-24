@@ -21,11 +21,18 @@ export function botHandlers(bots: BotRegistry, resources?: BotResources) {
     "bots.get": (p) => bots.get(AgentIdSchema.parse(p.botId)),
     "bots.create": (p) => publish(bots.create(p), true),
     "bots.update": (p) => publish(bots.update(p)),
-    "bots.pause": (p) => publish(bots.transition("pause", p)),
+    "bots.pause": ({ stopActive = false, ...p }) => {
+      if (typeof stopActive !== "boolean" || (stopActive && !resources))
+        throw new BotError("BOT_INVALID", "Invalid stop option.");
+      const result = bots.transition("pause", p);
+      if (stopActive) resources?.stopActive(result.metadata.botId);
+      return publish(result);
+    },
     "bots.resume": (p) => publish(bots.transition("resume", p)),
     "bots.archive": (p) => publish(bots.transition("archive", p)),
     "bots.restore": (p) => publish(bots.transition("restore", p)),
   } satisfies Record<BotMethod, (params: Record<string, unknown>) => unknown>;
+  // Execution and Studio methods are advertised only by the extended discovery probe.
   return {
     ...profiles,
     ...(resources

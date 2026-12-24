@@ -1064,6 +1064,8 @@ export async function createGateway(
   }
 
   const botResources = new BotResources({
+    pendingApprovals: (id) =>
+      approvals.list().filter((a) => a.agentId === id && a.status === "pending").map((a) => a.id),
     store: agentStore,
     policy,
     runtime,

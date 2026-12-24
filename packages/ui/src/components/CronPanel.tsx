@@ -1,3 +1,4 @@
+import { BotResourceLink } from "./bots/BotResourceLink.js";
 import type { FormEvent } from "react";
 import { CRON_PRESETS, describeCron } from "../cronText.js";
 import type { CronShape } from "../types.js";
@@ -152,6 +153,7 @@ export function CronPanel({
 
       <form onSubmit={onCreate} className="mt-6 space-y-4 border-t border-vp-border pt-5">
         <h3 className="text-sm font-semibold">New schedule</h3>
+        <BotResourceLink section="automations" />
         <div className="grid items-start gap-4 sm:grid-cols-2">
           <TextField label="Name" value={cronName} onChange={onName} placeholder="Nightly digest" />
           <TextField

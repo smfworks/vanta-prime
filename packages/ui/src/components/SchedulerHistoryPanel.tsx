@@ -1,3 +1,4 @@
+import { BotResourceLink } from "./bots/BotResourceLink.js";
 import { useState } from "react";
 import {
   citationStatusLabel,
@@ -76,6 +77,7 @@ export function SchedulerHistoryPanel({
       }
     >
       <div className="space-y-4">
+        <BotResourceLink section="automations" />
         <p className="text-xs leading-5 text-vp-muted">
           Schedules limited to validated sources must pass a citation check before anything is
           delivered. If the check fails, nothing is sent and the audit log records why.

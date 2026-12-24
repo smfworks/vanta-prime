@@ -3,6 +3,7 @@ import { areaById, viewById, type AreaId, type ViewId } from "./consoleNav.js";
 
 import { workspacePath, botHref, type Workspace } from "./botNavigation.js";
 export interface Route {
+  studio?: boolean;
   workspace?: Workspace;
   area: AreaId;
   view: ViewId;
@@ -24,7 +25,12 @@ export function isRoutableSessionId(value: string): boolean {
 export function parseRoute(hash: string): Route {
   const segments = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const workspace = workspacePath(segments, isRoutableSessionId);
-  if (workspace) return { ...HOME, workspace };
+  if (workspace)
+    return {
+      ...HOME,
+      workspace,
+      ...(workspace.kind === "bot" && segments[2] === "studio" ? { studio: true } : {}),
+    };
   // Agents moved from Library to Settings. Saved links to the old address still work.
   if (segments[0] === "library" && segments[1] === "agents") segments[0] = "settings";
   const area = areaById(segments[0] ?? "");
@@ -49,7 +55,12 @@ export function parseRoute(hash: string): Route {
 
 export function formatRoute(route: Route): string {
   const w = route.workspace;
-  if (w) return w.kind === "fleet" ? "#/fleet" : botHref(w.botId, w.tab, w.thread);
+  if (w)
+    return w.kind === "fleet"
+      ? "#/fleet"
+      : route.studio
+        ? botHref(w.botId) + "/studio"
+        : botHref(w.botId, w.tab, w.thread);
   if (route.area === "chat") {
     return route.sessionId ? `#/chat/${encodeURIComponent(route.sessionId)}` : "#/chat";
   }
