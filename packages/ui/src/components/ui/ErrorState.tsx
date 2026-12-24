@@ -13,7 +13,7 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-vp-block/40 bg-vp-block/10 px-4 py-3"
+      className="flex flex-wrap items-center justify-between gap-3 [overflow-wrap:anywhere] rounded-[var(--vp-card-radius)] border border-vp-block/40 bg-vp-block/10 px-4 py-3"
     >
       <div className="flex min-w-0 flex-1 items-start gap-3">
         <span className="mt-1 text-vp-block">

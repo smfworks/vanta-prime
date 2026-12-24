@@ -1,3 +1,4 @@
+import { LiveStatus } from "../ui/LiveStatus.js";
 import { Markdown } from "./Markdown.js";
 import { ProgressSummary } from "./ProgressSummary.js";
 import { ArtifactCard } from "./ArtifactCard.js";
@@ -214,7 +215,7 @@ export function ChatView({
               type="button"
               aria-label="Close sessions"
               onClick={() => setSessionsOpen(false)}
-              className="absolute inset-0 bg-black/60 lg:hidden"
+              className="absolute inset-0 bg-vp-scrim/60 lg:hidden"
             />
           ) : null}
           <div className="vp-scroll relative h-full w-[min(20rem,88vw)] overflow-y-auto bg-vp-surface lg:w-auto lg:bg-transparent">
@@ -227,13 +228,17 @@ export function ChatView({
           aria-label="Conversation"
           className="vp-panel relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--vp-card-radius)]"
         >
-          <div className="flex shrink-0 items-center gap-2 border-b border-vp-border px-3 py-2 sm:px-5">
+          <div className="flex flex-wrap shrink-0 items-center gap-2 border-b border-vp-border px-3 py-2 sm:px-5">
             <span className="lg:hidden">
               <Button size="sm" onClick={() => setSessionsOpen(true)}>
                 <IconFolder /> Sessions
               </Button>
             </span>
             <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>
+            <LiveStatus
+              key={sessionId}
+              state={waiting ? "waiting" : running?.status ?? chat.turns.at(-1)?.status}
+            />
             {running ? (
               <span className="flex shrink-0 items-center gap-2 text-xs text-vp-electric">
                 <span aria-hidden="true" className="vp-run-indicator h-2 w-2 rounded-full" />
@@ -373,6 +378,8 @@ export function ScopedTranscript({
   return (
     <div
       role="log"
+      aria-live="off"
+      tabIndex={0}
       aria-label="Conversation"
       onScroll={(event) => {
         const el = event.currentTarget;

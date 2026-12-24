@@ -1,3 +1,4 @@
+import { accents, botAccent } from "../botAccent.js";
 import { surfaceRoles } from "../theme.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -134,8 +135,7 @@ describe("component colours and typography", () => {
 
   it("uses semantic tokens, so both themes apply everywhere", () => {
     for (const [file, text] of files) {
-      // The scrim behind dialogs is black in both themes.
-      const source = text.replaceAll("bg-black/60", "");
+      const source = text;
       const fixed =
         source.match(
           /#[0-9a-fA-F]{6}\b|\brgba?\(|\b(?:bg|text|border)-(?:black|white|(?:slate|gray|zinc|neutral|stone|red|orange|amber|green|emerald|cyan|sky|blue)-\d{2,3})\b/g
@@ -156,3 +156,14 @@ describe("component colours and typography", () => {
     }
   });
 });
+
+for (const mode of ["dark", "light"] as const) {
+  it("keeps avatar details legible in " + mode, () => {
+    for (const input of [...Object.values(accents), "#000000", "#ffffff", "invalid"]) {
+      const palette = botAccent(input, mode);
+      const surface = rgb(palette["--bot-accent-surface"]);
+      expect(contrast(rgb(palette["--bot-accent-foreground"]), surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(rgb(palette["--bot-accent-border"]), surface)).toBeGreaterThanOrEqual(3);
+    }
+  });
+}

@@ -15,6 +15,8 @@ Today it pairs any OpenAI-compatible model provider (configured via secret refer
 
 ## Operator Console
 
+The [multi-bot console](docs/multi-bot.md) pairs agent profiles with scoped conversations, workflows and automations. See [upgrading an existing workspace](docs/bot-migration.md), [moving bot configurations](docs/bot-bundles.md) and [accessibility and keyboard navigation](docs/ui-accessibility.md).
+
 The Black & Electric Blue Operator Console at first run: 0/17 capabilities online, 0 validated sources, 0 scheduled jobs, and 0 audit events.
 
 <p align="center">

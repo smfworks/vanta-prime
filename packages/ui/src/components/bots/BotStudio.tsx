@@ -90,7 +90,7 @@ export function BotStudio({ botId, close }: { botId: string; close: () => void }
   ];
   return (
     <Dialog title="Bot Studio" size="lg" onClose={exit}>
-      <div className="bot-editor">
+      <div className="bot-editor min-w-0 [overflow-wrap:anywhere]">
         <button onClick={exit}>Close</button>
         {profile && draft && (
           <>

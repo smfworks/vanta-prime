@@ -13,7 +13,7 @@ export function BotCard({ bot: b, compact = false }: { bot: Bot; compact?: boole
     >
       <div className="flex items-center gap-3">
         <Portrait bot={b} />
-        <div>
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold">
             <a href={botHref(b.botId)}>{b.name}</a>
           </h2>
@@ -38,7 +38,7 @@ export function BotCard({ bot: b, compact = false }: { bot: Bot; compact?: boole
               new Date(b.latest.timestamp).toLocaleString()
             : "No activity yet"}
       </p>
-      <div className="flex justify-between gap-3 font-semibold">
+      <div className="flex flex-wrap justify-between gap-3 font-semibold">
         <a href={botHref(b.botId)}>Overview</a>
         <a href={botHref(b.botId, "chat")}>Open chat →</a>
       </div>

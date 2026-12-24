@@ -32,7 +32,7 @@ export function Dialog({
         // Browsers may force a modal shut on repeated Escape.
         if (!ref.current?.open) onClose();
       }}
-      className={`vp-scroll m-auto max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[var(--vp-dialog-radius)] border border-vp-border bg-vp-elevated p-4 sm:p-6 text-vp-text shadow-vp-raised backdrop:bg-black/60 ${
+      className={`vp-scroll m-auto max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain [overflow-wrap:anywhere] rounded-[var(--vp-dialog-radius)] border border-vp-border bg-vp-elevated p-4 sm:p-6 text-vp-text shadow-vp-raised backdrop:bg-vp-scrim/60 ${
         size === "lg"
           ? "w-[min(44rem,calc(100vw-2rem))] max-w-none"
           : "w-[min(28rem,calc(100vw-2rem))]"

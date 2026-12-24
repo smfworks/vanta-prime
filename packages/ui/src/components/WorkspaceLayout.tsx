@@ -8,7 +8,7 @@ function Drawer({ children, close }: { children: ReactNode; close: () => void })
   return (
     <dialog ref={ref} aria-label="Inspector" onKeyDown={keepTabInside}
       onCancel={close} onClick={(event) => { if (event.target === event.currentTarget) close(); }}
-      className="ml-auto h-full max-h-none w-full max-w-[22rem] bg-vp-elevated text-vp-text shadow-vp-raised backdrop:bg-black/60">
+      className="ml-auto h-full max-h-none w-full max-w-[22rem] bg-vp-elevated text-vp-text shadow-vp-raised backdrop:bg-vp-scrim/60">
       {children}
     </dialog>
   );

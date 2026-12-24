@@ -130,6 +130,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console connection", () => {
     await first.close();
     await waitForConnection(page, "reconnecting");
     await page.locator("#reconnecting-bar").waitFor({ state: "visible" });
+    await page.locator('[aria-live="assertive"]').filter({ hasText: "Reconnecting." }).waitFor();
     await expect.poll(() => input.inputValue()).toBe("lost in transit");
     await page.locator('[data-toast="error"]').waitFor({ state: "visible" });
     // The status stays visible in other areas too.
@@ -146,6 +147,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console connection", () => {
     rpc.close();
     await waitForConnection(page, "online", 25_000);
     await page.locator("#reconnecting-bar").waitFor({ state: "hidden" });
+    await page.locator('[aria-live="polite"]').filter({ hasText: "Connection restored." }).waitFor();
     await page.locator("#stream").getByText("echo:sent while away").waitFor({ state: "visible", timeout: 10_000 });
     await page.locator('[data-session-id="another-session"]').waitFor({ state: "visible" });
     expect(errors.page).toEqual([]);

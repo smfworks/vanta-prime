@@ -629,6 +629,8 @@ describe.skipIf(!SMOKE_ENABLED)("Power tools", () => {
         await gotoRoute(page, view);
         await page.locator('main [role="status"][aria-label^="Loading"]').waitFor({ state: "detached" });
         expect(await page.locator("h1").count(), view).toBe(1);
+        expect(await page.getByRole("main").count(), view).toBe(1);
+        expect(await page.locator('a[href="#workspace"]').count(), view).toBe(1);
         await audit(view);
         // Every tab of every panel, not only the first.
         const tabs = page.locator('main [role="tab"][aria-selected="false"]');
