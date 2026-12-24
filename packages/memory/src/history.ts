@@ -1,4 +1,5 @@
 export interface HistoryTurn {
+  botId?: string;
   role: "user" | "assistant" | "tool" | string;
   content: string;
 }
@@ -21,6 +22,7 @@ export interface HistoryMessage {
 }
 
 export interface CompactionCheckpointRecord {
+  botId?: string;
   version: 1;
   sessionId: string;
   compactedThrough: number;

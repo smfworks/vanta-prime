@@ -1,0 +1,502 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import {
+  assertAgentWorkspacePath,
+  assertDirectPath,
+  BotError,
+  evaluateAgentCapability,
+  type BotProfile,
+  type AgentProfileStore,
+  type BotWorkflowBinding,
+} from "@vanta-prime/agents";
+import { ScopedMemory, type MemoryEmbedder } from "@vanta-prime/memory";
+import {
+  CAPABILITY_KEYS,
+  type CapabilityKey,
+  type PolicyEngine,
+} from "@vanta-prime/policy";
+import { SkillRegistry, skillPermitted } from "@vanta-prime/skills";
+import {
+  AgentRuntime,
+  registerSkillTools,
+  botModelRouting,
+  type LlmProvider,
+  type RuntimeConfig,
+} from "@vanta-prime/runtime";
+import {
+  WorkflowRunner,
+  WorkflowStore,
+  type WorkflowRunnerOptions,
+} from "@vanta-prime/workflows";
+import { contextForProfile, peerWorkspaceRoots } from "./agentTurn.js";
+import { registerBotFileTools, registerMemoryTool } from "./tools.js";
+import { resolveBotScope, requiredString, mismatch } from "./botScope.js";
+import { BotRuns } from "./botRuns.js";
+import { BotAutomations } from "./botAutomations.js";
+
+type Params = Record<string, unknown>;
+interface Services {
+  store: AgentProfileStore;
+  policy: PolicyEngine;
+  runtime: AgentRuntime;
+  skills: SkillRegistry;
+  embedder: MemoryEmbedder;
+  integrity: () => void;
+  registry: RuntimeConfig["registry"];
+  verifier: RuntimeConfig["verifier"];
+  route?: (
+    profile: BotProfile,
+    selection: (provider: string, model: string) => void
+  ) => LlmProvider;
+  workflow: () => WorkflowRunnerOptions;
+}
+export class BotResources {
+  private memories = new Map<string, ScopedMemory>();
+  private workflows = new Map<string, WorkflowRunner>();
+  private runs = new BotRuns();
+  private automation: BotAutomations;
+  constructor(private services: Services) {
+    this.automation = new BotAutomations(services.store, async (job, ancestry) => {
+      const { action, botId } = job;
+      if (action.kind === "workflow") {
+        await this.workflow(botId, action.workflowId, action.inputs, ancestry);
+        return;
+      }
+      const session = this.memory(botId).ownership.create(job.name);
+      const run = this.send(
+        botId,
+        session.sessionId,
+        { prompt: action.prompt, clientMessageId: randomUUID() },
+        ancestry
+      );
+      await run.done;
+      if (run.status !== "completed") throw new Error("Prompt failed");
+    });
+  }
+  private root() {
+    return path.join(this.services.store.workspaceRoot, ".bot-data");
+  }
+  private ownerRoot(botId: string) {
+    return path.join(this.root(), this.services.store.bindings.namespace(botId));
+  }
+  private memory(botId: string) {
+    const root = this.ownerRoot(botId);
+    let memory = this.memories.get(root);
+    if (!memory) {
+      assertDirectPath(
+        this.services.store.workspaceRoot,
+        path.join(this.ownerRoot(botId), botId)
+      );
+      memory = new ScopedMemory(
+        root,
+        botId,
+        this.services.policy,
+        this.services.embedder
+      );
+      this.memories.set(root, memory);
+    }
+    return memory;
+  }
+  private runner(botId: string) {
+    let runner = this.workflows.get(this.ownerRoot(botId));
+    if (!runner) {
+      this.memory(botId);
+      runner = new WorkflowRunner({
+        ...this.services.workflow(),
+        store: new WorkflowStore(path.join(this.ownerRoot(botId), botId)),
+      });
+      this.workflows.set(this.ownerRoot(botId), runner);
+    }
+    return runner;
+  }
+  private allowed(botId: string, key: string) {
+    const { store, policy } = this.services;
+    return (
+      CAPABILITY_KEYS.includes(key as CapabilityKey) &&
+      evaluateAgentCapability(
+        policy.getSettings(),
+        resolveBotScope(store, botId),
+        key as CapabilityKey,
+        {}
+      ).mode === "allow"
+    );
+  }
+  private async workflow(botId: string, id: string, inputs: Params, ancestry: string[]) {
+    const { store, integrity } = this.services;
+    integrity();
+    const agent = resolveBotScope(store, botId);
+    const binding = () =>
+      store.bindings
+        .list<BotWorkflowBinding>(botId, "workflow")
+        .find((b) => b.workflowId === id && b.enabled);
+    const row = binding();
+    if (!row) return mismatch();
+    assertAgentWorkspacePath(store.require("primary"), id, {
+      peerWorkspaceRoots: peerWorkspaceRoots(store, "primary"),
+    });
+    const checkActive = () => {
+      integrity();
+      if (
+        resolveBotScope(store, botId).workspaceRoot !== agent.workspaceRoot ||
+        binding()?.revision !== row.revision
+      )
+        return mismatch();
+    };
+    const checkPath = (target: string) => {
+      checkActive();
+      assertAgentWorkspacePath(resolveBotScope(store, botId), target, {
+        peerWorkspaceRoots: peerWorkspaceRoots(store, botId),
+      });
+    };
+    const record = await this.runner(botId).run({
+      path: id,
+      inputs: { ...row.defaultInputs, ...inputs },
+      agentId: botId,
+      scope: {
+        botId,
+        workflowId: id,
+        root: agent.workspaceRoot,
+        bindingRevision: row.revision,
+        checkActive,
+        checkPath,
+        authorize: (key) => {
+          if (!this.allowed(botId, key)) throw new Error("Workflow permission denied");
+        },
+      },
+    });
+    this.automation.event(
+      botId,
+      "workflow.completed",
+      record.runId,
+      { workflowId: id },
+      ancestry
+    );
+    return record;
+  }
+  private send(botId: string, sessionId: string, p: Params, ancestry: string[] = []) {
+    const { store, policy, runtime, skills, integrity, registry, verifier } =
+      this.services;
+    resolveBotScope(store, botId);
+    const memory = this.memory(botId);
+    memory.ownership.require(sessionId);
+    const prompt = requiredString(p.prompt);
+    if (p.modelOverride !== undefined) {
+      const target = p.modelOverride as Params;
+      const configured = store.require(botId).model;
+      if (
+        !configured?.providerId ||
+        !configured.modelId ||
+        target?.providerId !== configured.providerId ||
+        target.modelId !== configured.modelId
+      )
+        throw new BotError("BOT_POLICY_DENIED", "Use the configured model.");
+    }
+    const attachments = (p.attachments ?? []) as Params[];
+    if (attachments.length > 8) throw new Error("Too many attachments");
+    const context = attachments.map((item) => {
+      const asset = memory.ownership.asset(requiredString(item.assetId));
+      if (asset.sessionId !== sessionId) return mismatch();
+      return asset.content;
+    });
+    return this.runs.start(
+      botId,
+      sessionId,
+      requiredString(p.clientMessageId),
+      async (events, signal) => {
+        integrity();
+        const profile = resolveBotScope(store, botId);
+        const agentContext = {
+          ...contextForProfile({
+            store,
+            profile,
+            backendWorkspaceRoot: store.workspaceRoot,
+          }),
+          botId,
+          isolate: true,
+          unrestrictedSkills: false,
+        };
+        const snapshot = store.bots.get(botId);
+        const checkCurrent = () => {
+          integrity();
+          resolveBotScope(store, botId);
+          if (store.bots.metadata(botId).revision !== snapshot.metadata.revision)
+            throw new BotError(
+              "BOT_REVISION_CONFLICT",
+              "Profile changed during execution."
+            );
+          signal.throwIfAborted();
+        };
+        const { temperature, contextLimit } = snapshot.metadata.modelSettings;
+        agentContext.profile = {
+          ...profile,
+          systemPrompt: [
+            profile.systemPrompt,
+            ...snapshot.metadata.persona.guardrails,
+          ].join("\n"),
+        };
+        let usedModel: string | undefined;
+        const selected =
+          this.services.route?.(snapshot, (providerId, model) => {
+            usedModel = model;
+            events.emit("chat.model", { providerId, model });
+          }) ?? runtime.getProvider();
+        const provider: LlmProvider = {
+          id: selected.id,
+          complete: (req) => {
+            checkCurrent();
+            return selected.complete({ ...req, temperature: temperature ?? req.temperature });
+          },
+        };
+        const model = botModelRouting(
+          agentContext,
+          botId,
+          runtime.getModel(),
+          provider.id
+        );
+        const local = new SkillRegistry(path.join(this.ownerRoot(botId), botId), policy);
+        try {
+          await local.reloadIndex();
+          checkCurrent();
+          const scoped = (source: "shared" | "local") =>
+            (source === "shared" ? skills : local).scoped(
+              (skill) =>
+                store.bindings
+                  .skills(botId)
+                  .some(
+                    (b) => b.enabled && b.skillId === skill.name && b.source === source
+                  ) && skillPermitted(skill, botId, (k) => this.allowed(botId, k))
+            );
+          const select = (name: string) =>
+            scoped(
+              store.bindings.skills(botId).find((b) => b.skillId === name)?.source ??
+                "shared"
+            );
+          const effective = {
+            listSummaries: () => [
+              ...scoped("shared").listSummaries(),
+              ...scoped("local").listSummaries(),
+            ],
+            loadSkill: (name: string) => select(name).loadSkill(name),
+            readSkillResource: (name: string, file: string) =>
+              select(name).readSkillResource(name, file),
+          };
+          const settings = policy.getSettings();
+          const turn = new AgentRuntime({
+            workspaceRoot: profile.workspaceRoot,
+            policy,
+            registry,
+            verifier,
+            historyBudget: contextLimit ? { maxChars: contextLimit } : undefined,
+            skills: effective,
+            memory,
+            model,
+            provider,
+            integrityGuard: { assertReady: checkCurrent },
+          });
+          registerSkillTools(turn, {
+            skills: effective,
+            policy,
+            isRegulatoryMode: () => settings.regulatory.enabled,
+          });
+          registerBotFileTools(turn, runtime);
+          registerMemoryTool(turn, {
+            memory,
+            isRegulatoryMode: () => policy.getSettings().regulatory.enabled,
+          });
+          const result = await turn.runTurn({
+            botId,
+            agentContext,
+            sessionId,
+            userPrompt: [
+              prompt,
+              ...context.map((c) => JSON.stringify({ attachment: c })),
+            ].join("\n"),
+            signal,
+            settings,
+            onTextDelta: (delta) => events.emit("chat.delta", { delta }),
+            turnHooks: {
+              onToolCall: (call) =>
+                events.emit("chat.toolStarted", { name: call.name, id: call.id }),
+              beforeToolExecute: ({ call }) => {
+                checkCurrent();
+                events.emit("chat.toolUpdated", { id: call.id });
+              },
+              afterToolExecute: ({ call, error }) =>
+                events.emit("chat.toolCompleted", { id: call.id, failed: !!error }),
+            },
+          });
+          signal.throwIfAborted();
+          if (result.stopReason === "provider_error") throw new Error("Provider failed");
+          if (result.usage) events.emit("chat.usage", result.usage);
+          const artifact = memory.ownership.attach(sessionId, "artifact", result.output);
+          events.emit("chat.artifact", artifact);
+          this.automation.event(
+            botId,
+            "artifact.created",
+            artifact.assetId,
+            { sessionId },
+            ancestry
+          );
+          return { output: result.output, model: usedModel ?? model, artifact };
+        } finally {
+          local.close();
+        }
+      }
+    );
+  }
+  async handle(method: string, p: Params) {
+    const { store, skills } = this.services;
+    const botId = requiredString(p.botId);
+    store.bots.get(botId);
+    if (p.agentId !== undefined && p.agentId !== botId) return mismatch();
+    if (method.startsWith("automations."))
+      return this.automation.handle(method, botId, p);
+    const memory = this.memory(botId);
+    const sessions = memory.ownership;
+    const session = () => {
+      try {
+        return sessions.require(requiredString(p.sessionId));
+      } catch {
+        return mismatch();
+      }
+    };
+    if (method.startsWith("botSkills.")) {
+      if (method === "botSkills.list") return { bindings: store.bindings.skills(botId) };
+      const id = requiredString(p.skillId);
+      const source =
+        p.source ??
+        store.bindings.skills(botId).find((b) => b.skillId === id)?.source ??
+        "shared";
+      if (source !== "shared" && source !== "local") return mismatch();
+      if (method !== "botSkills.detach") {
+        const local =
+          source === "local"
+            ? new SkillRegistry(
+                path.join(this.ownerRoot(botId), botId),
+                this.services.policy
+              )
+            : undefined;
+        try {
+          await local?.reloadIndex();
+          if (!(local ?? skills).listSummaries().some((s) => s.name === id))
+            return mismatch();
+        } finally {
+          local?.close();
+        }
+      }
+      if (p.configuration && Object.keys(p.configuration).length)
+        throw new Error("No configuration schema");
+      if (p.enabled !== undefined && typeof p.enabled !== "boolean")
+        throw new Error("Invalid enabled");
+      return store.bindings.bind(
+        botId,
+        "skill",
+        id,
+        { ...p, source },
+        method === "botSkills.detach"
+      );
+    }
+    if (method.startsWith("botWorkflows.")) {
+      const runner = this.runner(botId);
+      if (method === "botWorkflows.list")
+        return { bindings: store.bindings.list(botId, "workflow") };
+      if (method === "botWorkflows.runs") return { runs: runner.listRuns() };
+      if (method === "botWorkflows.status" || method === "botWorkflows.cancel") {
+        const id = requiredString(p.runId);
+        try {
+          if (runner.status(id).botId !== botId) return mismatch();
+        } catch {
+          return mismatch();
+        }
+        return method === "botWorkflows.cancel" ? runner.cancel(id) : runner.status(id);
+      }
+      const id = requiredString(p.workflowId);
+      if (method === "botWorkflows.run")
+        return this.workflow(botId, id, (p.inputs ?? {}) as Params, []);
+      if (method !== "botWorkflows.unbind") {
+        assertAgentWorkspacePath(store.require("primary"), id, {
+          peerWorkspaceRoots: peerWorkspaceRoots(store, "primary"),
+        });
+        if (!runner.discover().some((w) => w.path === id && w.valid)) return mismatch();
+      }
+      if (p.enabled !== undefined && typeof p.enabled !== "boolean")
+        throw new Error("Invalid enabled");
+      return store.bindings.bind(
+        botId,
+        "workflow",
+        id,
+        p,
+        method === "botWorkflows.unbind"
+      );
+    }
+    switch (method) {
+      case "botSessions.branch": {
+        resolveBotScope(store, botId);
+        const parent = session();
+        const turns = await memory.readTranscript(parent.sessionId);
+        const branch = sessions.create(parent.title, parent.sessionId);
+        for (const turn of turns)
+          await memory.appendTurn({ ...turn, sessionId: branch.sessionId });
+        return branch;
+      }
+      case "botSessions.create":
+        resolveBotScope(store, botId);
+        return sessions.create(typeof p.title === "string" ? p.title : "");
+      case "botSessions.list":
+        return { sessions: sessions.list() };
+      case "botSessions.get":
+      case "botSessions.export":
+        return { ...session(), turns: await memory.readTranscript(session().sessionId) };
+      case "botSessions.update": {
+        const s = session();
+        return sessions.update(
+          s.sessionId,
+          typeof p.title === "string" ? p.title : s.title,
+          typeof p.pinned === "boolean" ? p.pinned : s.pinned
+        );
+      }
+      case "botSessions.search":
+      case "botContext.search":
+        return { hits: await memory.searchSessionsHybrid(requiredString(p.query)) };
+      case "botContext.summary":
+        return {
+          botId,
+          memory: await memory.readMemory(),
+          sessions: sessions.list().length,
+        };
+      case "botContext.attach":
+        return sessions.attach(
+          session().sessionId,
+          "attachment",
+          requiredString(p.content)
+        );
+      case "botAssets.get":
+      case "botAssets.remove":
+        try {
+          return sessions.asset(requiredString(p.assetId), method === "botAssets.remove");
+        } catch {
+          return mismatch();
+        }
+      case "botChat.send":
+        return this.send(botId, session().sessionId, p).events.identity;
+      case "botChat.status":
+      case "botChat.reconcile":
+      case "botChat.cancel":
+        return this.runs.read(
+          botId,
+          session().sessionId,
+          requiredString(p.runId),
+          method === "botChat.cancel",
+          Number(p.afterSequence ?? 0)
+        );
+      default:
+        throw new Error("Unsupported method");
+    }
+  }
+  async close() {
+    this.automation.close();
+    await this.runs.close();
+    for (const runner of this.workflows.values()) runner.close();
+    for (const memory of this.memories.values()) memory.close();
+  }
+}

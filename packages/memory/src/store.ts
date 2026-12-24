@@ -1,3 +1,4 @@
+import { SessionOwnership } from "./sessionOwnership.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -37,6 +38,7 @@ import {
 } from "./vector.js";
 
 export interface SessionTurnRecord {
+  botId?: string;
   sessionId: string;
   agentId: string;
   role: "user" | "assistant" | "tool";
@@ -71,6 +73,7 @@ export interface SearchHit {
 }
 
 export interface MemoryStoreOptions {
+  botId?: string;
   /** Override the SQLite path (defaults to <workspaceRoot>/vanta.db). */
   dbPath?: string;
   snapshots?: SnapshotStore;
@@ -124,6 +127,7 @@ function parseTurnLine(line: string, sessionId: string): SessionTurnRecord | nul
         : null;
     if (!role) return null;
     const record: SessionTurnRecord = {
+      botId: typeof parsed.botId === "string" ? parsed.botId : undefined,
       sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : sessionId,
       agentId: typeof parsed.agentId === "string" ? parsed.agentId : "primary",
       role,
@@ -149,6 +153,7 @@ export class MemoryStore {
   private readonly memoryFile: string;
   private readonly snapshots: SnapshotStore;
   private embedder?: MemoryEmbedder;
+  readonly ownership?: SessionOwnership;
   private readonly sqliteVec: SqliteVecStatus;
 
   constructor(
@@ -179,6 +184,7 @@ export class MemoryStore {
           }
         : tryLoadSqliteVec(this.db);
     this.initSchema();
+    if (options.botId) this.ownership = new SessionOwnership(this.db, options.botId);
   }
 
   sqliteVecStatus(): SqliteVecStatus {
@@ -236,6 +242,7 @@ export class MemoryStore {
   }
 
   private sessionFilePath(sessionId: string): string {
+    this.ownership?.require(sessionId);
     const safeId = assertValidSessionId(sessionId);
     const filePath = path.resolve(this.sessionsDir, `${safeId}.jsonl`);
     const relative = path.relative(this.sessionsDir, filePath);
@@ -249,9 +256,7 @@ export class MemoryStore {
     return filePath;
   }
 
-  private async redactTurnContent(
-    record: SessionTurnRecord
-  ): Promise<string> {
+  private async redactTurnContent(record: SessionTurnRecord): Promise<string> {
     const redacted = await this.policy.redactOutput(
       {
         agentId: record.agentId,
@@ -272,6 +277,7 @@ export class MemoryStore {
     const filePath = this.sessionFilePath(sessionId);
     const persisted: SessionTurnRecord = {
       ...record,
+      ...(this.ownership ? { botId: this.ownership.botId } : {}),
       sessionId,
       content: await this.redactTurnContent({ ...record, sessionId }),
     };
@@ -360,6 +366,7 @@ export class MemoryStore {
   }
 
   private compactionFilePath(sessionId: string): string {
+    this.ownership?.require(sessionId);
     const safeId = assertValidSessionId(sessionId);
     const filePath = path.resolve(this.sessionsDir, `${safeId}.compaction.json`);
     const relative = path.relative(this.sessionsDir, filePath);
@@ -389,6 +396,7 @@ export class MemoryStore {
       }
       return {
         version: 1,
+        botId: typeof parsed.botId === "string" ? parsed.botId : undefined,
         sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : sessionId,
         compactedThrough: Math.max(0, Math.floor(parsed.compactedThrough)),
         recentTurnCount:
@@ -412,10 +420,9 @@ export class MemoryStore {
    * Persist a compaction checkpoint beside the transcript. The JSONL file is
    * never rewritten; checkpoints are additive provenance only.
    */
-  async writeCompactionCheckpoint(
-    checkpoint: CompactionCheckpointRecord
-  ): Promise<void> {
+  async writeCompactionCheckpoint(checkpoint: CompactionCheckpointRecord): Promise<void> {
     const sessionId = assertValidSessionId(checkpoint.sessionId);
+    if (this.ownership) checkpoint = { ...checkpoint, botId: this.ownership.botId };
     await fs.mkdir(this.sessionsDir, { recursive: true });
     const filePath = this.compactionFilePath(sessionId);
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -432,9 +439,7 @@ export class MemoryStore {
     const checkpoint = await this.readCompactionCheckpoint(sessionId);
     if (checkpoint && checkpoint.compactedThrough > 0) {
       const recent = turns.slice(checkpoint.compactedThrough);
-      const history: HistoryMessage[] = [
-        { role: "user", content: checkpoint.summary },
-      ];
+      const history: HistoryMessage[] = [{ role: "user", content: checkpoint.summary }];
       for (const turn of recent) {
         if (turn.role !== "user" && turn.role !== "assistant") continue;
         history.push({ role: turn.role, content: turn.content });
@@ -548,10 +553,7 @@ export class MemoryStore {
     return rows;
   }
 
-  async searchSessionsHybrid(
-    query: string,
-    limit = 10
-  ): Promise<HybridSearchHit[]> {
+  async searchSessionsHybrid(query: string, limit = 10): Promise<HybridSearchHit[]> {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
     const ftsHits = this.searchSessionsWithIds(query, Math.max(safeLimit * 4, 20));
     const vectorHits = await this.searchVectors(query, Math.max(safeLimit * 4, 20));
@@ -573,7 +575,10 @@ export class MemoryStore {
       vectorHits.map((hit, index) => ({ id: hit.id, rank: index + 1 })),
     ]);
 
-    const byId = new Map<number, (typeof ftsHits)[number] | (typeof vectorHits)[number]>();
+    const byId = new Map<
+      number,
+      (typeof ftsHits)[number] | (typeof vectorHits)[number]
+    >();
     for (const hit of [...ftsHits, ...vectorHits]) {
       if (!byId.has(hit.id)) byId.set(hit.id, hit);
     }
@@ -698,8 +703,7 @@ export class MemoryStore {
           const distanceRow = this.db
             .prepare(`SELECT vec_distance_cosine(?, ?) AS distance`)
             .get(encodeEmbedding(queryVec), row.embedding) as
-            | { distance: number }
-            | undefined;
+            { distance: number } | undefined;
           const score =
             distanceRow && Number.isFinite(distanceRow.distance)
               ? 1 - distanceRow.distance
@@ -748,11 +752,14 @@ export class MemoryStore {
     code?: string;
     snapshotId?: string;
   }> {
+    if (this.ownership) {
+      this.ownership.require(params.sessionId);
+      if (params.agentId !== this.ownership.botId)
+        throw new Error("Memory scope mismatch");
+    }
     const today = new Date().toISOString().slice(0, 10);
     const relPath =
-      params.target === "curated"
-        ? "MEMORY.md"
-        : path.join("notes", `${today}.md`);
+      params.target === "curated" ? "MEMORY.md" : path.join("notes", `${today}.md`);
 
     if (!params.skipPolicy) {
       const verdict = await this.policy.evaluate({
@@ -775,8 +782,7 @@ export class MemoryStore {
         return {
           written: false,
           blockedReason:
-            verdict.approval?.summary ??
-            "Operator approval required to write memory",
+            verdict.approval?.summary ?? "Operator approval required to write memory",
         };
       }
     }

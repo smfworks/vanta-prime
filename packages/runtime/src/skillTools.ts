@@ -43,6 +43,7 @@ export interface SkillToolRegistry {
 
 export interface RegisterSkillToolsOptions {
   skills: SkillToolRegistry;
+  allowed?: (name: string) => boolean;
   policy: PolicyEngine;
   isRegulatoryMode?: () => boolean;
 }
@@ -146,9 +147,9 @@ export function registerSkillTools(
     async execute() {
       const skills = options.skills
         .listSummaries()
+        .filter((s) => options.allowed?.(s.name) ?? true)
         .filter(
-          (summary) =>
-            !(regulatoryOn() && isRegulatoryExcludedSkill(summary.vanta))
+          (summary) => !(regulatoryOn() && isRegulatoryExcludedSkill(summary.vanta))
         )
         .map(catalogEntry);
       return JSON.stringify({ skills });
@@ -171,6 +172,7 @@ export function registerSkillTools(
       const name = requireSkillName(args);
       let loaded: LoadedSkill;
       try {
+        if (options.allowed?.(name) === false) throw new Error("Skill denied");
         loaded = await options.skills.loadSkill(name);
       } catch (err: unknown) {
         const reason = err instanceof Error ? err.message : `Skill not found: '${name}'`;
@@ -256,6 +258,7 @@ export function registerSkillTools(
           reason: "Argument 'path' must be a string.",
         });
       }
+      if (options.allowed?.(name) === false) throw new Error("Skill denied");
       const result = await options.skills.readSkillResource(name, relativePath);
       return JSON.stringify(result);
     },

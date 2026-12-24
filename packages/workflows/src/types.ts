@@ -187,6 +187,19 @@ export interface WorkflowRunReceipt {
 }
 
 export interface WorkflowRunRecord {
+  events?: {
+    version: 1;
+    eventId: string;
+    sequence: number;
+    timestamp: string;
+    botId: string;
+    runId: string;
+    type: string;
+    payload: object;
+  }[];
+  botId?: string;
+  workflowId?: string;
+  bindingRevision?: number;
   runId: string;
   path: string;
   workflowName: string;

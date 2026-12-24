@@ -1,3 +1,4 @@
+import path from "node:path"
 import { resolveBotScope } from "./botScope.js";
 import {
   BotError,
@@ -31,7 +32,8 @@ export function peerWorkspaceRoots(
     .list()
     .filter((profile) => profile.id !== agentId)
     .filter((profile) => !(SYSTEM_AGENT_IDS as readonly string[]).includes(profile.id))
-    .map((profile) => profile.workspaceRoot);
+    .map((profile) => profile.workspaceRoot)
+    .concat(path.join(store.workspaceRoot, ".bot-data"));
 }
 
 export function contextForProfile(input: {

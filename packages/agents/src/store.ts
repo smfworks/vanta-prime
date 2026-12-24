@@ -1,3 +1,4 @@
+import { BotBindings } from "./botBindings.js";
 import { BotRegistry, protectSystem } from "./botRegistry.js";
 import { BotError } from "./botSchema.js";
 import { migrateBots, saveMetadata, seedMetadata } from "./botMigrations.js";
@@ -67,6 +68,7 @@ function nowIso(): string {
 export class AgentProfileStore {
   readonly workspaceRoot: string;
   readonly bots: BotRegistry;
+readonly bindings:BotBindings
   readonly dbPath: string;
   private readonly db: Database.Database;
   private readonly audit?: AuditLog;
@@ -85,6 +87,7 @@ export class AgentProfileStore {
     this.initSchema();
     migrateBots(this.db, () => this.list());
     this.bots = new BotRegistry(this, this.db);
+this.bindings = new BotBindings(this.db, this);
   }
 
   private initSchema(): void {

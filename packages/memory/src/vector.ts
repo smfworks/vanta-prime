@@ -5,6 +5,7 @@ export type MemoryEmbedder = (
 ) => Promise<readonly number[]> | readonly number[];
 
 export interface HybridSearchHit {
+  botId?: string;
   sessionId: string;
   role: string;
   timestamp: string;

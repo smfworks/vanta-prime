@@ -7,10 +7,14 @@ export class BotClient {
   constructor(
     private base: string,
     private token: string,
+    private transport: (url: string, init: RequestInit) => Promise<Response> = (
+      url,
+      init
+    ) => fetch(url, init)
   ) {}
 
   private request(path: string, body?: string) {
-    return fetch(this.base.replace(/\/$/, "") + "/api/bots/v1/" + path, {
+    return this.transport(this.base.replace(/\/$/, "") + "/api/bots/v1/" + path, {
       method: body ? "POST" : "GET",
       body,
       headers: {
@@ -22,7 +26,7 @@ export class BotClient {
     });
   }
 
-  async discover() {
+  async discover(execution = false) {
     const last = this.discovery;
     const previous =
       last.state === "available"
@@ -31,36 +35,35 @@ export class BotClient {
           ? last.previous
           : undefined;
     return (this.discovery = await discoverBots(
-      () => this.request("capabilities"),
-      previous,
+      () => this.request(execution ? "capabilities?execution=1" : "capabilities"),
+      previous
     ));
   }
 
   async call<T = unknown>(
     method: BotMethod,
-    params: Record<string, unknown> = {},
+    params: Record<string, unknown> = {}
   ): Promise<T> {
     const state =
-      this.discovery.state === "available"
+      this.discovery.state === "available" &&
+      (method.startsWith("bots.") ||
+        this.discovery.capabilities.methods?.includes(method))
         ? this.discovery
-        : await this.discover();
+        : await this.discover(!method.startsWith("bots."));
     if (
       state.state !== "available" ||
       !state.capabilities.features.profiles ||
-      (state.capabilities.methods &&
-        !state.capabilities.methods.includes(method))
+      (!method.startsWith("bots.") && !state.capabilities.features.execution) ||
+      (state.capabilities.methods && !state.capabilities.methods.includes(method))
     ) {
       throw new Error("Bot method unavailable.");
     }
-    const response = await this.request(
-      "rpc",
-      JSON.stringify({ id: 1, method, params }),
-    );
+    const response = await this.request("rpc", JSON.stringify({ id: 1, method, params }));
     const data = await response.json();
     if (!response.ok || data.error)
       throw Object.assign(
         new Error(data.error?.message ?? "Bot request failed."),
-        data.error,
+        data.error
       );
     return data.result as T;
   }

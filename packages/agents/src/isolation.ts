@@ -1,7 +1,6 @@
 import path from "node:path";
 import {
-  ALWAYS_APPROVAL_CAPABILITIES,
-  effectiveMode,
+  effectiveBotPolicy,
   isChannelOrigin,
   resolveRealPath,
   type AuditLog,
@@ -18,7 +17,7 @@ import {
   AgentError,
 } from "./errors.js";
 import { agentIdFromOrigin, isAgentOrigin } from "./messages.js";
-import { canonicalizeExisting, isWithinRoot } from "./paths.js";
+import { assertDirectPath, canonicalizeExisting, isWithinRoot } from "./paths.js";
 import type { AgentProfile } from "./schema.js";
 
 export interface IsolationAuditContext {
@@ -62,12 +61,6 @@ function auditIsolation(
   });
 }
 
-function stricterMode(left: EffectiveMode, right: EffectiveMode): EffectiveMode {
-  if (left === "deny" || right === "deny") return "deny";
-  if (left === "ask" || right === "ask") return "ask";
-  return "allow";
-}
-
 /**
  * Effective grant is the intersection of global policy, the agent profile,
  * and (when present) the channel origin grant. An agent can never escalate.
@@ -96,22 +89,18 @@ export function evaluateAgentCapability(
     );
   }
 
-  const globalMode = effectiveMode(globalPolicy, capability);
-  const agentGrant = agentProfile.capabilities[capability];
-  const agentMode: EffectiveMode = agentGrant?.enabled
-    ? (agentGrant.approval ?? "ask")
-    : "deny";
-
   let channelMode: EffectiveMode = "allow";
   if (isChannelOrigin(options.origin)) {
     const granted = new Set(options.channelCapabilities ?? []);
     channelMode = granted.has(capability) ? "allow" : "deny";
   }
 
-  let mode = stricterMode(stricterMode(globalMode, agentMode), channelMode);
-  if (mode !== "deny" && ALWAYS_APPROVAL_CAPABILITIES.includes(capability)) {
-    mode = "ask";
-  }
+  const mode = effectiveBotPolicy(
+    globalPolicy,
+    capability,
+    agentProfile.capabilities[capability],
+    channelMode
+  );
 
   if (mode === "deny") {
     const reason = `Agent '${agentProfile.id}' is not granted capability '${capability}'. Effective grants are the intersection of global policy, the agent profile, and any channel origin grant.`;
@@ -184,15 +173,11 @@ export function evaluateAgentRelayedCapability(
     );
   }
 
-  const globalMode = effectiveMode(globalPolicy, capability);
-  const agentGrant = targetAgent.capabilities[capability];
-  const agentMode: EffectiveMode = agentGrant?.enabled
-    ? (agentGrant.approval ?? "ask")
-    : "deny";
-  let mode = stricterMode(globalMode, agentMode);
-  if (mode !== "deny" && ALWAYS_APPROVAL_CAPABILITIES.includes(capability)) {
-    mode = "ask";
-  }
+  const mode = effectiveBotPolicy(
+    globalPolicy,
+    capability,
+    targetAgent.capabilities[capability]
+  );
   if (mode === "deny") {
     return deny(
       `Relayed origin '${senderOrigin}' cannot grant capability '${capability}' to agent '${targetAgent.id}'. Effective grants are the intersection of global policy, the target agent profile, and allowedRelayCapabilities.`
@@ -214,6 +199,7 @@ export function assertAgentWorkspacePath(
 
   let resolved: string;
   try {
+    assertDirectPath(agentProfile.workspaceRoot, targetPath);
     resolved = resolveRealPath(candidate);
   } catch (err: unknown) {
     const reason = err instanceof Error ? err.message : "Unable to resolve path";

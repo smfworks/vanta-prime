@@ -47,6 +47,8 @@ export class WorkflowStore {
   }
 
   save(record: WorkflowRunRecord): void {
+    if (record.botId && !record.bindingRevision)
+      throw new Error("Missing workflow binding");
     this.db
       .prepare(
         `INSERT INTO workflow_runs (run_id, record_json, updated_at)

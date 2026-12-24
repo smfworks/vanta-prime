@@ -12,6 +12,7 @@ export interface AgentRelayContext {
 }
 
 export interface AgentContext {
+  botId?: string;
   agentId: string;
   workspaceRoot: string;
   backendWorkspaceRoot: string;

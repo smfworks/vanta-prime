@@ -1,3 +1,4 @@
+import { ScopedRegistry } from "./scopedRegistry.js";
 import fs from "node:fs/promises";
 import fsSync, { type FSWatcher } from "node:fs";
 import path from "node:path";
@@ -166,6 +167,9 @@ interface DiscoveredValidSkill {
  * and the valid lower-precedence skill stays active.
  */
 export class SkillRegistry {
+  scoped(allowed: (skill: SkillSummary) => boolean) {
+    return new ScopedRegistry(this, allowed);
+  }
   private readonly workspaceRoot: string;
   private readonly skillsRoot: string;
   private readonly roots: ResolvedRoot[];

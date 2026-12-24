@@ -36,12 +36,16 @@ export function prepareAgentWorkspace(options: {
   peerRoots: readonly string[];
 }): string {
   const gatewayRoot = canonicalizeExisting(options.gatewayWorkspace);
+  const reserved = path.join(gatewayRoot, ".bot-data");
   const requested = options.requestedRoot
     ? path.isAbsolute(options.requestedRoot)
       ? options.requestedRoot
       : path.join(gatewayRoot, options.requestedRoot)
     : defaultAgentWorkspace(gatewayRoot, options.agentId);
 
+  if (isWithinRoot(reserved, requested))
+    throw new AgentError(AGENT_WORKSPACE_VIOLATION, "Reserved bot storage.");
+  assertDirectPath(gatewayRoot, requested);
   fs.mkdirSync(requested, { recursive: true, mode: 0o700 });
   const canonical = canonicalizeExisting(requested);
 
@@ -67,4 +71,18 @@ export function prepareAgentWorkspace(options: {
   }
 
   return canonical;
+}
+
+export function assertDirectPath(root: string, target: string) {
+  const base = path.resolve(root);
+  let current = path.resolve(base, target);
+  if (!isWithinRoot(base, current))
+    throw new AgentError(AGENT_WORKSPACE_VIOLATION, "Outside workspace.");
+  for (;;) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink() || (stat?.isFile() && stat.nlink > 1))
+      throw new AgentError(AGENT_WORKSPACE_VIOLATION, "Indirect workspace path.");
+    if (current === base) break;
+    current = path.dirname(current);
+  }
 }

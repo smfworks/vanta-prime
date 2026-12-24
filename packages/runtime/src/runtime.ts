@@ -284,6 +284,7 @@ export const ITERATION_LIMIT_TURN_OUTPUT =
   "The turn stopped after reaching the maximum number of tool iterations without a final response.";
 
 export interface RunTurnParams {
+  botId?: string;
   sessionId: string;
   agentContext: AgentContext;
   userPrompt: string;
@@ -412,8 +413,13 @@ export class AgentRuntime {
       "You are Vanta Prime, an autonomous agent built by SMF Works.",
       "Respect all policy denials. If a tool is blocked, do not attempt workarounds.",
     ];
+    if (params?.botId) sections.push(params.agentContext.profile.systemPrompt);
 
     try {
+      if (params?.botId)
+        assertAgentWorkspacePath(params.agentContext.profile, "IDENTITY.md", {
+          peerWorkspaceRoots: params.agentContext.peerWorkspaceRoots,
+        });
       const identity = await fs.readFile(
         path.join(this.cfg.workspaceRoot, "IDENTITY.md"),
         "utf8"
@@ -672,6 +678,15 @@ export class AgentRuntime {
     if (!params.agentContext?.agentId) {
       throw new Error("runTurn requires a resolved AgentContext.");
     }
+    if (
+      params.botId !== params.agentContext.botId ||
+      (params.botId !== undefined &&
+        (!params.botId ||
+          params.botId !== params.agentContext.profile.id ||
+          params.botId !== params.agentContext.agentId ||
+          !params.agentContext.isolate))
+    )
+      throw new Error("Bot context mismatch");
     const agentId = params.agentContext.agentId;
     const turnSettings: VantaSecuritySettings = params.agentContext.isolate
       ? { ...params.settings, workspaceRoot: params.agentContext.workspaceRoot }
@@ -1005,15 +1020,19 @@ export class AgentRuntime {
     args: Record<string, unknown>
   ): { code: string; reason: string } | null {
     const context = params.agentContext;
-    if (!context.isolate) return null;
-    if (toolName === "shell_exec" && this.cfg.confinedShellBackend !== true) {
+    if (!context.isolate && !context.peerWorkspaceRoots.length) return null;
+    if (
+      context.isolate &&
+      toolName === "shell_exec" &&
+      this.cfg.confinedShellBackend !== true
+    ) {
       return {
         code: AGENT_SHELL_SANDBOX_REQUIRED,
         reason:
           "AGENT_SHELL_SANDBOX_REQUIRED: isolated agents cannot run shell_exec without a workspace-confined sandbox backend.",
       };
     }
-    if (toolName === "persistent_consult_specialists") {
+    if (context.isolate && toolName === "persistent_consult_specialists") {
       return {
         code: "AGENT_CAPABILITY_DENIED",
         reason:

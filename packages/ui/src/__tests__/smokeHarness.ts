@@ -292,3 +292,35 @@ export async function probeBotCapabilities(page: Page, status: 200 | 404 | 503) 
   });
   if (status === 503) expect(await input.inputValue()).toBe("Draft while discovery is pending");
 }
+
+export async function smokeBotClient(page: Page) {
+  const { BotClient } = await import("../botClient.js");
+  const client = new BotClient(new URL(page.url()).origin, TOKEN, async (url, init) => {
+    const response = await page.evaluate(
+      async (request) => {
+        const result = await fetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body,
+          redirect: "error",
+        });
+        return { status: result.status, body: await result.text() };
+      },
+      {
+        url,
+        method: init.method,
+        headers: init.headers as Record<string, string>,
+        body: init.body as string | undefined,
+      }
+    );
+    return new Response(response.body, {
+      status: response.status,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  expect(await client.discover(true)).toMatchObject({
+    state: "available",
+    capabilities: { features: { execution: true } },
+  });
+  return client;
+}

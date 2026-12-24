@@ -9,3 +9,4 @@ export * from "./botSchema.js";
 export * from "./botRegistry.js";
 export * from "./botTemplates.js";
 export * from "./botMigrations.js";
+export * from "./botBindings.js";

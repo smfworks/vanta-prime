@@ -71,16 +71,6 @@ export class BotRegistry {
         "Managed avatar uploads are unavailable.",
       );
     }
-    if (
-      patch.modelSettings &&
-      (patch.modelSettings.fallbacks.length ||
-        Object.keys(patch.modelSettings).length > 1)
-    ) {
-      throw new BotError(
-        "BOT_MODEL_UNAVAILABLE",
-        "Advanced model controls are unavailable.",
-      );
-    }
   }
 
   private apply(metadata: BotMetadata, patch: BotProfilePatch): BotMetadata {
@@ -88,6 +78,7 @@ export class BotRegistry {
       ...metadata,
       identity: { ...metadata.identity, ...patch.identity },
       persona: { ...metadata.persona, ...patch.persona },
+      modelSettings: patch.modelSettings ?? metadata.modelSettings,
     });
   }
 
