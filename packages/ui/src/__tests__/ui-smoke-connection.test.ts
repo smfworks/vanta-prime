@@ -9,6 +9,7 @@ import {
   connectSmokeRpc,
   gotoRoute,
   signIn,
+  probeBotCapabilities,
   submitToken,
   waitForConnection,
 } from "./smokeHarness.js";
@@ -37,6 +38,12 @@ function freePort(): Promise<number> {
 }
 
 describe.skipIf(!SMOKE_ENABLED)("Operator Console connection", () => {
+  it.each([200, 404, 503] as const)("keeps chat available after capability response %i", async status => {
+    const gateway = await smoke.gateway({ workspaceRoot: smoke.workspace("discovery") });
+    const page = await smoke.page(gateway.port);
+    await probeBotCapabilities(page, status);
+    await waitForConnection(page, "online");
+  }, 60_000);
   it("explains a rejected token, and never stores it", async () => {
     const gateway = await smoke.gateway({ workspaceRoot: smoke.workspace("token") });
     const page = await smoke.page(gateway.port);

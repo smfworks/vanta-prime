@@ -1,3 +1,5 @@
+import { botHandlers } from "./botHandlers.js";
+import { handleBotHttp } from "./botHttp.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1023,14 +1025,14 @@ export async function createGateway(
 
   function rejectOrigin(
     req: http.IncomingMessage,
-    surface: "websocket" | "ticket"
+    surface: "websocket" | "ticket" | "bots"
   ): void {
     const origin = readOriginHeader(req.headers) ?? "";
     try {
       audit.append({
         sessionId: "gateway",
         agentId: "gateway",
-        toolName: surface === "ticket" ? "auth.ticket" : "websocket.upgrade",
+        toolName: surface === "bots" ? "bots.http" : surface === "ticket" ? "auth.ticket" : "websocket.upgrade",
         hookId: "origin",
         outcome: "block",
         code: "ORIGIN_REJECTED",
@@ -1059,6 +1061,7 @@ export async function createGateway(
     res.end(body);
   }
 
+  const extension = botHandlers(agentStore.bots);
   const httpServer = http.createServer((req, res) => {
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];
@@ -1126,21 +1129,23 @@ export async function createGateway(
       return;
     }
 
-    if (pathname === "/auth/ticket") {
+    const botRequest = pathname.startsWith("/api/bots/v1/");
+    if (pathname === "/auth/ticket" || botRequest) {
       const origin = readOriginHeader(req.headers);
       const cors = corsHeadersForOrigin(origin, allowedOrigins);
       const decision = originDecisionFor(req);
       if (!decision.allowed) {
-        rejectOrigin(req, "ticket");
+        rejectOrigin(req, botRequest ? "bots" : "ticket");
         writeJson(res, 403, { error: "Forbidden" }, { vary: "Origin" });
         return;
       }
+      if (botRequest) cors["access-control-allow-methods"] = "GET, POST, PATCH, OPTIONS";
       if (req.method === "OPTIONS") {
         res.writeHead(204, cors);
         res.end();
         return;
       }
-      if (req.method !== "POST") {
+      if (!botRequest && req.method !== "POST") {
         writeJson(res, 405, { error: "Method not allowed" }, cors);
         return;
       }
@@ -1149,6 +1154,10 @@ export async function createGateway(
       });
       if (!tokenMatches(provided, token)) {
         writeJson(res, 401, { error: "Unauthorized" }, cors);
+        return;
+      }
+      if (botRequest) {
+        void handleBotHttp(req, extension, assertIntegrityReady, (status, body) => writeJson(res, status, body, cors));
         return;
       }
       const chunks: Buffer[] = [];
@@ -4305,6 +4314,8 @@ export async function createGateway(
           router: agentRouter,
           workspaceRoot,
           origin: originFor(ws),
+          botId: params.botId,
+          boundAgentId: connectionAgentIds.get(ws),
           agentId: typeof params.agentId === "string" ? params.agentId.trim() : undefined,
           topic: typeof params.topic === "string" ? params.topic : undefined,
           intent: typeof params.intent === "string" ? params.intent : undefined,

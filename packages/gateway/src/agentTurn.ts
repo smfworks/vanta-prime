@@ -1,4 +1,6 @@
+import { resolveBotScope } from "./botScope.js";
 import {
+  BotError,
   NO_MATCHING_ROUTE,
   isAgentError,
   type AgentMessage,
@@ -54,17 +56,26 @@ export function resolvePromptAgent(input: {
   workspaceRoot: string;
   origin: string;
   agentId?: string;
+  botId?: unknown;
+  boundAgentId?: string;
   topic?: string;
   intent?: string;
   text?: string;
   channelId?: string;
 }): AgentProfile {
+  if (input.botId !== undefined) {
+    if ((input.boundAgentId && input.boundAgentId !== input.botId) ||
+        (input.agentId && input.agentId !== input.botId)) {
+      throw new BotError("BOT_SCOPE_MISMATCH", "Conflicting bot and agent IDs.");
+    }
+    return resolveBotScope(input.store, input.botId);
+  }
   if (
     input.agentId &&
     input.store.get(input.agentId) &&
     !(SYSTEM_AGENT_IDS as readonly string[]).includes(input.agentId)
   ) {
-    return input.store.require(input.agentId);
+    return resolveBotScope(input.store, input.agentId);
   }
   try {
     return input.router.resolve({

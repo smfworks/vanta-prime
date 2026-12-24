@@ -229,3 +229,15 @@ export interface IntegrityStatusShape {
 }
 
 export type { ConnectionPhase as ConsoleStatus } from "./connectionState.js";
+
+export interface BotCapabilities {
+  apiVersion: "vanta.bots/v1";
+  features: Record<string, boolean>;
+  methods?: string[];
+}
+export type BotDiscovery =
+  | { state: "legacy" | "denied" }
+  | { state: "unavailable"; previous?: BotCapabilities }
+  | { state: "available"; capabilities: BotCapabilities };
+export type BotMethod = "bots.list" | "bots.get" | "bots.create" | "bots.update"
+  | "bots.pause" | "bots.resume" | "bots.archive" | "bots.restore";

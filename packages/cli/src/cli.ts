@@ -1032,6 +1032,18 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       case "channels send":
       case "channels receipts":
         return await cmdChannels(layout, flags, command[1] ?? "", rest);
+      case "bots":
+      case "bots list":
+      case "bots get":
+      case "bots create":
+      case "bots update":
+      case "bots pause":
+      case "bots resume":
+      case "bots archive":
+      case "bots restore": {
+        const { cmdBots } = await import("./bots.js");
+        return await cmdBots(layout, flags, command[1] ?? "", rest);
+      }
       case "agents list":
       case "agents show":
       case "agents create":

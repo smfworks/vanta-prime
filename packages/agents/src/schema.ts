@@ -113,7 +113,7 @@ export interface RoutingResolution {
   decision: RoutingDecision;
 }
 
-const AgentIdSchema = z
+export const AgentIdSchema = z
   .string()
   .regex(AGENT_ID_REGEX, "Agent id must be a safe slug.");
 

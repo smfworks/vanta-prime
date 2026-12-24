@@ -17,6 +17,9 @@ export interface CliFlags {
   name?: string;
   description?: string;
   prompt?: string;
+  revision?: string;
+  operationId?: string;
+  template?: string;
   origin?: string;
   from?: string;
   to?: string;
@@ -161,6 +164,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg.startsWith("--description=")) {
       flags.description = arg.slice("--description=".length);
+      continue;
+    }
+    if (arg === "--revision" || arg === "--operation-id" || arg === "--template") {
+      const key = arg === "--revision" ? "revision" : arg === "--template" ? "template" : "operationId";
+      flags[key] = takeValue(argv, i++, arg);
       continue;
     }
     if (arg === "--prompt") {
@@ -480,6 +488,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positional[0] === "evidence" && positional[1]) command.push(positional[1]);
   if (positional[0] === "artifacts" && positional[1]) command.push(positional[1]);
   if (positional[0] === "channels" && positional[1]) command.push(positional[1]);
+  if (positional[0] === "bots" && positional[1]) command.push(positional[1]);
   if (positional[0] === "agents" && positional[1]) command.push(positional[1]);
   if (positional[0] === "agents" && positional[1] === "messages" && positional[2]) {
     command.push(positional[2]);
@@ -616,6 +625,10 @@ Commands:
                        Send a policy-gated message to an allowlisted recipient
   channels receipts [channelId]
                        List tamper-evident channel delivery receipts
+  bots list | get <id>
+  bots create <id> [--template <slug>] [--operation-id <key>]
+  bots update <id> --revision <n> [--name <name>] [--description <text>] [--prompt <text>]
+  bots pause|resume|archive|restore <id> --revision <n>
   agents list          List multi-agent profiles
   agents show <id>     Show one agent profile
   agents create <id>   Create an agent profile with an isolated workspace
