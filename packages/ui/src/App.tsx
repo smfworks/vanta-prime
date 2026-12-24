@@ -96,6 +96,7 @@ import { useTheme } from "./theme.js";
 import { hasVisionProvider, postureLabel } from "./chatFormat.js";
 import type { PolicyVerdict } from "./policyTest.js";
 import { ChatView } from "./components/chat/ChatView.js";
+import { BotPlatformProvider, BotPage } from "./components/bots/BotPlatformProvider.js";
 import { AppShell } from "./components/AppShell.js";
 import { ApprovalBanner } from "./components/ApprovalBanner.js";
 import { ApprovalInbox } from "./components/approvals/ApprovalInbox.js";
@@ -236,6 +237,7 @@ async function settleAll(tasks: Array<Promise<void>>): Promise<void> {
 
 export function App() {
   const route = useRoute();
+  const initialWorkspace = useRef(!location.hash || location.hash.startsWith("#token="));
   const { toasts, notify, dismiss } = useToasts();
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [overlay, setOverlay] = useState<"palette" | "help" | null>(null);
@@ -653,7 +655,7 @@ export function App() {
 
   // The URL names the active conversation, so reload, back and forward all work.
   useEffect(() => {
-    if (route.area !== "chat") return;
+    if (route.workspace || route.area !== "chat") return;
     if (!route.sessionId) {
       replaceRoute(
         formatRoute({ area: "chat", view: "conversation", sessionId: sessionIdRef.current })
@@ -661,11 +663,19 @@ export function App() {
     } else if (route.sessionId !== sessionIdRef.current) {
       activateSession(route.sessionId);
     }
-  }, [route.area, route.sessionId]);
+  }, [route.workspace, route.area, route.sessionId]);
 
   useEffect(() => {
     const label = viewById(route.area, route.view)?.label;
-    document.title = `${route.area === "chat" ? "Chat" : label} · Vanta Prime`;
+    const title =
+      route.workspace?.kind === "fleet"
+        ? "Fleet"
+        : route.workspace?.kind === "bot"
+          ? route.workspace.botId + " · " + route.workspace.tab
+          : route.area === "chat"
+            ? "Chat"
+            : label;
+    document.title = `${title} · Vanta Prime`;
     // A link to one capability scrolls to that control instead.
     if (!route.capability) window.scrollTo(0, 0);
     // Closed requests only stay while the operator is looking at the inbox.
@@ -673,7 +683,12 @@ export function App() {
       const pending = pendingApprovals(prev);
       return pending.length === prev.length ? prev : pending;
     });
-  }, [route.area, route.view]);
+  }, [
+    route.area,
+    route.view,
+    route.workspace?.kind,
+    route.workspace?.kind === "bot" ? route.workspace.botId + route.workspace.tab : "",
+  ]);
 
   // A turn started elsewhere has no response to wait for, so watch its transcript.
   const activeTurn = runningTurn(sessionChat(chat, sessionId));
@@ -1956,11 +1971,18 @@ export function App() {
   );
 
   function newChat(): void {
+    if (route.workspace?.kind === "bot") {
+      if (route.workspace.tab === "chat") document.getElementById("new-bot-thread")?.click();
+      else navigate("#/bots/" + route.workspace.botId + "/chat");
+      return;
+    }
     openSession(createSessionId());
     focusComposer();
   }
 
   function writeMessage(): void {
+    if (route.workspace?.kind === "bot" && route.workspace.tab !== "chat")
+      navigate("#/bots/" + route.workspace.botId + "/chat");
     if (route.area !== "chat") openSession(sessionIdRef.current);
     focusComposer();
   }
@@ -2574,87 +2596,97 @@ export function App() {
 
   return (
     <>
-      <AppShell
-        route={route}
-        sessionId={sessionId}
-        counts={counts}
-        connection={connection}
-        gateway={gateway}
-        version={version}
-        modifier={MODIFIER}
-        integrityBanner={
-          <IntegrityBanner
-            lockdown={integrityLockdown}
-            status={integrityStatus}
-            snapshots={snapshots}
-            promotions={improvePromotions}
-            onRecheck={recheckIntegrity}
-            onRestore={confirmRestoreSnapshot}
-            onRollback={improveActions.onRollback}
-          />
-        }
+      <BotPlatformProvider
         approvals={approvals}
-        regulatoryOn={regulatoryOn}
-        regulatoryReady={settings !== null && online}
-        onToggleRegulatory={confirmRegulatory}
-        onOpenWizard={() => setWizardOpen(true)}
-        onOpenPalette={() => setOverlay("palette")}
-        onOpenHelp={() => setOverlay("help")}
-        onSignOut={signOut}
-        onRetryConnection={() => supervisorRef.current?.retryNow()}
+        initial={initialWorkspace}
+        client={clientRef.current?.bots}
+        base={gateway}
+        online={online}
+        route={route}
+        regulatory={regulatoryOn}
       >
-        {/* Safety data must never fail silently, so these errors show in every area. */}
-        {(["approvals", "integrity"] as const).map((key) =>
-          panelLoads[key]?.error && !(key === "approvals" && route.view === "approvals") ? (
-            <ErrorState
-              key={key}
-              title={PANEL_LOAD_TITLES[key]}
-              detail={panelLoads[key]?.error}
-              onRetry={() => void load(key)}
+        <AppShell
+          route={route}
+          sessionId={sessionId}
+          counts={counts}
+          connection={connection}
+          gateway={gateway}
+          version={version}
+          modifier={MODIFIER}
+          integrityBanner={
+            <IntegrityBanner
+              lockdown={integrityLockdown}
+              status={integrityStatus}
+              snapshots={snapshots}
+              promotions={improvePromotions}
+              onRecheck={recheckIntegrity}
+              onRestore={confirmRestoreSnapshot}
+              onRollback={improveActions.onRollback}
             />
-          ) : null
-        )}
-        {route.area === "activity" && route.view !== "improve" ? (
-          <ImproveBanner promotions={improvePromotions} />
-        ) : null}
-        {renderView()}
-      </AppShell>
-      {wizardOpen ? (
-        <OnboardingWizard
-          client={clientRef.current}
-          settings={settings}
-          providers={providers}
-          presets={presets}
-          meta={meta}
-          sourceCount={sources.length}
-          initialStep={
-            // Later steps assume a saved provider.
-            setupProgress?.status === "skipped" && !needsProviderOnboarding(settings)
-              ? setupProgress.step
-              : 1
           }
           approvals={approvals}
-          responding={responding}
-          onSettings={(next) => setSettings(next)}
-          onSources={(next) => setSources(next)}
-          onApproval={respond}
-          onComplete={() => recordSetup(true, 4)}
-          onStartTask={startFirstTask}
-          onClose={closeWizard}
-        />
-      ) : null}
-      <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
-      {/* Last, so it opens above any other dialog. */}
-      {overlay === "palette" ? (
-        <CommandPalette
-          commands={currentCommands()}
-          onClose={() => setOverlay(null)}
-          onRun={runCommand}
-        />
-      ) : null}
-      {overlay === "help" ? (
-        <ShortcutHelp modifier={MODIFIER} onClose={() => setOverlay(null)} />
-      ) : null}
+          regulatoryOn={regulatoryOn}
+          regulatoryReady={settings !== null && online}
+          onToggleRegulatory={confirmRegulatory}
+          onOpenWizard={() => setWizardOpen(true)}
+          onOpenPalette={() => setOverlay("palette")}
+          onOpenHelp={() => setOverlay("help")}
+          onSignOut={signOut}
+          onRetryConnection={() => supervisorRef.current?.retryNow()}
+        >
+          {/* Safety data must never fail silently, so these errors show in every area. */}
+          {(["approvals", "integrity"] as const).map((key) =>
+            panelLoads[key]?.error && !(key === "approvals" && route.view === "approvals") ? (
+              <ErrorState
+                key={key}
+                title={PANEL_LOAD_TITLES[key]}
+                detail={panelLoads[key]?.error}
+                onRetry={() => void load(key)}
+              />
+            ) : null
+          )}
+          {route.area === "activity" && route.view !== "improve" ? (
+            <ImproveBanner promotions={improvePromotions} />
+          ) : null}
+          <BotPage route={route}>{route.workspace ? null : renderView()}</BotPage>
+        </AppShell>
+        {wizardOpen ? (
+          <OnboardingWizard
+            client={clientRef.current}
+            settings={settings}
+            providers={providers}
+            presets={presets}
+            meta={meta}
+            sourceCount={sources.length}
+            initialStep={
+              // Later steps assume a saved provider.
+              setupProgress?.status === "skipped" && !needsProviderOnboarding(settings)
+                ? setupProgress.step
+                : 1
+            }
+            approvals={approvals}
+            responding={responding}
+            onSettings={(next) => setSettings(next)}
+            onSources={(next) => setSources(next)}
+            onApproval={respond}
+            onComplete={() => recordSetup(true, 4)}
+            onStartTask={startFirstTask}
+            onClose={closeWizard}
+          />
+        ) : null}
+        <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+        {/* Last, so it opens above any other dialog. */}
+        {overlay === "palette" ? (
+          <CommandPalette
+            commands={currentCommands()}
+            onClose={() => setOverlay(null)}
+            onRun={runCommand}
+          />
+        ) : null}
+        {overlay === "help" ? (
+          <ShortcutHelp modifier={MODIFIER} onClose={() => setOverlay(null)} />
+        ) : null}
+      </BotPlatformProvider>
       <ToastRegion toasts={toasts} onDismiss={dismiss} />
     </>
   );

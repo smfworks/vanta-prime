@@ -10,11 +10,7 @@ import {
   type BotWorkflowBinding,
 } from "@vanta-prime/agents";
 import { ScopedMemory, type MemoryEmbedder } from "@vanta-prime/memory";
-import {
-  CAPABILITY_KEYS,
-  type CapabilityKey,
-  type PolicyEngine,
-} from "@vanta-prime/policy";
+import { CAPABILITY_KEYS, type CapabilityKey, type PolicyEngine } from "@vanta-prime/policy";
 import { SkillRegistry, skillPermitted } from "@vanta-prime/skills";
 import {
   AgentRuntime,
@@ -23,14 +19,11 @@ import {
   type LlmProvider,
   type RuntimeConfig,
 } from "@vanta-prime/runtime";
-import {
-  WorkflowRunner,
-  WorkflowStore,
-  type WorkflowRunnerOptions,
-} from "@vanta-prime/workflows";
+import { WorkflowRunner, WorkflowStore, type WorkflowRunnerOptions } from "@vanta-prime/workflows";
 import { contextForProfile, peerWorkspaceRoots } from "./agentTurn.js";
 import { registerBotFileTools, registerMemoryTool } from "./tools.js";
 import { resolveBotScope, requiredString, mismatch } from "./botScope.js";
+import { BotSummary, page } from "./botSummary.js";
 import { BotRuns } from "./botRuns.js";
 import { BotAutomations } from "./botAutomations.js";
 
@@ -53,9 +46,18 @@ interface Services {
 export class BotResources {
   private memories = new Map<string, ScopedMemory>();
   private workflows = new Map<string, WorkflowRunner>();
-  private runs = new BotRuns();
+  readonly listeners = new Set<(id: string | null) => void>();
+  notify(id: string) {
+    for (const callback of this.listeners) callback(id);
+  }
+  private runs = new BotRuns((id, event) => {
+    if (event) this.summary.record(id, event);
+    this.notify(id);
+  });
+  readonly summary: BotSummary;
   private automation: BotAutomations;
   constructor(private services: Services) {
+    this.summary = new BotSummary(services.store, this.runs);
     this.automation = new BotAutomations(services.store, async (job, ancestry) => {
       const { action, botId } = job;
       if (action.kind === "workflow") {
@@ -83,16 +85,8 @@ export class BotResources {
     const root = this.ownerRoot(botId);
     let memory = this.memories.get(root);
     if (!memory) {
-      assertDirectPath(
-        this.services.store.workspaceRoot,
-        path.join(this.ownerRoot(botId), botId)
-      );
-      memory = new ScopedMemory(
-        root,
-        botId,
-        this.services.policy,
-        this.services.embedder
-      );
+      assertDirectPath(this.services.store.workspaceRoot, path.join(this.ownerRoot(botId), botId));
+      memory = new ScopedMemory(root, botId, this.services.policy, this.services.embedder);
       this.memories.set(root, memory);
     }
     return memory;
@@ -148,34 +142,49 @@ export class BotResources {
         peerWorkspaceRoots: peerWorkspaceRoots(store, botId),
       });
     };
-    const record = await this.runner(botId).run({
-      path: id,
-      inputs: { ...row.defaultInputs, ...inputs },
-      agentId: botId,
-      scope: {
-        botId,
-        workflowId: id,
-        root: agent.workspaceRoot,
-        bindingRevision: row.revision,
-        checkActive,
-        checkPath,
-        authorize: (key) => {
-          if (!this.allowed(botId, key)) throw new Error("Workflow permission denied");
-        },
-      },
-    });
-    this.automation.event(
+    const runner = this.runner(botId);
+    let record: Awaited<ReturnType<typeof runner.run>> | undefined;
+    let failure: unknown;
+    const tracking = this.runs.start(
       botId,
-      "workflow.completed",
-      record.runId,
-      { workflowId: id },
-      ancestry
+      randomUUID(),
+      randomUUID(),
+      async (_, signal) => {
+        try {
+          record = await runner.run({
+            path: id,
+            inputs: { ...row.defaultInputs, ...inputs },
+            agentId: botId,
+            scope: {
+              botId,
+              workflowId: id,
+              root: agent.workspaceRoot,
+              bindingRevision: row.revision,
+              checkActive: () => {
+                signal.throwIfAborted();
+                checkActive();
+              },
+              checkPath,
+              authorize: (key) => {
+                if (!this.allowed(botId, key)) throw new Error("Workflow permission denied");
+              },
+            },
+          });
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
+        if (record.state !== "completed") throw new Error("Workflow did not complete");
+      },
+      "workflow"
     );
+    await tracking.done;
+    if (!record) throw failure ?? new Error(tracking.reason ?? "Workflow unavailable");
+    this.automation.event(botId, "workflow.completed", record.runId, { workflowId: id }, ancestry);
     return record;
   }
   private send(botId: string, sessionId: string, p: Params, ancestry: string[] = []) {
-    const { store, policy, runtime, skills, integrity, registry, verifier } =
-      this.services;
+    const { store, policy, runtime, skills, integrity, registry, verifier } = this.services;
     resolveBotScope(store, botId);
     const memory = this.memory(botId);
     memory.ownership.require(sessionId);
@@ -220,19 +229,13 @@ export class BotResources {
           integrity();
           resolveBotScope(store, botId);
           if (store.bots.metadata(botId).revision !== snapshot.metadata.revision)
-            throw new BotError(
-              "BOT_REVISION_CONFLICT",
-              "Profile changed during execution."
-            );
+            throw new BotError("BOT_REVISION_CONFLICT", "Profile changed during execution.");
           signal.throwIfAborted();
         };
         const { temperature, contextLimit } = snapshot.metadata.modelSettings;
         agentContext.profile = {
           ...profile,
-          systemPrompt: [
-            profile.systemPrompt,
-            ...snapshot.metadata.persona.guardrails,
-          ].join("\n"),
+          systemPrompt: [profile.systemPrompt, ...snapshot.metadata.persona.guardrails].join("\n"),
         };
         let usedModel: string | undefined;
         const selected =
@@ -247,12 +250,7 @@ export class BotResources {
             return selected.complete({ ...req, temperature: temperature ?? req.temperature });
           },
         };
-        const model = botModelRouting(
-          agentContext,
-          botId,
-          runtime.getModel(),
-          provider.id
-        );
+        const model = botModelRouting(agentContext, botId, runtime.getModel(), provider.id);
         const local = new SkillRegistry(path.join(this.ownerRoot(botId), botId), policy);
         try {
           await local.reloadIndex();
@@ -262,14 +260,12 @@ export class BotResources {
               (skill) =>
                 store.bindings
                   .skills(botId)
-                  .some(
-                    (b) => b.enabled && b.skillId === skill.name && b.source === source
-                  ) && skillPermitted(skill, botId, (k) => this.allowed(botId, k))
+                  .some((b) => b.enabled && b.skillId === skill.name && b.source === source) &&
+                skillPermitted(skill, botId, (k) => this.allowed(botId, k))
             );
           const select = (name: string) =>
             scoped(
-              store.bindings.skills(botId).find((b) => b.skillId === name)?.source ??
-                "shared"
+              store.bindings.skills(botId).find((b) => b.skillId === name)?.source ?? "shared"
             );
           const effective = {
             listSummaries: () => [
@@ -307,10 +303,9 @@ export class BotResources {
             botId,
             agentContext,
             sessionId,
-            userPrompt: [
-              prompt,
-              ...context.map((c) => JSON.stringify({ attachment: c })),
-            ].join("\n"),
+            userPrompt: [prompt, ...context.map((c) => JSON.stringify({ attachment: c }))].join(
+              "\n"
+            ),
             signal,
             settings,
             onTextDelta: (delta) => events.emit("chat.delta", { delta }),
@@ -346,11 +341,25 @@ export class BotResources {
   }
   async handle(method: string, p: Params) {
     const { store, skills } = this.services;
+    if (method === "fleet.summary") return this.summary.fleet(p);
     const botId = requiredString(p.botId);
     store.bots.get(botId);
     if (p.agentId !== undefined && p.agentId !== botId) return mismatch();
-    if (method.startsWith("automations."))
-      return this.automation.handle(method, botId, p);
+    if (method === "botActivity.list") return page(this.summary.activity(botId), p.offset, p.limit);
+    if (method === "botActivity.read") {
+      let sessionId: string | undefined;
+      if (p.sessionId !== undefined) {
+        try {
+          sessionId = this.memory(botId).ownership.require(requiredString(p.sessionId)).sessionId;
+        } catch {
+          return mismatch();
+        }
+      }
+      const view = this.summary.read(botId, sessionId);
+      this.notify(botId);
+      return view;
+    }
+    if (method.startsWith("automations.")) return this.automation.handle(method, botId, p);
     const memory = this.memory(botId);
     const sessions = memory.ownership;
     const session = () => {
@@ -364,22 +373,16 @@ export class BotResources {
       if (method === "botSkills.list") return { bindings: store.bindings.skills(botId) };
       const id = requiredString(p.skillId);
       const source =
-        p.source ??
-        store.bindings.skills(botId).find((b) => b.skillId === id)?.source ??
-        "shared";
+        p.source ?? store.bindings.skills(botId).find((b) => b.skillId === id)?.source ?? "shared";
       if (source !== "shared" && source !== "local") return mismatch();
       if (method !== "botSkills.detach") {
         const local =
           source === "local"
-            ? new SkillRegistry(
-                path.join(this.ownerRoot(botId), botId),
-                this.services.policy
-              )
+            ? new SkillRegistry(path.join(this.ownerRoot(botId), botId), this.services.policy)
             : undefined;
         try {
           await local?.reloadIndex();
-          if (!(local ?? skills).listSummaries().some((s) => s.name === id))
-            return mismatch();
+          if (!(local ?? skills).listSummaries().some((s) => s.name === id)) return mismatch();
         } finally {
           local?.close();
         }
@@ -421,13 +424,7 @@ export class BotResources {
       }
       if (p.enabled !== undefined && typeof p.enabled !== "boolean")
         throw new Error("Invalid enabled");
-      return store.bindings.bind(
-        botId,
-        "workflow",
-        id,
-        p,
-        method === "botWorkflows.unbind"
-      );
+      return store.bindings.bind(botId, "workflow", id, p, method === "botWorkflows.unbind");
     }
     switch (method) {
       case "botSessions.branch": {
@@ -435,8 +432,7 @@ export class BotResources {
         const parent = session();
         const turns = await memory.readTranscript(parent.sessionId);
         const branch = sessions.create(parent.title, parent.sessionId);
-        for (const turn of turns)
-          await memory.appendTurn({ ...turn, sessionId: branch.sessionId });
+        for (const turn of turns) await memory.appendTurn({ ...turn, sessionId: branch.sessionId });
         return branch;
       }
       case "botSessions.create":
@@ -465,11 +461,7 @@ export class BotResources {
           sessions: sessions.list().length,
         };
       case "botContext.attach":
-        return sessions.attach(
-          session().sessionId,
-          "attachment",
-          requiredString(p.content)
-        );
+        return sessions.attach(session().sessionId, "attachment", requiredString(p.content));
       case "botAssets.get":
       case "botAssets.remove":
         try {
@@ -494,6 +486,7 @@ export class BotResources {
     }
   }
   async close() {
+    for (const listener of this.listeners) listener(null);
     this.automation.close();
     await this.runs.close();
     for (const runner of this.workflows.values()) runner.close();

@@ -1,3 +1,4 @@
+import { useBots } from "./bots/BotPlatformProvider.js";
 import { CONSOLE_AREAS, areaBadge, type AreaId, type NavCounts } from "../consoleNav.js";
 import { areaHref } from "../router.js";
 import { IconKeyboard } from "./icons.js";
@@ -20,12 +21,20 @@ export function LeftRail({
   onOpenHelp,
 }: AreaNavProps & { version: string; onOpenHelp: () => void }) {
   return (
-    <aside className="vp-scroll sticky top-0 hidden h-screen w-52 shrink-0 flex-col justify-between gap-6 overflow-y-auto border-r border-vp-border bg-vp-navigation px-3 py-4 lg:flex">
+    <aside
+      aria-label="Operator console"
+      className="vp-scroll sticky top-0 hidden h-screen w-52 shrink-0 flex-col justify-between gap-6 overflow-y-auto border-r border-vp-border bg-vp-navigation px-3 py-4 lg:flex"
+    >
       <div className="flex flex-col gap-6">
         <div className="flex items-center gap-2.5 px-2">
           <div aria-hidden="true" className="vp-mark h-7 w-7 rounded-full" />
           <span className="text-sm font-semibold text-vp-text">Vanta Prime</span>
         </div>
+        {useBots() && (
+          <a href="#/fleet" className="px-2 text-sm">
+            Fleet · Installation
+          </a>
+        )}
         <nav aria-label="Console areas" className="flex flex-col gap-1">
           {CONSOLE_AREAS.map((area) => {
             const selected = active === area.id;
@@ -77,7 +86,11 @@ export function LeftRail({
 }
 
 /** Mobile navigation. Only counts that need action are shown here. */
-export function BottomBar({ active, sessionId, counts }: AreaNavProps) {
+export function BottomBar({
+  active,
+  sessionId,
+  counts,
+}: Omit<AreaNavProps, "active"> & { active?: AreaId }) {
   return (
     <nav
       aria-label="Console areas"

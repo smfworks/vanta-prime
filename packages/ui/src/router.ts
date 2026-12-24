@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { areaById, viewById, type AreaId, type ViewId } from "./consoleNav.js";
 
+import { workspacePath, botHref, type Workspace } from "./botNavigation.js";
 export interface Route {
+  workspace?: Workspace;
   area: AreaId;
   view: ViewId;
   /** Only set for chat routes such as #/chat/<sessionId>. */
@@ -21,6 +23,8 @@ export function isRoutableSessionId(value: string): boolean {
 /** Unknown areas fall back to Chat; unknown views fall back to the area default. */
 export function parseRoute(hash: string): Route {
   const segments = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const workspace = workspacePath(segments, isRoutableSessionId);
+  if (workspace) return { ...HOME, workspace };
   // Agents moved from Library to Settings. Saved links to the old address still work.
   if (segments[0] === "library" && segments[1] === "agents") segments[0] = "settings";
   const area = areaById(segments[0] ?? "");
@@ -44,6 +48,8 @@ export function parseRoute(hash: string): Route {
 }
 
 export function formatRoute(route: Route): string {
+  const w = route.workspace;
+  if (w) return w.kind === "fleet" ? "#/fleet" : botHref(w.botId, w.tab, w.thread);
   if (route.area === "chat") {
     return route.sessionId ? `#/chat/${encodeURIComponent(route.sessionId)}` : "#/chat";
   }

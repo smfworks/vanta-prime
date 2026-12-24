@@ -6,6 +6,7 @@ import { formatRoute, type Route } from "../router.js";
 import type { ApprovalRecord } from "../types.js";
 import { ApprovalBanner } from "./ApprovalBanner.js";
 import { ConsoleHeader, PAGE_TITLE_ID } from "./ConsoleHeader.js";
+import { BotRail } from "./bots/BotRail.js";
 import { BottomBar, LeftRail } from "./LeftRail.js";
 import { viewIcon } from "./navIcons.js";
 import { Badge, Button } from "./primitives.js";
@@ -27,7 +28,7 @@ function moveAlongLinks(event: KeyboardEvent<HTMLElement>): void {
 
 /** Moves focus to the page title after a route change, but not on the first page. */
 function useTitleFocus(route: Route): void {
-  const page = `${route.area}/${route.view}`;
+  const page = JSON.stringify(route.workspace) + `${route.area}/${route.view}`;
   const shown = useRef(page);
   useLayoutEffect(() => {
     if (shown.current === page) return;
@@ -111,10 +112,13 @@ export function AppShell({
   const area = areaById(route.area)!;
   useTitleFocus(route);
   // Chat and Approvals show the full approval card, so they skip the banner.
-  const showsApprovalCard = route.area === "chat" || route.view === "approvals";
+  const showsApprovalCard =
+    (!route.workspace && route.area === "chat") || route.view === "approvals";
 
   return (
-    <div className={`flex bg-vp-void text-vp-text ${route.area === "chat" ? "h-full overflow-hidden" : "min-h-full"}`}>
+    <div
+      className={`flex bg-vp-void text-vp-text ${route.area === "chat" ? "h-full overflow-hidden" : "min-h-full"}`}
+    >
       <a
         href="#workspace"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-vp-elevated focus:p-3"
@@ -131,18 +135,29 @@ export function AppShell({
           ? `${counts.approvals} approval${counts.approvals === 1 ? "" : "s"} waiting`
           : ""}
       </p>
-      <LeftRail
-        active={route.area}
-        sessionId={sessionId}
-        counts={counts}
-        version={version}
-        onOpenHelp={onOpenHelp}
-      />
+      <BotRail />
+      {!route.workspace && (
+        <LeftRail
+          active={route.area}
+          sessionId={sessionId}
+          counts={counts}
+          version={version}
+          onOpenHelp={onOpenHelp}
+        />
+      )}
       <div className="flex min-w-0 flex-1 flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-0">
-        <div className={`sticky top-0 z-30 ${route.area === "chat" ? "flex max-h-[35%] shrink-0 flex-col [&>div]:overflow-auto [&>header]:shrink-0" : ""}`}>
+        <div
+          className={`sticky top-0 z-30 ${route.area === "chat" ? "flex max-h-[35%] shrink-0 flex-col [&>div]:overflow-auto [&>header]:shrink-0" : ""}`}
+        >
           {integrityBanner}
           <ConsoleHeader
-            title={area.label}
+            title={
+              route.workspace?.kind === "fleet"
+                ? "Fleet"
+                : route.workspace
+                  ? "Workspace"
+                  : area.label
+            }
             view={area.views.length > 1 ? (viewById(area.id, route.view)?.label ?? null) : null}
             modifier={modifier}
             phase={connection.phase}
@@ -204,7 +219,13 @@ export function AppShell({
         <main
           id="workspace"
           tabIndex={-1}
-          data-route={`${route.area}/${route.view}`}
+          data-route={
+            route.workspace?.kind === "fleet"
+              ? "fleet"
+              : route.workspace?.kind === "bot"
+                ? "bots/" + route.workspace.tab
+                : `${route.area}/${route.view}`
+          }
           className={`mx-auto w-full min-w-0 max-w-[1400px] flex-1 px-2 sm:px-6 ${
             route.area === "chat"
               ? "flex min-h-0 flex-col gap-2 overflow-auto py-2 sm:py-4"
@@ -214,7 +235,11 @@ export function AppShell({
           {children}
         </main>
       </div>
-      <BottomBar active={route.area} sessionId={sessionId} counts={counts} />
+      <BottomBar
+        active={route.workspace ? undefined : route.area}
+        sessionId={sessionId}
+        counts={counts}
+      />
     </div>
   );
 }

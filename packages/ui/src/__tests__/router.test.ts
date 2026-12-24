@@ -59,3 +59,8 @@ describe("hash router", () => {
     expect(areaHref("library", "sess_1")).toBe("#/library/sources");
   });
 });
+
+it("round trips fleet and workspace hashes", () => {
+  for (const h of ["#/fleet", "#/bots/alpha", "#/bots/alpha/memory", "#/bots/alpha/chat/one"])
+    expect(formatRoute(parseRoute(h))).toBe(h);
+});

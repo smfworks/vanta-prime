@@ -18,7 +18,9 @@ export interface SessionSearchHit {
 }
 
 /** The gateway uses the id as a title when a session has no user message. */
-export function sessionTitle(session: SessionSummary | undefined): string {
+export function sessionTitle(
+  session: Pick<SessionSummary, "sessionId" | "title"> | undefined
+): string {
   if (!session?.title || session.title === session.sessionId) return "Untitled session";
   // Image metadata follows the message text and may be cut short.
   return session.title.replace(/\s*\[image mimeType=.*$/s, "") || "Image";

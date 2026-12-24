@@ -19,3 +19,13 @@ export function persistSessionId(sessionId: string): void {
     // ignore
   }
 }
+
+export function botPreference(base: string, id: string, value?: string) {
+  try {
+    const key = JSON.stringify(["vp.bot", base, id]);
+    if (value !== undefined) localStorage.setItem(key, value);
+    return localStorage.getItem(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -240,6 +240,9 @@ export type BotDiscovery =
   | { state: "unavailable"; previous?: BotCapabilities }
   | { state: "available"; capabilities: BotCapabilities };
 export type BotMethod =
+  | "fleet.summary"
+  | "botActivity.list"
+  | "botActivity.read"
   | "bots.list"
   | "bots.get"
   | "bots.create"

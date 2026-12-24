@@ -74,3 +74,9 @@ describe("console navigation", () => {
     expect(viewBadge("audit", counts)).toBeNull();
   });
 });
+
+import { botTabs } from "../consoleNav.js";
+it("separates workspace tabs from installation settings", () => {
+  expect(botTabs).toContain("activity");
+  expect(botTabs).not.toContain("settings");
+});

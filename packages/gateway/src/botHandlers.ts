@@ -4,6 +4,10 @@ import { BotError, AgentIdSchema, type BotRegistry } from "@vanta-prime/agents";
 import type { BotMethod } from "./botApi.js";
 
 export function botHandlers(bots: BotRegistry, resources?: BotResources) {
+  function publish<T extends { metadata: { botId: string } }>(profile: T, created = false) {
+    resources?.notify(created ? "" : profile.metadata.botId);
+    return profile;
+  }
   const profiles = {
     "bots.list": (p) => {
       if (
@@ -15,12 +19,12 @@ export function botHandlers(bots: BotRegistry, resources?: BotResources) {
       return { bots: bots.list(p.includeArchived) };
     },
     "bots.get": (p) => bots.get(AgentIdSchema.parse(p.botId)),
-    "bots.create": (p) => bots.create(p),
-    "bots.update": (p) => bots.update(p),
-    "bots.pause": (p) => bots.transition("pause", p),
-    "bots.resume": (p) => bots.transition("resume", p),
-    "bots.archive": (p) => bots.transition("archive", p),
-    "bots.restore": (p) => bots.transition("restore", p),
+    "bots.create": (p) => publish(bots.create(p), true),
+    "bots.update": (p) => publish(bots.update(p)),
+    "bots.pause": (p) => publish(bots.transition("pause", p)),
+    "bots.resume": (p) => publish(bots.transition("resume", p)),
+    "bots.archive": (p) => publish(bots.transition("archive", p)),
+    "bots.restore": (p) => publish(bots.transition("restore", p)),
   } satisfies Record<BotMethod, (params: Record<string, unknown>) => unknown>;
   return {
     ...profiles,

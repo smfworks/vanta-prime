@@ -18,6 +18,9 @@ export const botCapabilities = {
 };
 
 export const executionMethods = [
+  "fleet.summary",
+  "botActivity.list",
+  "botActivity.read",
   "botSkills.list",
   "botSkills.attach",
   "botSkills.update",

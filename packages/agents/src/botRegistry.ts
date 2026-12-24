@@ -45,6 +45,21 @@ export class BotRegistry {
     }))();
   }
 
+  page(offset: number, limit: number) {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .prepare(
+          "SELECT bot_id FROM bot_metadata WHERE bot_id <> 'cron' ORDER BY bot_id LIMIT ? OFFSET ?"
+        )
+        .all(limit, offset) as { bot_id: string }[];
+      const total = this.db
+        .prepare("SELECT count(*) FROM bot_metadata WHERE bot_id <> 'cron'")
+        .pluck()
+        .get() as number;
+      return { items: rows.map((row) => this.get(row.bot_id)), total };
+    })();
+  }
+
   list(includeArchived = false): BotProfile[] {
     return this.db.transaction(() =>
       this.store

@@ -7,10 +7,8 @@ export class BotClient {
   constructor(
     private base: string,
     private token: string,
-    private transport: (url: string, init: RequestInit) => Promise<Response> = (
-      url,
-      init
-    ) => fetch(url, init)
+    private transport: (url: string, init: RequestInit) => Promise<Response> = (url, init) =>
+      fetch(url, init)
   ) {}
 
   private request(path: string, body?: string) {
@@ -26,6 +24,21 @@ export class BotClient {
     });
   }
 
+  async subscribe(ids: string[], signal: AbortSignal, changed: () => void) {
+    const query = new URLSearchParams(ids.map((id) => ["botId", id]));
+    const response = await this.transport(
+      this.base.replace(/\/$/, "") + "/api/bots/v1/events?" + query,
+      { signal, redirect: "error", headers: { Authorization: "Bearer " + this.token } }
+    );
+    if (
+      !response.ok ||
+      !response.body ||
+      !response.headers.get("content-type")?.includes("text/event-stream")
+    )
+      throw Error("Stream unavailable");
+    const reader = response.body.getReader();
+    while (!(await reader.read()).done) changed();
+  }
   async discover(execution = false) {
     const last = this.discovery;
     const previous =
@@ -40,14 +53,10 @@ export class BotClient {
     ));
   }
 
-  async call<T = unknown>(
-    method: BotMethod,
-    params: Record<string, unknown> = {}
-  ): Promise<T> {
+  async call<T = unknown>(method: BotMethod, params: Record<string, unknown> = {}): Promise<T> {
     const state =
       this.discovery.state === "available" &&
-      (method.startsWith("bots.") ||
-        this.discovery.capabilities.methods?.includes(method))
+      (method.startsWith("bots.") || this.discovery.capabilities.methods?.includes(method))
         ? this.discovery
         : await this.discover(!method.startsWith("bots."));
     if (
@@ -61,10 +70,7 @@ export class BotClient {
     const response = await this.request("rpc", JSON.stringify({ id: 1, method, params }));
     const data = await response.json();
     if (!response.ok || data.error)
-      throw Object.assign(
-        new Error(data.error?.message ?? "Bot request failed."),
-        data.error
-      );
+      throw Object.assign(new Error(data.error?.message ?? "Bot request failed."), data.error);
     return data.result as T;
   }
 }

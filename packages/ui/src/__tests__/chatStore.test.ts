@@ -446,3 +446,15 @@ describe("verification", () => {
     expect(sessionChat(state, "a").turns[0]!.verifications).toHaveLength(1);
   });
 });
+
+import { threadKey } from "../chatStore.js";
+it("isolates new and existing conversation drafts", () => {
+  expect(
+    new Set([
+      threadKey("alpha"),
+      threadKey("beta"),
+      threadKey("alpha", "1"),
+      threadKey("beta", "1"),
+    ]).size
+  ).toBe(4);
+});
