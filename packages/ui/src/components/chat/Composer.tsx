@@ -41,6 +41,7 @@ function isDialogOpen(): boolean {
 
 /** Render with the session id as key, so nothing typed can cross sessions. */
 export function Composer({
+  scoped = false,
   draft,
   failedSend,
   online,
@@ -56,6 +57,7 @@ export function Composer({
   onStop,
   onDismissFailure,
 }: {
+  scoped?: boolean;
   draft: PromptInput;
   failedSend?: FailedSend;
   online: boolean;
@@ -79,8 +81,7 @@ export function Composer({
   const [imageError, setImageError] = useState("");
   const hintId = useId();
   const canStop = running && online && !stopping;
-  const canSend =
-    online && !sending && (draft.text.trim().length > 0 || draft.images.length > 0);
+  const canSend = online && !sending && (draft.text.trim().length > 0 || draft.images.length > 0);
 
   useLayoutEffect(() => {
     const node = box.current;
@@ -118,6 +119,10 @@ export function Composer({
     const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
     if (files.length === 0) return;
     event.preventDefault();
+    if (scoped) {
+      setImageError("Image paste is unavailable for bot conversations.");
+      return;
+    }
     setImageError("");
     try {
       const added = await Promise.all(files.map(readImage));

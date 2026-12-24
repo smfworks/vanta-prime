@@ -166,3 +166,14 @@ export function viewBadge(id: ViewId, counts: NavCounts): NavBadge | null {
   if (id === "capabilities") return areaBadge("settings", counts);
   return null;
 }
+
+export const botTabs = [
+  "overview",
+  "chat",
+  "skills",
+  "automations",
+  "workflows",
+  "memory",
+  "activity",
+] as const;
+export type BotTab = (typeof botTabs)[number];

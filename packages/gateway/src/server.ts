@@ -1207,6 +1207,33 @@ export async function createGateway(
         return;
       }
       if (botRequest) {
+        if (req.method === "GET" && req.url?.startsWith("/api/bots/v1/events?")) {
+          const ids = new Set(new URLSearchParams(req.url.split("?")[1]).getAll("botId"));
+          try {
+            assertIntegrityReady("botActivity.list");
+            for (const id of ids) agentStore.bots.get(id);
+          } catch {
+            writeJson(res, 400, { error: "Invalid subscription" }, cors);
+            return;
+          }
+          res.writeHead(200, {
+            ...cors,
+            "content-type": "text/event-stream",
+            "cache-control": "no-store",
+          });
+          res.write(": ready\n\n");
+          const notify = (id: string | null) => {
+            if (id === null) {
+              res.end();
+              return;
+            }
+            if ((!id || ids.has(id)) && !res.write("data: " + JSON.stringify(id) + "\n\n"))
+              res.end();
+          };
+          botResources.listeners.add(notify);
+          res.on("close", () => botResources.listeners.delete(notify));
+          return;
+        }
         void handleBotHttp(req, extension, assertIntegrityReady, (status, body) => writeJson(res, status, body, cors));
         return;
       }

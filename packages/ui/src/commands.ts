@@ -273,3 +273,9 @@ export const LIST_ITEMS: Partial<Record<ViewId, string>> = {
 export function modifierLabel(platform: string): string {
   return /mac|iphone|ipad/i.test(platform) ? "⌘" : "Ctrl";
 }
+
+export function switchBotsKey(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">
+) {
+  return (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "b";
+}

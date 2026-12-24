@@ -31,6 +31,7 @@ export function ConnectionBadge({ phase }: { phase: ConnectionPhase }) {
 }
 
 /** Route changes move focus here, so screen readers announce the new page. */
+import { BotChip } from "./bots/BotSwitcher.js";
 export const PAGE_TITLE_ID = "page-title";
 
 export function ConsoleHeader({
@@ -61,7 +62,7 @@ export function ConsoleHeader({
   return (
     <header className="border-b border-vp-border bg-vp-surface">
       <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <h1
             id={PAGE_TITLE_ID}
             tabIndex={-1}
@@ -70,6 +71,7 @@ export function ConsoleHeader({
             {title}
             {view ? <span className="sr-only">: {view}</span> : null}
           </h1>
+          <BotChip />
           <ConnectionBadge phase={phase} />
         </div>
         <div className="flex shrink-0 items-center gap-2">

@@ -122,3 +122,28 @@ export function consoleCommands(context: ConsoleCommandContext): Command[] {
     })),
   ];
 }
+
+import { botHref } from "./botNavigation.js";
+import type { Bot } from "./botStore.js";
+export function botCommands(bots: Bot[]): Command[] {
+  return [
+    {
+      id: "fleet",
+      group: "Go to",
+      label: "Fleet",
+      run: () => {
+        location.hash = "#/fleet";
+      },
+    },
+    ...bots.map((b): Command => ({
+      id: "bot-" + b.botId,
+      group: "Go to",
+      label: "Switch to " + b.name,
+      hint: b.botId,
+      keywords: b.identity.role,
+      run: () => {
+        location.hash = botHref(b.botId, "chat");
+      },
+    })),
+  ];
+}

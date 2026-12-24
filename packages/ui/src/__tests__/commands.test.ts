@@ -473,3 +473,10 @@ describe("agents and signed skills", () => {
     expect(explainImportProblem("disk is full")).toMatchObject({ help: "disk is full", code: "" });
   });
 });
+
+import { switchBotsKey } from "../commands.js";
+it("requires the bot switcher modifiers", () => {
+  const event = { ctrlKey: true, shiftKey: true, metaKey: false, key: "B", altKey: false };
+  expect(switchBotsKey(event)).toBe(true);
+  expect(switchBotsKey({ ...event, shiftKey: false })).toBe(false);
+});

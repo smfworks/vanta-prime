@@ -307,3 +307,36 @@ export function ChatView({
     </div>
   );
 }
+
+export function ScopedTranscript({
+  turns,
+  name,
+  stream,
+}: {
+  turns: { role: string; content: string }[];
+  name: string;
+  stream: string;
+}) {
+  const end = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest" });
+  }, [turns.length, stream]);
+  return (
+    <div
+      role="log"
+      aria-label="Conversation"
+      className="vp-scroll min-h-24 flex-1 space-y-4 overflow-auto py-4 [overflow-wrap:anywhere]"
+    >
+      {turns.map((turn, i) => (
+        <div key={i} className="whitespace-pre-wrap rounded-lg bg-vp-surface p-4">
+          <strong className="mb-2 block text-sm">
+            {turn.role === "assistant" ? name : turn.role === "user" ? "You" : "Tool"}
+          </strong>
+          <p>{turn.content}</p>
+        </div>
+      ))}
+      {stream && <p className="whitespace-pre-wrap">{stream}</p>}
+      <div ref={end} />
+    </div>
+  );
+}

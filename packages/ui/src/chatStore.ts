@@ -813,3 +813,7 @@ export function turnVerdict(
   }
   return worst;
 }
+
+export function threadKey(botId: string, sessionId?: string) {
+  return JSON.stringify([botId, sessionId]);
+}

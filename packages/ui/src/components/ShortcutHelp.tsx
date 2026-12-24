@@ -1,3 +1,4 @@
+import { useBots } from "./bots/BotPlatformProvider.js";
 import { shortcutHelp } from "../commands.js";
 import { Button } from "./primitives.js";
 import { Dialog } from "./ui/Dialog.js";
@@ -6,6 +7,7 @@ import { Kbd } from "./ui/Kbd.js";
 export function ShortcutHelp({ modifier, onClose }: { modifier: string; onClose: () => void }) {
   return (
     <Dialog title="Keyboard shortcuts" size="lg" onClose={onClose}>
+      {useBots() && <p>Switch bot · {modifier}+Shift+B</p>}
       <p className="mt-1 text-sm text-vp-muted">
         Single keys do nothing while you type or while a dialog is open.
       </p>

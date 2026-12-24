@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useBots } from "./bots/BotPlatformProvider.js";
+import { botCommands } from "../consoleCommands.js";
 import { filterCommands, type Command } from "../commands.js";
 import { IconSearch } from "./icons.js";
 import { Badge } from "./primitives.js";
@@ -26,7 +28,11 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   useModalDialog(dialog);
 
-  const sections = useMemo(() => filterCommands(commands, query), [commands, query]);
+  const bots = useBots()?.bots;
+  const sections = useMemo(
+    () => filterCommands(bots ? [...commands, ...botCommands(bots)] : commands, query),
+    [commands, query, bots]
+  );
   const found = sections.flatMap((section) => section.commands);
   // The list can shrink while the palette is open, for example when a chat is removed.
   const index = Math.min(active, found.length - 1);

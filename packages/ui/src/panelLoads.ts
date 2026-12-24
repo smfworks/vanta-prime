@@ -33,3 +33,11 @@ export interface PanelLoadState {
 }
 
 export type PanelLoads = Partial<Record<PanelLoadKey, PanelLoadState>>;
+
+export const botPanels = {
+  skills: "botSkills.list",
+  automations: "automations.list",
+  workflows: "botWorkflows.list",
+  memory: "botContext.summary",
+  activity: "botActivity.list",
+} as const;
