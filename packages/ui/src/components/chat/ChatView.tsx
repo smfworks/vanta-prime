@@ -1,9 +1,10 @@
+import { WorkspaceLayout } from "../WorkspaceLayout.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { runningTurn, type PromptInput, type SessionChat } from "../../chatStore.js";
 import { SUGGESTIONS } from "../../chatFormat.js";
 import type { ApprovalRecord, SettingsShape } from "../../types.js";
 import { IconFolder, IconSliders } from "../icons.js";
-import { Button, EmptyState } from "../primitives.js";
+import { Button, EmptyState, ProgressRing } from "../primitives.js";
 import { Composer, type AgentOption } from "./Composer.js";
 import { Inspector, type InspectorTab, type StepSelection } from "./Inspector.js";
 import { MessageTurn } from "./MessageTurn.js";
@@ -143,7 +144,7 @@ export function ChatView({
   useEffect(() => {
     if (!sessionsOpen && !inspectorOpen) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (sessionsOpen) setSessionsOpen(false);
       else setInspectorOpen(false);
     };
@@ -171,13 +172,12 @@ export function ChatView({
   );
 
   return (
-    <div className="flex h-[calc(100dvh-10rem)] min-h-[26rem] flex-col gap-3 lg:h-[calc(100dvh-6.5rem)]">
-      {notice}
-      <div
-        className={`grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-5 lg:grid-cols-[16rem_minmax(0,1fr)] ${
-          inspectorOpen ? "xl:grid-cols-[14rem_minmax(0,1fr)_19rem]" : ""
-        }`}
-      >
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="max-h-[25%] overflow-auto empty:hidden">{notice}</div>
+      <WorkspaceLayout close={() => setInspectorOpen(false)} inspector={inspectorOpen ? (
+        <Inspector turns={turns} tab={tab} selection={selection} onTab={setTab}
+          onClose={() => setInspectorOpen(false)} />
+      ) : null}>
         {/* One instance: a sidebar on wide screens, a drawer on narrow ones. */}
         <div
           role={sessionsOpen ? "dialog" : undefined}
@@ -204,7 +204,7 @@ export function ChatView({
         <section
           id="stream"
           aria-label="Conversation"
-          className="vp-panel relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px]"
+          className="vp-panel relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--vp-card-radius)]"
         >
           <div className="flex shrink-0 items-center gap-2 border-b border-vp-border px-3 py-2 sm:px-5">
             <span className="lg:hidden">
@@ -260,7 +260,7 @@ export function ChatView({
                 ))}
                 {turns.length === 0 ? (
                   loading ? (
-                    <p className="text-sm text-vp-muted">Loading conversation…</p>
+                    <p className="flex items-center gap-2 text-sm text-vp-muted"><ProgressRing label="Loading" />Loading conversation…</p>
                   ) : (
                     <StarterSuggestions
                       settings={settings}
@@ -303,18 +303,7 @@ export function ChatView({
           />
         </section>
 
-        {inspectorOpen ? (
-          <div className="fixed inset-y-0 right-0 z-40 w-[min(22rem,92vw)] bg-vp-surface xl:static xl:z-auto xl:min-h-0 xl:w-auto">
-            <Inspector
-              turns={turns}
-              tab={tab}
-              selection={selection}
-              onTab={setTab}
-              onClose={() => setInspectorOpen(false)}
-            />
-          </div>
-        ) : null}
-      </div>
+      </WorkspaceLayout>
     </div>
   );
 }

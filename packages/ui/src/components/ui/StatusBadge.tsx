@@ -12,5 +12,6 @@ const TONES: Record<StatusTone, Tone> = {
 
 /** A gateway status, written out in words. */
 export function StatusBadge({ status, tone }: { status: string; tone: StatusTone }) {
-  return <Badge tone={TONES[tone]}>{status.replaceAll("_", " ")}</Badge>;
+  const label = status.replaceAll("_", " ");
+  return <Badge tone={TONES[tone]}><bdi>{label}</bdi></Badge>;
 }

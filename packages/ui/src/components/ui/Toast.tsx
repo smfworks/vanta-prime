@@ -64,7 +64,7 @@ export function ToastRegion({
   return (
     <section
       aria-label="Notifications"
-      className="pointer-events-none fixed bottom-20 right-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2 lg:bottom-4"
+      className="pointer-events-none fixed top-16 right-4 z-[60] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2 lg:top-auto lg:bottom-4"
     >
       {toasts.map((toast) => (
         <div

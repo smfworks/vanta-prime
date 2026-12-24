@@ -1,3 +1,4 @@
+import { surfaceRoles } from "../theme.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +37,7 @@ function contrast(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const SURFACES = ["bg", "surface", "raised", "fill"];
+const SURFACES = surfaceRoles;
 const TEXT = ["text", "text-secondary"];
 const TONES = ["accent", "neutral", "active", "success", "attention", "danger"];
 
@@ -49,6 +50,14 @@ describe.each([
     expect(theme[name], name).toBeDefined();
     return rgb(theme[name]!);
   };
+
+  it("distinguishes controls and keyboard focus across all layers", () => {
+    for (const layer of SURFACES) {
+      for (const role of ["focus", "boundary"]) {
+        expect(contrast(color(role), color(layer)), role).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
 
   it("passes WCAG AA for text and status tones on every surface", () => {
     for (const surface of SURFACES) {

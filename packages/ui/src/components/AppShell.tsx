@@ -114,7 +114,17 @@ export function AppShell({
   const showsApprovalCard = route.area === "chat" || route.view === "approvals";
 
   return (
-    <div className="flex min-h-dvh bg-vp-void text-vp-text">
+    <div className={`flex bg-vp-void text-vp-text ${route.area === "chat" ? "h-full overflow-hidden" : "min-h-full"}`}>
+      <a
+        href="#workspace"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-vp-elevated focus:p-3"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("workspace")?.focus();
+        }}
+      >
+        Skip to workspace
+      </a>
       {/* Always mounted, because screen readers only announce changes to a known region. */}
       <p role="status" className="sr-only">
         {counts.approvals > 0
@@ -128,8 +138,8 @@ export function AppShell({
         version={version}
         onOpenHelp={onOpenHelp}
       />
-      <div className="flex min-w-0 flex-1 flex-col pb-16 lg:pb-0">
-        <div className="sticky top-0 z-30">
+      <div className="flex min-w-0 flex-1 flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-0">
+        <div className={`sticky top-0 z-30 ${route.area === "chat" ? "flex max-h-[35%] shrink-0 flex-col [&>div]:overflow-auto [&>header]:shrink-0" : ""}`}>
           {integrityBanner}
           <ConsoleHeader
             title={area.label}
@@ -192,8 +202,14 @@ export function AppShell({
         ) : null}
 
         <main
+          id="workspace"
+          tabIndex={-1}
           data-route={`${route.area}/${route.view}`}
-          className="mx-auto w-full max-w-[1400px] flex-1 space-y-5 px-4 py-5 sm:px-6"
+          className={`mx-auto w-full min-w-0 max-w-[1400px] flex-1 px-2 sm:px-6 ${
+            route.area === "chat"
+              ? "flex min-h-0 flex-col gap-2 overflow-auto py-2 sm:py-4"
+              : "space-y-5 overflow-x-auto py-5"
+          }`}
         >
           {children}
         </main>

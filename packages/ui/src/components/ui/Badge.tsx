@@ -34,7 +34,7 @@ export function Badge({
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${TONE_STYLES[tone]}`}
+      className={`inline-flex items-center gap-1 rounded-md tabular-nums wrap-anywhere border px-2 py-0.5 text-xs font-medium ${TONE_STYLES[tone]}`}
     >
       {icon}
       {children}

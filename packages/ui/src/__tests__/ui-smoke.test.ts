@@ -97,6 +97,19 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
 
     const pending = page.locator("#stream [data-approval]");
     await pending.waitFor({ state: "visible", timeout: 10000 });
+    expect(await page.locator("#chat-message").evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    })).toBe(true);
+    const currentRoute = new URL(page.url()).hash.slice(2);
+    await page.getByRole("button", { name: "New session" }).click();
+    await page.locator("#approval-banner").waitFor({ state: "visible" });
+    expect(await page.locator("#chat-message").evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    })).toBe(true);
+    await gotoRoute(page, currentRoute);
+    await pending.waitFor({ state: "visible" });
     const pendingText = await pending.innerText();
     expect(pendingText).toContain("The agent wants to read notes.txt.");
     expect(pendingText).toContain("fs_read");
