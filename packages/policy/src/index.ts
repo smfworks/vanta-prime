@@ -10,3 +10,4 @@ export * from "./regulatory.js";
 export * from "./settingsAudit.js";
 export * from "./origin.js";
 export * from "./selfModify.js";
+export * from "./effectiveBotPolicy.js";

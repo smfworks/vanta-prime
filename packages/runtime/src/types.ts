@@ -145,3 +145,8 @@ export interface LlmProvider {
   readonly id: string;
   complete(req: LlmCompletionRequest): Promise<LlmCompletionResponse>;
 }
+export interface BotTurnIdentity {
+  botId: string;
+  sessionId: string;
+  runId: string;
+}

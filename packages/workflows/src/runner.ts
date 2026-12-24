@@ -1,13 +1,11 @@
+import { randomUUID } from "node:crypto";
+import type { WorkflowScope } from "./workflowBindings.js";
 import {
   type AuditLog,
   type CapabilityKey,
   type PolicyEngine,
 } from "@vanta-prime/policy";
-import {
-  Verifier,
-  createProposal,
-  type SnapshotStore,
-} from "@vanta-prime/verify";
+import { Verifier, createProposal, type SnapshotStore } from "@vanta-prime/verify";
 import type { VcsService } from "@vanta-prime/vcs";
 import { sha256Canonical, newWorkflowRunId } from "./canonical.js";
 import { discoverWorkflows, readWorkflowFile } from "./discover.js";
@@ -51,6 +49,7 @@ export interface WorkflowApprovalRequest {
 }
 
 export interface WorkflowRunnerOptions {
+  checkPath?: (target: string) => void;
   workspaceRoot: string;
   policy: PolicyEngine;
   audit: AuditLog;
@@ -65,6 +64,7 @@ export interface WorkflowRunnerOptions {
 }
 
 export interface WorkflowRunRequest {
+  scope?: WorkflowScope;
   path: string;
   inputs?: Record<string, unknown>;
   sessionId?: string;
@@ -125,7 +125,25 @@ export class WorkflowRunner {
   private readonly now: () => number;
   private readonly inflight = new Map<string, AbortController>();
 
+  private readonly checkPath?: WorkflowRunnerOptions["checkPath"];
+  private progress(record: WorkflowRunRecord, type: string, payload: object = {}) {
+    if (!record.botId) return;
+    const events = (record.events ??= []);
+    events.push({
+      version: 1,
+      eventId: randomUUID(),
+      sequence: (events.at(-1)?.sequence ?? 0) + 1,
+      timestamp: new Date(this.now()).toISOString(),
+      botId: record.botId,
+      runId: record.runId,
+      type,
+      payload,
+    });
+    if (events.length > 256) events.shift();
+    this.store.save(record);
+  }
   constructor(options: WorkflowRunnerOptions) {
+    this.checkPath = options.checkPath;
     this.workspaceRoot = options.workspaceRoot;
     this.policy = options.policy;
     this.audit = options.audit;
@@ -207,6 +225,13 @@ export class WorkflowRunner {
       );
     }
 
+    if (
+      request.scope &&
+      (request.scope.workflowId !== request.path ||
+        request.agentId !== request.scope.botId)
+    )
+      throw new Error("Workflow scope mismatch");
+    this.checkPath?.(request.path);
     const file = readWorkflowFile(this.workspaceRoot, request.path);
     if (!file.ok) {
       throw new WorkflowError("INVALID_SPEC", file.message);
@@ -238,6 +263,9 @@ export class WorkflowRunner {
     const runId = newWorkflowRunId();
     const startedAtMs = this.now();
     const record: WorkflowRunRecord = {
+      botId: request.scope?.botId,
+      workflowId: request.scope?.workflowId,
+      bindingRevision: request.scope?.bindingRevision,
       runId,
       path: file.relativePath,
       workflowName: validated.workflow.name,
@@ -274,8 +302,10 @@ export class WorkflowRunner {
 
     let worktreeCreated = false;
     try {
-      let executionRoot = this.workspaceRoot;
+      let executionRoot = request.scope?.root ?? this.workspaceRoot;
+      this.progress(record, "workflow.started");
       if (validated.workflow.worktree === true) {
+        if (request.scope) throw new Error("Scoped worktrees unavailable");
         if (!this.vcs) {
           throw new WorkflowError(
             "INVALID_SPEC",
@@ -291,6 +321,7 @@ export class WorkflowRunner {
         executionRoot = worktree.path;
       }
       await this.execute(record, validated.workflow, {
+        scope: request.scope,
         sessionId,
         agentId,
         startedAtMs,
@@ -329,6 +360,7 @@ export class WorkflowRunner {
           // Best-effort teardown after completion, cancellation, or failure.
         }
       }
+      this.progress(record, "workflow." + record.state);
       this.inflight.delete(runId);
     }
 
@@ -339,6 +371,7 @@ export class WorkflowRunner {
     record: WorkflowRunRecord,
     workflow: WorkflowSpec,
     ctx: {
+      scope?: WorkflowScope;
       sessionId: string;
       agentId: string;
       startedAtMs: number;
@@ -372,12 +405,16 @@ export class WorkflowRunner {
             steps: interpolationSteps,
           });
           stepRecord.inputs = resolvedInputs;
+          ctx.scope?.checkActive();
+          this.progress(record, "workflow.stepStarted", { stepId: step.id });
+          for (const key of stepCapabilities(step)) ctx.scope?.authorize(key);
           await this.authorizeStep(step, resolvedInputs, record.runId, ctx);
           const handler = this.handlers[step.kind];
           if (!handler) {
             throw new Error(`No handler registered for step kind '${step.kind}'.`);
           }
           const handled = await handler({
+            checkPath: ctx.scope?.checkPath ?? this.checkPath,
             kind: step.kind,
             inputs: resolvedInputs,
             workflowInputs: record.inputs,
@@ -391,6 +428,7 @@ export class WorkflowRunner {
             audit: this.audit,
             signal: ctx.signal,
           });
+          ctx.signal.throwIfAborted();
           record.tokensUsed += Math.max(0, Math.trunc(handled.tokensUsed ?? 0));
           this.assertBudget(record, ctx.startedAtMs, index + 1);
 
@@ -433,6 +471,7 @@ export class WorkflowRunner {
               evidenceSha256: verification.evidenceSha256,
             });
             stepRecord.status = "passed";
+            this.progress(record, "workflow.stepCompleted", { stepId: step.id });
             priorOutputs[step.id] = output;
             interpolationSteps[step.id] = { outputs: output };
             passed = true;
@@ -486,7 +525,11 @@ export class WorkflowRunner {
       steps: interpolationSteps,
     });
     if (workflow.outputs.schema !== undefined) {
-      const schemaIssues = validateAgainstJsonSchema(outputs, workflow.outputs.schema, "outputs");
+      const schemaIssues = validateAgainstJsonSchema(
+        outputs,
+        workflow.outputs.schema,
+        "outputs"
+      );
       if (schemaIssues.length > 0) {
         throw new WorkflowError(
           "VERIFY_FAIL",
@@ -548,6 +591,7 @@ export class WorkflowRunner {
       receiptHash: sha256Canonical(receiptBody),
     };
 
+    ctx.signal.throwIfAborted();
     record.outputs = outputs;
     record.outputHash = outputHash;
     record.receipt = receipt;
@@ -628,7 +672,10 @@ export class WorkflowRunner {
     output: unknown,
     runId: string,
     ctx: { sessionId: string; agentId: string; signal: AbortSignal },
-    interpolation: { inputs: Record<string, unknown>; steps: Record<string, { outputs: unknown }> }
+    interpolation: {
+      inputs: Record<string, unknown>;
+      steps: Record<string, { outputs: unknown }>;
+    }
   ): Promise<{
     status: WorkflowVerifyStatus;
     reasons: string[];
@@ -636,7 +683,11 @@ export class WorkflowRunner {
   }> {
     const reasons: string[] = [];
     if (step.outputSchema !== undefined) {
-      for (const schemaIssue of validateAgainstJsonSchema(output, step.outputSchema, "output")) {
+      for (const schemaIssue of validateAgainstJsonSchema(
+        output,
+        step.outputSchema,
+        "output"
+      )) {
         reasons.push(schemaIssue.message);
       }
     }
@@ -695,10 +746,17 @@ export class WorkflowRunner {
         name: `workflow.${step.kind}`,
         postVerify: (_toolArgs, result) => {
           if (step.outputSchema === undefined) return { passed: true };
-          const schemaIssues = validateAgainstJsonSchema(result, step.outputSchema, "output");
+          const schemaIssues = validateAgainstJsonSchema(
+            result,
+            step.outputSchema,
+            "output"
+          );
           return schemaIssues.length === 0
             ? { passed: true }
-            : { passed: false, reason: schemaIssues.map((item) => item.message).join("; ") };
+            : {
+                passed: false,
+                reason: schemaIssues.map((item) => item.message).join("; "),
+              };
         },
       },
       output,
@@ -729,7 +787,10 @@ export class WorkflowRunner {
   private evaluateGateCheck(
     check: WorkflowGateCheck,
     output: unknown,
-    interpolation: { inputs: Record<string, unknown>; steps: Record<string, { outputs: unknown }> }
+    interpolation: {
+      inputs: Record<string, unknown>;
+      steps: Record<string, { outputs: unknown }>;
+    }
   ): string[] {
     if ("jsonSchema" in check) {
       return validateAgainstJsonSchema(output, check.jsonSchema, "output").map(
@@ -739,9 +800,7 @@ export class WorkflowRunner {
     const actual = gateTarget(output, check.property);
     const expected = interpolateValue(check.equals, interpolation);
     if (sha256Canonical(actual) !== sha256Canonical(expected)) {
-      return [
-        `Gate property '${check.property}' did not match the expected value.`,
-      ];
+      return [`Gate property '${check.property}' did not match the expected value.`];
     }
     return [];
   }

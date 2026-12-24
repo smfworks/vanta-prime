@@ -1540,3 +1540,18 @@ function readCurrentRun(timer: Cron): Date | null {
   const value = candidate.currentRun();
   return value instanceof Date && !Number.isNaN(value.getTime()) ? value : null;
 }
+
+export function normalizeCron(
+  job: CronJobRecord
+): import("./automationTriggers.js").BotAutomation {
+  return {
+    id: job.id,
+    botId: "cron",
+    name: job.name,
+    enabled: job.enabled,
+    revision: 1,
+    nextRunAt: job.nextRunAt,
+    trigger: { kind: "cron", expression: job.cronExpr, timezone: job.timezone },
+    action: { kind: "prompt", prompt: job.prompt },
+  };
+}

@@ -114,3 +114,7 @@ export function planMissedRuns(
     }
   }
 }
+
+export function automationDue(next: string | undefined, now = Date.now()) {
+  return !!next && Date.parse(next) <= now;
+}

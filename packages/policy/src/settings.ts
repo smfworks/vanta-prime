@@ -372,6 +372,11 @@ export function effectiveMode(
   return state.approval ?? CAPABILITY_META[key].defaultApproval;
 }
 
+export function intersectApprovalModes(...modes: EffectiveMode[]): EffectiveMode {
+  if (modes.includes("deny")) return "deny";
+  return modes.includes("ask") ? "ask" : "allow";
+}
+
 export function enabledCapabilityCount(
   settings: VantaSecuritySettings
 ): number {

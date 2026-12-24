@@ -125,22 +125,34 @@ export class RoleRoutingProvider implements LlmProvider {
       isLockdown?: () => boolean;
       sessionId?: string;
       agentId?: string;
+      botRoute?: {
+        role: "chat" | "vision";
+        models: Map<string, string>;
+        onSelection: (provider: string, model: string) => void;
+      };
     } = {}
   ) {
     this.id = "provider-registry";
   }
 
   async complete(req: LlmCompletionRequest): Promise<LlmCompletionResponse> {
-    const role = this.registry.selectRoleForMessages(messagesHaveImages(req.messages));
+    const route = this.options.botRoute;
+    const role =
+      route?.role ??
+      this.registry.selectRoleForMessages(messagesHaveImages(req.messages));
+    let started = false;
     const invoked = await this.registry.invokeRole(
       role,
       async (entry, secret) => {
+        if (route && started) throw new Error("Partial completion cannot be retried.");
+        const model = route?.models.get(entry.id) ?? entry.model ?? req.model;
+        route?.onSelection(entry.id, model);
         const provider = createLlmProviderFromResolved({
           id: entry.id,
           label: entry.label ?? entry.id,
           kind: entry.kind,
           baseUrl: entry.baseUrl,
-          model: entry.model ?? req.model,
+          model,
           maxTokens: entry.maxTokens,
           timeoutMs: entry.timeoutMs,
           secretRef: entry.secretRef,
@@ -153,7 +165,13 @@ export class RoleRoutingProvider implements LlmProvider {
         try {
           return await provider.complete({
             ...req,
-            model: entry.model ?? req.model,
+            model,
+            onTextDelta: req.onTextDelta
+              ? (delta) => {
+                  started = true;
+                  req.onTextDelta?.(delta);
+                }
+              : undefined,
           });
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : "Provider failed.";

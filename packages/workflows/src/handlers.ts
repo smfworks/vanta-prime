@@ -7,6 +7,7 @@ import { sha256Canonical } from "./canonical.js";
 import type { WorkflowStepKind } from "./types.js";
 
 export interface WorkflowHandlerContext {
+  checkPath?: (path: string) => void;
   kind: WorkflowStepKind;
   inputs: Record<string, unknown>;
   workflowInputs: Record<string, unknown>;
@@ -66,6 +67,7 @@ export const hashHandler: WorkflowStepHandler = (ctx) => {
 
 export const fsReadHandler: WorkflowStepHandler = (ctx) => {
   const target = requireString(ctx.inputs, "path");
+  ctx.checkPath?.(target);
   const resolved = confinedPath(
     ctx.executionRoot ?? ctx.workspaceRoot,
     target,
@@ -84,6 +86,7 @@ export const fsReadHandler: WorkflowStepHandler = (ctx) => {
 
 export const fsWriteHandler: WorkflowStepHandler = (ctx) => {
   const target = requireString(ctx.inputs, "path");
+  ctx.checkPath?.(target);
   const content = ctx.inputs.content;
   if (typeof content !== "string") {
     throw new Error("Step input 'content' must be a string.");

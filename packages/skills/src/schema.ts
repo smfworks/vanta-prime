@@ -326,3 +326,15 @@ export function isSkillLayer(value: unknown): value is SkillLayer {
     (SKILL_LAYERS as readonly string[]).includes(value)
   );
 }
+
+export function skillPermitted(
+  skill: SkillSummary,
+  botId: string,
+  allow: (key: string) => boolean
+) {
+  const scope = skill.vanta?.agentScope;
+  return (
+    (!scope || (typeof scope === "string" ? scope === botId : scope.includes(botId))) &&
+    (skill.vanta?.requestedCapabilities ?? []).every(allow)
+  );
+}

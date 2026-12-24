@@ -1,3 +1,4 @@
+import { BotResources } from "./botResources.js";
 import { botHandlers } from "./botHandlers.js";
 import { handleBotHttp } from "./botHttp.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -84,6 +85,7 @@ import {
 } from "@vanta-prime/skills";
 import {
   contextForProfile,
+  peerWorkspaceRoots,
   ensureSystemAgentProfiles,
   relayPromptFor,
   resolvePromptAgent,
@@ -1061,7 +1063,55 @@ export async function createGateway(
     res.end(body);
   }
 
-  const extension = botHandlers(agentStore.bots);
+  const botResources = new BotResources({
+    store: agentStore,
+    policy,
+    runtime,
+    skills,
+    registry,
+    verifier,
+    route: (profile, onSelection) => {
+      if (injectedProvider) return injectedProvider;
+      const { agent, metadata } = profile;
+      const role = agent.model?.role ?? "chat";
+      if (role !== "chat" && role !== "vision")
+        throw new Error("Invalid completion role");
+      const scoped = createRegistryFromSettings(settings, { homeDir });
+      const chain = scoped.chainFor(role);
+      const first = agent.model?.providerId ?? chain[0];
+      const targets = [
+        first,
+        ...metadata.modelSettings.fallbacks.map((t) => t.providerId),
+      ];
+      if (
+        targets.some((id) => !chain.includes(id) || !scoped.get(id)?.roles.includes(role))
+      )
+        throw new Error("Unavailable provider");
+      scoped.setFallbackChain(role, [...new Set(targets)]);
+      const models = new Map(
+        metadata.modelSettings.fallbacks.map((t) => [t.providerId, t.modelId])
+      );
+      models.set(first, agent.model?.modelId ?? scoped.get(first)?.model ?? activeModel);
+      const routed = new RoleRoutingProvider(scoped, {
+        audit,
+        isLockdown: () => lockdown.active,
+        agentId: agent.id,
+        botRoute: { role, models, onSelection },
+      });
+      return { id: first, complete: (req) => routed.complete(req) };
+    },
+    integrity: () => assertIntegrityReady("bot"),
+    embedder: (text) =>
+      embedTextWithRegistry(providerRegistry, text, { lockdown: lockdown.active, audit }),
+    workflow: () => ({
+      workspaceRoot,
+      policy,
+      audit,
+      verifier: workflowVerifier,
+      isLockdownActive: () => lockdown.active,
+    }),
+  });
+  const extension = botHandlers(agentStore.bots, botResources);
   const httpServer = http.createServer((req, res) => {
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];
@@ -1879,6 +1929,11 @@ export async function createGateway(
       }),
   });
   workflowRunner = new WorkflowRunner({
+    checkPath: (target) => {
+      assertAgentWorkspacePath(agentStore.require("primary"), target, {
+        peerWorkspaceRoots: peerWorkspaceRoots(agentStore, "primary"),
+      });
+    },
     workspaceRoot,
     policy,
     audit,
@@ -4326,6 +4381,10 @@ export async function createGateway(
         return;
       }
       const agentId = originFor(ws);
+      if (params.botId !== undefined) {
+        sendError(ws, id, -32602, "Use vanta.bots/v1 botChat.send for explicit bot turns.");
+        return;
+      }
       const promptContext = contextForProfile({
         store: agentStore,
         profile: promptProfile,
@@ -5968,6 +6027,7 @@ export async function createGateway(
       if (!controller.signal.aborted) controller.abort();
     }
     activeTurns.clear();
+    await botResources.close();
     await persistentDriver?.close();
     workflowRunner?.close();
     await vcsService?.teardownAll();

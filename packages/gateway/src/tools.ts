@@ -900,63 +900,7 @@ export function registerCoreTools(
     },
   });
 
-  runtime.registerTool({
-    name: "memory_write",
-    description:
-      "Append a heading and note to this agent's curated memory or the current daily note.",
-    requiredCapability: "memory.autoPersist",
-    parameters: {
-      type: "object",
-      properties: {
-        target: {
-          type: "string",
-          enum: ["curated", "daily"],
-          description: "Memory store to update.",
-        },
-        heading: { type: "string", description: "Markdown heading for the note." },
-        content: { type: "string", description: "Note content to append." },
-      },
-      required: ["target", "heading", "content"],
-    },
-    verify(args) {
-      if (args.target !== "curated" && args.target !== "daily") {
-        return fail("Argument 'target' must be 'curated' or 'daily'.");
-      }
-      const headingCheck = requireNonEmptyStringArg(args, "heading");
-      if (!headingCheck.passed) return headingCheck;
-      const contentCheck = requireNonEmptyStringArg(args, "content");
-      if (!contentCheck.passed) return contentCheck;
-      const memoryCheck = verifyMemoryNoteContent(
-        args.heading as string,
-        args.content as string
-      );
-      if (!memoryCheck.passed) {
-        return fail(memoryCheck.reason ?? "Memory note failed content checks.");
-      }
-      return pass();
-    },
-    async execute(args, ctx) {
-      const target = requireString(args, "target");
-      if (target !== "curated" && target !== "daily") {
-        throw new Error("Argument 'target' must be 'curated' or 'daily'.");
-      }
-      const heading = requireString(args, "heading");
-      const content = requireString(args, "content");
-      const result = await services.memory.writeMemoryNote({
-        agentId: ctx.agentId,
-        sessionId: ctx.sessionId,
-        target,
-        heading,
-        content,
-        regulatoryMode: services.isRegulatoryMode?.() ?? false,
-        skipPolicy: true,
-        verificationTicket: ctx.verificationTicket,
-        proposalArgs: args,
-        proposalId: ctx.proposalId,
-      });
-      return JSON.stringify(result);
-    },
-  });
+  registerMemoryTool(runtime, services);
 
   runtime.registerTool({
     name: "skill_write",
@@ -1338,4 +1282,74 @@ export function registerCoreTools(
       },
     });
   }
+}
+
+export function registerBotFileTools(runtime: AgentRuntime, base: AgentRuntime) {
+  for (const name of ["fs_read", "fs_write", "fs_delete"]) {
+    const tool = base.getRegisteredTool(name);
+    if (tool) runtime.registerTool(tool);
+  }
+}
+
+export function registerMemoryTool(
+  runtime: AgentRuntime,
+  services: Pick<ToolSurfaceServices, "memory" | "isRegulatoryMode">
+) {
+  runtime.registerTool({
+    name: "memory_write",
+    description:
+      "Append a heading and note to this agent's curated memory or the current daily note.",
+    requiredCapability: "memory.autoPersist",
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          enum: ["curated", "daily"],
+          description: "Memory store to update.",
+        },
+        heading: { type: "string", description: "Markdown heading for the note." },
+        content: { type: "string", description: "Note content to append." },
+      },
+      required: ["target", "heading", "content"],
+    },
+    verify(args) {
+      if (args.target !== "curated" && args.target !== "daily") {
+        return fail("Argument 'target' must be 'curated' or 'daily'.");
+      }
+      const headingCheck = requireNonEmptyStringArg(args, "heading");
+      if (!headingCheck.passed) return headingCheck;
+      const contentCheck = requireNonEmptyStringArg(args, "content");
+      if (!contentCheck.passed) return contentCheck;
+      const memoryCheck = verifyMemoryNoteContent(
+        args.heading as string,
+        args.content as string
+      );
+      if (!memoryCheck.passed) {
+        return fail(memoryCheck.reason ?? "Memory note failed content checks.");
+      }
+      return pass();
+    },
+    async execute(args, ctx) {
+      const target = requireString(args, "target");
+      if (target !== "curated" && target !== "daily") {
+        throw new Error("Argument 'target' must be 'curated' or 'daily'.");
+      }
+      const heading = requireString(args, "heading");
+      const content = requireString(args, "content");
+      const result = await services.memory.writeMemoryNote({
+        agentId: ctx.agentId,
+        sessionId: ctx.sessionId,
+        target,
+        heading,
+        content,
+        regulatoryMode: services.isRegulatoryMode?.() ?? false,
+        skipPolicy: true,
+        verificationTicket: ctx.verificationTicket,
+        proposalArgs: args,
+        proposalId: ctx.proposalId,
+      });
+      return JSON.stringify(result);
+    },
+  });
 }
