@@ -1,3 +1,4 @@
+import { Surface } from "./Surface.js";
 import type { ReactNode } from "react";
 
 export function Card({
@@ -14,15 +15,15 @@ export function Card({
   children?: ReactNode;
 }) {
   return (
-    <section id={id} className="vp-panel rounded-[10px]">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-vp-border px-5 py-4">
+    <Surface as="section" id={id}>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-vp-border px-4 py-4 sm:px-5">
         <div>
           <h2 className="text-lg font-semibold text-vp-text">{title}</h2>
           {description ? <p className="text-sm text-vp-muted">{description}</p> : null}
         </div>
         {actions}
       </div>
-      <div className="p-5">{children}</div>
-    </section>
+      <div className="p-4 sm:p-5">{children}</div>
+    </Surface>
   );
 }

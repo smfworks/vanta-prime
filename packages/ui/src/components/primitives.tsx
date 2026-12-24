@@ -46,7 +46,7 @@ export function StatCard({
   };
   return (
     <div className="rounded-[10px] border border-vp-border px-3 py-2.5">
-      <div className={`text-lg font-semibold ${tones[tone]}`}>{value}</div>
+      <div className={`text-lg font-semibold tabular-nums ${tones[tone]}`}>{value}</div>
       <div className="text-xs text-vp-muted">{label}</div>
     </div>
   );
@@ -81,3 +81,7 @@ export function SectionTitle({
     </div>
   );
 }
+export { Avatar } from "./ui/Avatar.js";
+export { ProgressRing } from "./ui/ProgressRing.js";
+export { Surface } from "./ui/Surface.js";
+export { Tooltip } from "./ui/Tooltip.js";

@@ -1,6 +1,7 @@
 import type { ConnectionPhase } from "../connectionState.js";
 import { IconPower, IconSearch } from "./icons.js";
 import { Badge, type Tone } from "./primitives.js";
+import { Tooltip } from "./ui/Tooltip.js";
 import { Kbd } from "./ui/Kbd.js";
 import { Switch } from "./ui/Switch.js";
 
@@ -59,12 +60,12 @@ export function ConsoleHeader({
 }) {
   return (
     <header className="border-b border-vp-border bg-vp-surface">
-      <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+      <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
           <h1
             id={PAGE_TITLE_ID}
             tabIndex={-1}
-            className="vp-focus-quiet text-lg font-semibold text-vp-text sm:text-2xl"
+            className="vp-focus-quiet text-lg font-semibold text-vp-text sm:text-[22px] sm:leading-7"
           >
             {title}
             {view ? <span className="sr-only">: {view}</span> : null}
@@ -72,19 +73,21 @@ export function ConsoleHeader({
           <ConnectionBadge phase={phase} />
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            aria-keyshortcuts="Control+K Meta+K"
-            onClick={onOpenPalette}
-            className="vp-button-ghost inline-flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium"
-          >
-            <IconSearch className="h-4 w-4" />
-            <span className="sr-only xl:not-sr-only">Search</span>
-            <span className="sr-only">commands</span>
-            <span aria-hidden="true" className="hidden lg:inline">
-              <Kbd>{modifier === "⌘" ? "⌘K" : `${modifier}+K`}</Kbd>
-            </span>
-          </button>
+          <Tooltip label={modifier === "⌘" ? "⌘K" : "Ctrl+K"}>
+            <button
+              type="button"
+              aria-keyshortcuts="Control+K Meta+K"
+              onClick={onOpenPalette}
+              className="vp-button-ghost inline-flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium"
+            >
+              <IconSearch className="h-4 w-4" />
+              <span className="sr-only xl:not-sr-only">Search</span>
+              <span className="sr-only">commands</span>
+              <span aria-hidden="true" className="hidden lg:inline">
+                <Kbd>{modifier === "⌘" ? "⌘K" : `${modifier}+K`}</Kbd>
+              </span>
+            </button>
+          </Tooltip>
           <Switch
             label="Regulatory mode"
             shortLabel="Reg."

@@ -20,7 +20,7 @@ export function LeftRail({
   onOpenHelp,
 }: AreaNavProps & { version: string; onOpenHelp: () => void }) {
   return (
-    <aside className="vp-scroll sticky top-0 hidden h-dvh w-52 shrink-0 flex-col justify-between gap-6 overflow-y-auto border-r border-vp-border bg-vp-surface px-3 py-4 lg:flex">
+    <aside className="vp-scroll sticky top-0 hidden h-screen w-52 shrink-0 flex-col justify-between gap-6 overflow-y-auto border-r border-vp-border bg-vp-navigation px-3 py-4 lg:flex">
       <div className="flex flex-col gap-6">
         <div className="flex items-center gap-2.5 px-2">
           <div aria-hidden="true" className="vp-mark h-7 w-7 rounded-full" />
@@ -36,7 +36,7 @@ export function LeftRail({
                 href={areaHref(area.id, sessionId)}
                 aria-current={selected ? "page" : undefined}
                 data-area-link={area.id}
-                className={`flex min-h-10 items-center gap-3 rounded-md px-3 text-sm font-medium ${
+                className={`flex min-h-10 items-center gap-3 rounded-[var(--vp-control-radius)] px-3 text-sm font-medium ${
                   selected
                     ? "bg-vp-electric/10 text-vp-electric"
                     : "text-vp-muted hover:bg-vp-fill hover:text-vp-text"
@@ -81,7 +81,7 @@ export function BottomBar({ active, sessionId, counts }: AreaNavProps) {
   return (
     <nav
       aria-label="Console areas"
-      className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-vp-border bg-vp-surface pb-[env(safe-area-inset-bottom)] lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-vp-border bg-vp-navigation pb-[env(safe-area-inset-bottom)] lg:hidden"
     >
       {CONSOLE_AREAS.map((area) => {
         const selected = active === area.id;
@@ -92,7 +92,7 @@ export function BottomBar({ active, sessionId, counts }: AreaNavProps) {
             href={areaHref(area.id, sessionId)}
             aria-current={selected ? "page" : undefined}
             data-area-link={area.id}
-            className={`relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 text-xs font-medium ${
+            className={`relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 wrap-anywhere text-center text-xs font-medium ${
               selected ? "text-vp-electric" : "text-vp-muted"
             }`}
           >

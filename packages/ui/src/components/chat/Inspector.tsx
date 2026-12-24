@@ -157,9 +157,9 @@ export function Inspector({
     <aside
       id="inspector"
       aria-label="Inspector"
-      className="vp-panel flex h-full min-h-0 flex-col overflow-hidden rounded-[10px]"
+      className="vp-panel flex h-full min-h-0 flex-col overflow-hidden rounded-[var(--vp-card-radius)]"
     >
-      <div className="flex items-center justify-between gap-1 border-b border-vp-border px-2 py-2">
+      <div className="flex items-center justify-between gap-1 [&>button]:shrink-0 [&>div]:min-w-0 border-b border-vp-border px-2 py-2">
         <TabList idBase={id} label="Inspector" value={tab} tabs={TABS} onChange={onTab} />
         <button
           type="button"

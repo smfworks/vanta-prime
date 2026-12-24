@@ -1,7 +1,6 @@
+import { violations } from "./smokeAccessibility.js";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
-import type { AxeResults } from "axe-core";
 import type { Page } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -22,8 +21,6 @@ import {
   gotoRoute,
   waitForConnection,
 } from "./smokeHarness.js";
-
-const AXE = fs.readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
 
 const VIEWS = CONSOLE_AREAS.flatMap((area) =>
   area.views.map((view) => (area.id === "chat" ? "chat" : `${area.id}/${view.id}`))
@@ -101,23 +98,6 @@ const themeOf = (page: Page) =>
 
 const DARK = { attribute: "dark", background: "rgb(8, 9, 12)", scheme: "dark" };
 const LIGHT = { attribute: "light", background: "rgb(247, 248, 250)", scheme: "light" };
-
-/** Serious and critical problems, each with the element that causes it. */
-async function violations(page: Page): Promise<string[]> {
-  if (!(await page.evaluate(() => "axe" in window))) await page.evaluate(AXE);
-  const results = await page.evaluate(async () => {
-    // Plugin panels are third-party pages in their own sandbox.
-    const { axe } = window as unknown as {
-      axe: { run: (context: object, options: object) => Promise<AxeResults> };
-    };
-    return axe.run({ exclude: ["iframe"] }, { resultTypes: ["violations"], iframes: false });
-  });
-  return results.violations
-    .filter((item) => item.impact === "serious" || item.impact === "critical")
-    .flatMap((item) =>
-      item.nodes.map((node) => `${item.id}: ${node.target.join(" ")} ${node.html.slice(0, 160)}`)
-    );
-}
 
 describe.skipIf(!SMOKE_ENABLED)("Power tools", () => {
   it("opens, filters, navigates and closes the command palette by keyboard", async () => {

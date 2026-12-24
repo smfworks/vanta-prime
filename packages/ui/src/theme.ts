@@ -109,3 +109,6 @@ export function useTheme(): [ThemePreference, (preference: ThemePreference) => v
   const theme = themeController();
   return [useSyncExternalStore(theme.subscribe, theme.get), theme.set];
 }
+
+export const surfaceRoles = ["bg", "navigation", "surface", "raised", "fill", "composer"] as const;
+export type SurfaceRole = (typeof surfaceRoles)[number];
