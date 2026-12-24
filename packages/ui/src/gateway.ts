@@ -1,3 +1,4 @@
+import { BotClient } from "./botClient.js";
 export type GatewayEventHandler = (
   event: string,
   params: Record<string, unknown>
@@ -125,6 +126,7 @@ function websocketUrlForTicket(httpBase: string, ticket: string): string {
  * never placed on the WebSocket URL.
  */
 export class GatewayClient {
+  readonly bots: BotClient;
   private ws?: WebSocket;
   private nextId = 1;
   private pending = new Map<
@@ -139,7 +141,7 @@ export class GatewayClient {
   constructor(
     private readonly httpBase: string,
     private readonly token: string
-  ) {}
+  ) { this.bots = new BotClient(httpBase, token); }
 
   onEvent(handler: GatewayEventHandler): void {
     this.handlers.add(handler);
@@ -215,6 +217,7 @@ export class GatewayClient {
       this.ws = ws;
       ws.onopen = () => {
         opened = true;
+        void this.bots.discover();
         clearTimeout(timer);
         resolve();
       };

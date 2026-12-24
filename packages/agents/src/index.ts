@@ -5,3 +5,7 @@ export * from "./isolation.js";
 export * from "./store.js";
 export * from "./router.js";
 export * from "./messages.js";
+export * from "./botSchema.js";
+export * from "./botRegistry.js";
+export * from "./botTemplates.js";
+export * from "./botMigrations.js";

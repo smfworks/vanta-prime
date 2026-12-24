@@ -97,3 +97,4 @@ main().catch((err: unknown) => {
   );
   process.exit(1);
 });
+export * from "./botApi.js";

@@ -263,3 +263,32 @@ export async function connectSmokeRpc(
     close: () => ws.close(),
   });
 }
+
+export async function probeBotCapabilities(page: Page, status: 200 | 404 | 503) {
+  const path = "**/api/bots/v1/capabilities";
+  let release: () => void = () => {};
+  if (status !== 200) {
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(path, async route => {
+      await gate;
+      await route.fulfill({
+        status, json: {}, headers: { "access-control-allow-origin": "*" },
+      });
+    });
+  }
+  const probe = page.waitForResponse(path);
+  const input = page.getByPlaceholder("Give Vanta Prime a task…");
+  try {
+    await signIn(page);
+    await gotoRoute(page, "chat");
+    if (status === 503) await input.fill("Draft while discovery is pending");
+  } finally {
+    release();
+  }
+  const response = await probe;
+  expect(response.status()).toBe(status);
+  if (status === 200) expect(await response.json()).toMatchObject({
+    apiVersion: "vanta.bots/v1", features: { profiles: true },
+  });
+  if (status === 503) expect(await input.inputValue()).toBe("Draft while discovery is pending");
+}

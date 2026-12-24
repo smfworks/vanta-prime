@@ -1,3 +1,6 @@
+import { BotRegistry, protectSystem } from "./botRegistry.js";
+import { BotError } from "./botSchema.js";
+import { migrateBots, saveMetadata, seedMetadata } from "./botMigrations.js";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -63,6 +66,7 @@ function nowIso(): string {
 
 export class AgentProfileStore {
   readonly workspaceRoot: string;
+  readonly bots: BotRegistry;
   readonly dbPath: string;
   private readonly db: Database.Database;
   private readonly audit?: AuditLog;
@@ -77,7 +81,10 @@ export class AgentProfileStore {
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.db = new Database(this.dbPath);
     this.db.pragma("journal_mode = WAL");
+    this.db.pragma("foreign_keys = ON");
     this.initSchema();
+    migrateBots(this.db, () => this.list());
+    this.bots = new BotRegistry(this, this.db);
   }
 
   private initSchema(): void {
@@ -167,7 +174,12 @@ export class AgentProfileStore {
   }
 
   create(input: AgentProfileInput | unknown): AgentProfile {
+    return this.db.transaction(() => this.createRow(input)).immediate();
+  }
+
+  private createRow(input: AgentProfileInput | unknown): AgentProfile {
     const parsed = parseAgentProfileInput(input);
+    protectSystem(parsed.id);
     if (this.get(parsed.id)) {
       throw new AgentError(
         AGENT_PROFILE_EXISTS,
@@ -221,10 +233,15 @@ export class AgentProfileStore {
       profile.id,
       `Created agent profile '${profile.id}'.`
     );
+    seedMetadata(this.db, profile);
     return profile;
   }
 
   ensureSystemProfile(id: string, gatewayWorkspace: string): AgentProfile {
+    return this.db.transaction(() => this.ensureSystemProfileRow(id, gatewayWorkspace)).immediate();
+  }
+
+  private ensureSystemProfileRow(id: string, gatewayWorkspace: string): AgentProfile {
     const existing = this.get(id);
     if (existing) return existing;
     const timestamp = nowIso();
@@ -265,6 +282,7 @@ export class AgentProfileStore {
         profile.createdAt,
         profile.updatedAt
       );
+    seedMetadata(this.db, profile);
     return profile;
   }
 
@@ -291,8 +309,17 @@ export class AgentProfileStore {
   }
 
   update(id: string, patchInput: AgentProfilePatch | unknown): AgentProfile {
+    return this.db.transaction(() => this.updateRow(id, patchInput)).immediate();
+  }
+
+  private updateRow(id: string, patchInput: AgentProfilePatch | unknown): AgentProfile {
     const current = this.require(id);
     const patch = parseAgentProfilePatch(patchInput);
+    if (id === "cron" || (id === "primary" && Object.keys(patch).some(key => !["name", "description"].includes(key)))) {
+      protectSystem(id);
+    }
+    const previous = this.bots.metadata(id);
+    if (previous.status === "archived") throw new BotError("BOT_ARCHIVED", "Restore before editing.");
     const workspaceRoot = patch.workspaceRoot
       ? prepareAgentWorkspace({
           gatewayWorkspace: this.workspaceRoot,
@@ -352,10 +379,16 @@ export class AgentProfileStore {
       id,
       `Updated agent profile '${id}'.`
     );
+    saveMetadata(this.db, {
+      ...previous,
+      revision: previous.revision + 1,
+      status: next.enabled ? "active" : "paused",
+    });
     return next;
   }
 
   delete(id: string): void {
+    protectSystem(id);
     this.require(id);
     this.db.prepare("DELETE FROM agent_profiles WHERE id = ?").run(id);
     this.auditMutation(
