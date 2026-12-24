@@ -81,6 +81,10 @@ export interface SkillProvider {
 export interface MemoryProvider {
   readMemory?(): Promise<string> | string;
   appendTurn?(record: {
+    routine?: boolean;
+    cancelled?: boolean;
+    runId?: string;
+    trace?: string[];
     sessionId: string;
     agentId: string;
     role: "user" | "assistant" | "tool";
@@ -284,6 +288,13 @@ export const ITERATION_LIMIT_TURN_OUTPUT =
   "The turn stopped after reaching the maximum number of tool iterations without a final response.";
 
 export interface RunTurnParams {
+  chatRun?: {
+    runId: string;
+    routine: boolean;
+    trace: string[];
+    approval: (tool: string, approved: boolean) => void;
+    partial: () => string;
+  };
   botId?: string;
   sessionId: string;
   agentContext: AgentContext;
@@ -500,7 +511,8 @@ export class AgentRuntime {
     params: RunTurnParams,
     agentId: string,
     role: "user" | "assistant" | "tool",
-    content: string
+    content: string,
+    cancelled = false
   ): Promise<void> {
     const redacted = await this.cfg.policy.redactOutput(
       {
@@ -517,6 +529,11 @@ export class AgentRuntime {
       sessionId: params.sessionId,
       agentId,
       role,
+      ...(params.chatRun ? {
+        runId: params.chatRun.runId,
+        routine: params.chatRun.routine,
+        ...(role === "assistant" ? { cancelled, trace: params.chatRun.trace } : {}),
+      } : {}),
       content: redacted.output,
       timestamp: new Date().toISOString(),
     });
@@ -653,7 +670,7 @@ export class AgentRuntime {
     extras: Pick<RunTurnResult, "usage" | "durationMs"> = {}
   ): Promise<RunTurnResult> {
     const result = this.cancelledResult(blockedTools, extras);
-    await this.persistTurn(params, agentId, "assistant", result.output);
+    await this.persistTurn(params, agentId, "assistant", params.chatRun?.partial() || result.output, true);
     return result;
   }
 
@@ -879,7 +896,7 @@ export class AgentRuntime {
             blockedTools,
             this.turnExtras(startedAt, usageTotal, seenUsage, estimatedUsage)
           );
-          await this.persistTurn(params, agentId, "assistant", result.output);
+          await this.persistTurn(params, agentId, "assistant", params.chatRun?.partial() || result.output);
           return result;
         }
         throw err;
@@ -1377,6 +1394,7 @@ export class AgentRuntime {
         err.name = "AbortError";
         throw err;
       }
+      params.chatRun?.approval(tool.name, approved);
       if (!approved) {
         const reason = approval?.summary ?? "Operator approval required";
         const classified = this.classifyAndAudit({

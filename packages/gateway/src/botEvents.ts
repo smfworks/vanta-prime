@@ -8,13 +8,21 @@ export class BotEvents {
   }
   // Replay is bounded. Keep a bounded text snapshot for clients returning after cursor expiry.
   private partial = "";
+  snapshot() {
+    return this.partial;
+  }
   private sequence = 0;
   private buffer: object[] = [];
   constructor(readonly identity: BotTurnIdentity) {}
   emit(type: string, payload: unknown = {}) {
     if (this.closed) return;
-    if (type === "chat.delta" && payload && typeof payload === "object" &&
-        "delta" in payload && typeof payload.delta === "string") {
+    if (
+      type === "chat.delta" &&
+      payload &&
+      typeof payload === "object" &&
+      "delta" in payload &&
+      typeof payload.delta === "string"
+    ) {
       this.partial = (this.partial + payload.delta).slice(-65536);
     }
     this.buffer.push({

@@ -5,3 +5,6 @@ export * from "./history.js";
 export * from "./vector.js";
 export * from "./sessionOwnership.js";
 export * from "./scopedMemory.js";
+export * from "./sessionBranches.js";
+export * from "./sessionSearch.js";
+export * from "./sessionExport.js";

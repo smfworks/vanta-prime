@@ -99,7 +99,10 @@ describe.skipIf(!SMOKE_ENABLED)("Flagship chat", () => {
     finish.open();
     await waitForText(page, "first half and second half");
     await live.waitFor({ state: "hidden" });
-    await stream(page).locator("[data-turn-footer]").getByText(/^\d+\.\ds$/).waitFor();
+    await stream(page)
+      .locator("[data-turn-footer]")
+      .getByText(/^\d+\.\ds$/)
+      .waitFor();
 
     await send(page, "read it");
     await waitForText(page, "read done");
@@ -326,6 +329,8 @@ describe.skipIf(!SMOKE_ENABLED)("Flagship chat", () => {
     expect(await page.evaluate(() => "__pwned" in window)).toBe(false);
     expect(remote).toEqual([]);
 
+    await body.getByRole("button", { name: "Wrap" }).click();
+    expect(await body.locator("[data-code-block] code").innerText()).toBe("const answer = 42;");
     await body.locator("[data-code-block]").getByRole("button", { name: "Copy" }).click();
     await body.getByRole("button", { name: "Copied" }).waitFor();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("const answer = 42;");

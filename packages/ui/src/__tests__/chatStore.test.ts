@@ -6,6 +6,7 @@ import {
   runningTurn,
   sessionChat,
   turnVerdict,
+  turnOrigin,
   type ChatAction,
   type ChatState,
   type PromptInput,
@@ -457,4 +458,8 @@ it("isolates new and existing conversation drafts", () => {
       threadKey("beta", "1"),
     ]).size
   ).toBe(4);
+});
+it("labels automated and stopped turns independently", () => {
+  expect(turnOrigin({ routine: true, cancelled: true })).toBe("Routine · Stopped");
+  expect(turnOrigin({})).toBe("");
 });

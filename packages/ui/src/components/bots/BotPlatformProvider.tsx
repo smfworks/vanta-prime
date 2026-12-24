@@ -30,6 +30,8 @@ interface Platform {
   online: boolean;
   regulatory: boolean;
   drafts: Map<string, string>;
+  files: Map<string, import("../chat/AttachmentTray.js").Attachment[]>;
+  provisional: Map<string, string>;
   pending: Set<string>;
 }
 const Loading = createContext(false);
@@ -60,8 +62,13 @@ export function BotPlatformProvider({
   const [show, toggle] = useState(false);
   const refresh = useRef(() => {});
   const local = useMemo(
-    () => ({ drafts: new Map<string, string>(), pending: new Set<string>() }),
-    [client]
+    () => ({
+      files: new Map(),
+      provisional: new Map(),
+      drafts: new Map<string, string>(),
+      pending: new Set<string>(),
+    }),
+    [client, base]
   );
   const rows = useMemo(
     () =>
@@ -214,7 +221,7 @@ export function BotPage({ children, route }: { children: ReactNode; route: Route
   return (
     <BotWorkspace
       studioRoute={route.studio}
-      key={bot.botId}
+      key={JSON.stringify([platform.base, bot.botId])}
       bot={bot}
       tab={w.tab}
       thread={w.thread}

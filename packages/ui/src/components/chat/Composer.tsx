@@ -1,3 +1,5 @@
+import { SlashMenu, type Menu } from "./SlashMenu.js";
+import { TemplatePicker } from "./TemplatePicker.js";
 import {
   useEffect,
   useId,
@@ -79,6 +81,8 @@ export function Composer({
   const latest = useRef(draft);
   latest.current = draft;
   const [imageError, setImageError] = useState("");
+  const menu = useRef<Menu>(null);
+  const [caret, move] = useState(0);
   const hintId = useId();
   const canStop = running && online && !stopping;
   const canSend = online && !sending && (draft.text.trim().length > 0 || draft.images.length > 0);
@@ -95,7 +99,8 @@ export function Composer({
   useEffect(() => {
     if (!canStop) return;
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.isComposing || isDialogOpen()) return;
+      if (menu.current?.open || event.key !== "Escape" || event.isComposing || isDialogOpen())
+        return;
       event.preventDefault();
       stop.current();
     };
@@ -110,19 +115,17 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
+    if (menu.current?.key(event)) return;
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     submit();
   }
 
   async function onPaste(event: ClipboardEvent<HTMLTextAreaElement>): Promise<void> {
+    if (scoped) return;
     const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
     if (files.length === 0) return;
     event.preventDefault();
-    if (scoped) {
-      setImageError("Image paste is unavailable for bot conversations.");
-      return;
-    }
     setImageError("");
     try {
       const added = await Promise.all(files.map(readImage));
@@ -177,7 +180,7 @@ export function Composer({
                   }
                   className="absolute -top-1.5 -right-1.5 cursor-pointer rounded-full border border-vp-border bg-vp-fill p-1"
                 >
-                  <IconX className="h-3 w-3" />
+                  <IconX aria-hidden="true" className="h-3 w-3" />
                 </button>
               </li>
             ))}
@@ -200,28 +203,53 @@ export function Composer({
             {imageError}
           </p>
         ) : null}
+        {scoped && (
+          <>
+            <div className="text-sm">
+              <TemplatePicker
+                insert={(value) => {
+                  onDraft({ text: draft.text + value });
+                  box.current?.focus();
+                }}
+              />
+            </div>
+            <SlashMenu
+              menu={menu}
+              botId={draft.agentId}
+              text={draft.text}
+              caret={caret}
+              change={(text) => onDraft({ text })}
+            />
+          </>
+        )}
         <div className="flex items-end gap-2">
+          <label className="sr-only" htmlFor="chat-message">
+            Message
+          </label>
           <textarea
             id="chat-message"
             ref={box}
             rows={1}
             value={draft.text}
-            onChange={(event) => onDraft({ text: event.target.value })}
+            onSelect={(e) => move(e.currentTarget.selectionStart)}
+            onChange={(event) => {
+              move(event.target.selectionStart);
+              onDraft({ text: event.target.value });
+            }}
             onKeyDown={onKeyDown}
             onPaste={(event) => void onPaste(event)}
-            aria-label="Message"
             aria-describedby={hintId}
             placeholder="Give Vanta Prime a task…"
             className="vp-control vp-scroll min-w-0 flex-1 resize-none rounded-md px-3 py-2 text-base"
           />
           {running ? (
             <Button variant="danger" className="h-[42px]" onClick={onStop} disabled={!canStop}>
-              {stopping ? "Stopping" : "Stop"} <IconX className="h-4 w-4" />
+              {stopping ? "Stopping" : "Stop"} <IconX aria-hidden="true" className="h-4 w-4" />
             </Button>
           ) : null}
           {sending ? null : (
             <Button type="submit" variant="primary" className="h-[42px]" disabled={!canSend}>
-              Send <IconArrowRight className="h-4 w-4" />
+              Send <IconArrowRight aria-hidden="true" className="h-4 w-4" />
             </Button>
           )}
         </div>
@@ -235,9 +263,10 @@ export function Composer({
             {posture}
           </a>
           {agents.length > 0 ? (
-            <label className="flex items-center gap-1.5">
-              Agent
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="chat-agent">Agent</label>
               <select
+                id="chat-agent"
                 value={draft.agentId}
                 onChange={(event) => onDraft({ agentId: event.target.value })}
                 className="vp-control max-w-40 rounded px-1.5 py-0.5 text-xs"
@@ -249,7 +278,7 @@ export function Composer({
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
           ) : null}
           {regulatoryOn ? <span>Regulatory Mode: cited sources only</span> : null}
           <span id={hintId} className="hidden sm:ml-auto sm:inline">

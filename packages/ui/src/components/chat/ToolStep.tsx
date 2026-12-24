@@ -83,6 +83,15 @@ export function StepDetails({ step }: { step: ToolStepData }) {
             {" · "}
             {stepStatus(step)}
           </p>
+          <p>
+            Started <time>{new Date(step.startedAt).toLocaleString()}</time>
+            {step.endedAt && (
+              <>
+                {" "}
+                · Finished <time>{new Date(step.endedAt).toLocaleString()}</time>
+              </>
+            )}
+          </p>
           {step.approvalSummary ? <p>Asked: {step.approvalSummary}</p> : null}
           {step.reason ? <p className="text-vp-text">{step.reason}</p> : null}
           {step.code ? <p className="font-mono">{step.code}</p> : null}
@@ -185,7 +194,12 @@ export function ToolStep({
       {step.state === "waiting" ? (
         <div className="px-2 pb-2 sm:px-3 sm:pb-3">
           {approval ? (
-            <ApprovalCard inline approval={approval} responding={responding} onRespond={onRespond} />
+            <ApprovalCard
+              inline
+              approval={approval}
+              responding={responding}
+              onRespond={onRespond}
+            />
           ) : (
             <a href="#/activity/approvals" className="text-xs text-vp-electric underline">
               Review this request in the approvals inbox

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 export interface BotSessionRecord {
+  archived?: boolean;
   parentSessionId?: string;
   botId: string;
   sessionId: string;
@@ -14,8 +15,35 @@ export class SessionOwnership {
     private db: Database.Database,
     readonly botId: string
   ) {
+    db.exec("CREATE TABLE IF NOT EXISTS bot_uploads(id TEXT PRIMARY KEY, expires INTEGER)");
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS bot_outputs(owner TEXT,session TEXT,run TEXT,asset TEXT,usage TEXT,PRIMARY KEY(owner,session,run))"
+    );
     db.exec(
       "CREATE TABLE IF NOT EXISTS bot_sessions(id TEXT PRIMARY KEY,owner TEXT,record TEXT);CREATE TABLE IF NOT EXISTS bot_assets(id TEXT PRIMARY KEY,owner TEXT,session TEXT,kind TEXT,content TEXT)"
+    );
+  }
+  output(
+    session: string,
+    run: string,
+    content: string,
+    usage?: { promptTokens: number; estimated?: boolean }
+  ) {
+    return this.db.transaction(() => {
+      const artifact = this.attach(session, "artifact", content);
+      this.db
+        .prepare("INSERT INTO bot_outputs VALUES(?,?,?,?,?)")
+        .run(this.botId, session, run, artifact.assetId, JSON.stringify(usage ?? null));
+      return artifact;
+    })();
+  }
+  outputs(session: string) {
+    this.require(session);
+    const rows = this.db
+      .prepare("SELECT run, asset, usage FROM bot_outputs WHERE owner=? AND session=?")
+      .all(this.botId, session) as { run: string; asset: string; usage: string }[];
+    return new Map(
+      rows.map((row) => [row.run, { artifactId: row.asset, usage: JSON.parse(row.usage) }])
     );
   }
   create(title = "", parentSessionId?: string) {
@@ -37,9 +65,9 @@ export class SessionOwnership {
   }
   list(): BotSessionRecord[] {
     return (
-      this.db
-        .prepare("SELECT record FROM bot_sessions WHERE owner=?")
-        .all(this.botId) as { record: string }[]
+      this.db.prepare("SELECT record FROM bot_sessions WHERE owner=?").all(this.botId) as {
+        record: string;
+      }[]
     ).map((row) => JSON.parse(row.record));
   }
   require(id: string) {
@@ -49,11 +77,12 @@ export class SessionOwnership {
     if (!row) throw new Error("Session scope mismatch");
     return JSON.parse(row.record) as BotSessionRecord;
   }
-  update(id: string, title: string, pinned: boolean) {
+  update(id: string, title: string, pinned: boolean, archived = this.require(id).archived) {
     const row = {
       ...this.require(id),
       title,
       pinned,
+      archived,
       updatedAt: new Date().toISOString(),
     };
     this.db
@@ -61,15 +90,28 @@ export class SessionOwnership {
       .run(JSON.stringify(row), id, this.botId);
     return row;
   }
+  private expireUploads() {
+    const now = Date.now();
+    this.db
+      .prepare(
+        "DELETE FROM bot_assets WHERE kind='attachment' AND id IN (SELECT id FROM bot_uploads WHERE expires <= ?)"
+      )
+      .run(now);
+    this.db.prepare("DELETE FROM bot_uploads WHERE expires <= ?").run(now);
+  }
   attach(session: string, kind: "attachment" | "artifact", content: string) {
     this.require(session);
+    this.expireUploads();
     const id = randomUUID();
     this.db
       .prepare("INSERT INTO bot_assets VALUES(?,?,?,?,?)")
       .run(id, this.botId, session, kind, content);
+    if (kind === "attachment")
+      this.db.prepare("INSERT INTO bot_uploads VALUES(?,?)").run(id, Date.now() + 7 * 86400000);
     return { assetId: id, kind, sessionId: session, botId: this.botId };
   }
   asset(id: string, remove = false) {
+    this.expireUploads();
     const row = this.db
       .prepare(
         "SELECT id as assetId,session as sessionId,kind,content FROM bot_assets WHERE owner=? AND id=?"
