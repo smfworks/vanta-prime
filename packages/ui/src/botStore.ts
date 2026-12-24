@@ -43,8 +43,20 @@ export async function fleet(client: BotClient) {
     const result: { bots: Bot[]; next: number | null } = await client.call("fleet.summary", {
       offset,
     });
-    bots.push(...result.bots);
-    if (result.next !== null && !(result.next > offset)) throw Error("Invalid fleet cursor");
+    if (!Array.isArray(result?.bots) || result.bots.length > 64)
+      throw Error("Invalid fleet page");
+    if (result.next !== null &&
+        (!Number.isSafeInteger(result.next) || !result.bots.length || result.next !== offset + result.bots.length))
+      throw Error("Invalid fleet cursor");
+    // Reject incomplete pages before publishing them. The provider keeps its last good view.
+    for (const bot of result.bots) {
+      if (!bot?.botId || typeof bot.name !== "string" || !bot.identity?.avatar ||
+          !Array.isArray(bot.identity.tags) || !Array.isArray(bot.active) ||
+          bot.active.some(run => !run?.runId || !run.sessionId) ||
+          !bot.capabilities || Object.values(bot.capabilities).some(c => !c))
+        throw Error("Invalid bot summary");
+      bots.push(bot);
+    }
     offset = result.next;
   }
   return bots;

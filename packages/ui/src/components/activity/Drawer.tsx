@@ -29,7 +29,7 @@ export function Drawer({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="vp-scroll m-0 ml-auto h-dvh max-h-none w-[min(34rem,100vw)] max-w-none overflow-y-auto border-l border-vp-border bg-vp-surface text-vp-text backdrop:bg-black/60"
+      className="vp-scroll m-0 ml-auto h-dvh max-h-none w-[min(34rem,100vw)] max-w-none overflow-y-auto border-l border-vp-border bg-vp-surface text-vp-text backdrop:bg-vp-scrim/60"
     >
       <div className="sticky top-0 z-[1] flex items-start justify-between gap-3 border-b border-vp-border bg-vp-surface px-5 py-4">
         <h2 id={titleId} className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]">

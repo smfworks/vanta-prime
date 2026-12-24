@@ -324,3 +324,22 @@ export async function smokeBotClient(page: Page) {
   });
   return client;
 }
+
+export async function openPolishFixture(smoke: SmokeRun, theme: "dark" | "light") {
+  const { port } = await smoke.gateway({
+    workspaceRoot: smoke.workspace("console"),
+    provider: { id: "fixture", complete: async () => ({ content: "Ready", toolCalls: [] }) },
+  });
+  const page = await smoke.servedPage(port, undefined, (fresh) =>
+    fresh.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
+  );
+  await waitForConnection(page, "online");
+  await dismissWizardIfOpen(page);
+  const client = await smokeBotClient(page);
+  await client.call("bots.create", {
+    operationId: "review", templateId: "code-reviewer",
+    profile: { id: "review", name: "Code Reviewer" },
+  });
+  await page.getByRole("navigation", { name: "Bot rail" }).waitFor();
+  return page;
+}

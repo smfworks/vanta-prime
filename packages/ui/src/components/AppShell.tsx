@@ -1,3 +1,5 @@
+import { SkipLink } from "./ui/SkipLink.js";
+import { LiveStatus } from "./ui/LiveStatus.js";
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { ConnectionSnapshot } from "../connectionState.js";
 import { isModalOpen } from "../commands.js";
@@ -50,7 +52,6 @@ function ReconnectingBar({
 }) {
   return (
     <div
-      role="status"
       id="reconnecting-bar"
       className="border-b border-vp-warn/40 bg-vp-warn/10 px-4 py-2 sm:px-6"
     >
@@ -119,16 +120,8 @@ export function AppShell({
     <div
       className={`flex bg-vp-void text-vp-text ${route.area === "chat" ? "h-full overflow-hidden" : "min-h-full"}`}
     >
-      <a
-        href="#workspace"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-vp-elevated focus:p-3"
-        onClick={(event) => {
-          event.preventDefault();
-          document.getElementById("workspace")?.focus();
-        }}
-      >
-        Skip to workspace
-      </a>
+      <SkipLink />
+      <LiveStatus state={connection.phase} />
       {/* Always mounted, because screen readers only announce changes to a known region. */}
       <p role="status" className="sr-only">
         {counts.approvals > 0

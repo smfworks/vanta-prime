@@ -6,6 +6,7 @@
  */
 :root {
   color-scheme: dark;
+  --vp-scrim: #000000;
   --vp-navigation: #0b0e15;
   --vp-composer: #121721;
   --vp-focus: #91e4ff;
@@ -46,6 +47,7 @@
  */
 :root[data-theme="light"] {
   color-scheme: light;
+  --vp-scrim: #000000;
   --vp-navigation: #f1f4f9;
   --vp-composer: #f8faff;
   --vp-focus: #0053c2;
@@ -71,6 +73,7 @@
 
 /* Tailwind utility names used across panels, mapped to the semantic tokens. */
 @theme inline {
+  --color-vp-scrim: var(--vp-scrim);
   --font-mono: var(--vp-mono);
   --color-vp-navigation: var(--vp-navigation);
   --color-vp-void: var(--vp-bg);
@@ -243,9 +246,9 @@ textarea::placeholder {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
+    animation: none !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
@@ -410,8 +413,8 @@ nav[aria-label="Console areas"] a[aria-current="page"] {
 .bot-editor :is(input,textarea,select,button) {
   background: var(--vp-surface);
   color: inherit;
-  border: 1px solid currentColor;
-  border-radius: .55rem;
+  border: 1px solid var(--vp-boundary);
+  border-radius: var(--vp-control-radius);
   padding: .48rem .7rem;
   max-width: 100%;
 }
@@ -420,7 +423,7 @@ nav[aria-label="Console areas"] a[aria-current="page"] {
 .bot-editor button { margin:.25rem; }
 .bot-editor button:is(:hover,[aria-pressed=true]) { background:var(--vp-fill); text-decoration:underline; }
 .bot-editor button:disabled { cursor:not-allowed; border-style:dashed; }
-.bot-editor :focus-visible { outline: 2px solid currentColor; outline-offset:2px; }
+.bot-editor :focus-visible { outline: 2px solid var(--vp-focus); outline-offset:2px; }
 .bot-editor pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
 
 /* Keep conversation controls legible and reachable at narrow widths. */
@@ -437,4 +440,26 @@ nav[aria-label="Console areas"] a[aria-current="page"] {
 [data-code-block] button:hover {
   background: var(--vp-fill);
   color: var(--vp-text);
+}
+
+@keyframes vp-think {
+  50% { opacity: .58; transform: translateY(-1px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vp-thinking { animation: vp-think 1.4s ease-in-out infinite; }
+  :where(button, nav a) { transition: background-color 140ms, box-shadow 140ms; }
+}
+:where(button:enabled, nav a):active {
+  box-shadow: inset 0 0 0 2px var(--vp-boundary);
+}
+:where(button:enabled, nav a):hover { cursor: pointer; }
+:where(main, dialog) :is(h1,h2,h3) {
+  text-wrap: balance;
+  letter-spacing: -.015em;
+}
+main[data-route="fleet"] article { box-shadow: var(--vp-shadow-card); }
+main[data-route="fleet"] article:focus-within { border-color: var(--vp-focus); }
+@media (max-width: 40rem) {
+  :where(main, header, dialog) :is(input, select, textarea) { max-width: 100%; min-width: 0; }
+  :where(main, header, dialog) button { overflow-wrap: anywhere; }
 }

@@ -1,5 +1,5 @@
 import { useRef, useEffect } from "react";
-import { Avatar } from "../ui/Avatar.js";
+import { BotAvatar } from "./BotAvatar.js";
 import { status } from "../../botSelectors.js";
 import { botHref } from "../../botNavigation.js";
 import type { Bot } from "../../botStore.js";
@@ -35,13 +35,13 @@ export function Portrait({ bot: b }: { bot: Bot }) {
   return (
     <span
       className={
-        "relative inline-flex rounded-full " + (b.active.length ? "ring-2 ring-current" : "")
+        "relative inline-flex shrink-0 rounded-full " + (b.active.length ? "ring-2 ring-current" : "")
       }
     >
       {b.identity.avatar.assetId ? (
         <Raster botId={b.botId} assetId={b.identity.avatar.assetId} />
       ) : (
-        <Avatar name={b.identity.avatar.glyph || b.name} accent={b.identity.accentColor} />
+        <BotAvatar bot={b} />
       )}
       <span
         aria-hidden="true"
@@ -114,7 +114,7 @@ export function BotRail() {
               .join(" · ");
             return (
               <a
-                className="grid min-h-14 place-items-center border-l-4 border-transparent aria-[current=page]:border-current aria-[current=page]:bg-vp-fill"
+                className="grid hover:bg-vp-fill min-h-14 place-items-center border-l-4 border-transparent aria-[current=page]:border-current aria-[current=page]:bg-vp-fill"
                 key={b.botId}
                 href={botHref(b.botId, "chat")}
                 aria-current={p.selected === b ? "page" : undefined}

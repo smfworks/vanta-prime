@@ -1,3 +1,7 @@
+import { Skeleton } from "../ui/Skeleton.js";
+import { EmptyState } from "../ui/EmptyState.js";
+import { ErrorState } from "../ui/ErrorState.js";
+import { LiveStatus } from "../ui/LiveStatus.js";
 import { storedDraft, draftEnabled, managedDraft } from "../../chatDrafts.js";
 import { submissionId, provisionalSession } from "../../sessionMemory.js";
 import { reconcile } from "../../chatStreaming.js";
@@ -28,18 +32,34 @@ function ActivityList({ id }: { id: string }) {
   const { client, selected } = useBots()!;
   const [data, set] = useState<Panel>();
   const [error, fail] = useState(false);
+  const [attempt, retry] = useState(0);
   useEffect(() => {
     let live = true;
     client
       .call<Panel>(botPanels.activity, { botId: id })
-      .then((v) => live && set(v))
+      .then((v) => {
+        if (!Array.isArray(v?.items)) throw Error("Invalid activity list");
+        if (live) {
+          fail(false);
+          set(v);
+        }
+      })
       .catch(() => live && fail(true));
     return () => {
       live = false;
     };
-  }, [id, client, selected?.latest?.runId]);
-  if (error) return <p role="alert">Could not load activity.</p>;
-  if (!data) return <p>Loading…</p>;
+  }, [id, client, selected?.latest?.runId, attempt]);
+  if (error)
+    return (
+      <ErrorState
+        title="Could not load activity."
+        onRetry={() => {
+          fail(false);
+          retry((n) => n + 1);
+        }}
+      />
+    );
+  if (!data) return <Skeleton label="Loading activity" />;
   const rows = data.items.map((a) => (
     <li key={a.runId}>
       <a
@@ -52,7 +72,7 @@ function ActivityList({ id }: { id: string }) {
   return rows.length ? (
     <ul className="space-y-3 rounded-xl bg-vp-surface p-5">{rows}</ul>
   ) : (
-    <p>No activity yet.</p>
+    <EmptyState title="No activity yet.">Completed runs will appear here.</EmptyState>
   );
 }
 
@@ -342,8 +362,12 @@ function Conversation({ bot, sessionId, jump }: { jump?: number; bot: Bot; sessi
     }
   }
   const last = bot.latest;
+  const response = run
+    ? bot.approval ? "waiting" : "running"
+    : last?.sessionId === sessionId ? last?.status : undefined;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <LiveStatus state={response} />
       <ScopedTranscript
         turns={turns}
         stream={stream}
@@ -608,7 +632,7 @@ export function BotWorkspace({
               sessionId={thread}
             />
           ) : (
-            <p>Loading conversations…</p>
+            <Skeleton label="Loading conversations" />
           )}
         </div>
       ) : Resource ? (

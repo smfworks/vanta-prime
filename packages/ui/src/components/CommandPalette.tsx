@@ -72,7 +72,7 @@ export function CommandPalette({
         // Only the backdrop reports the dialog itself as the target.
         if (event.target === dialog.current) onClose();
       }}
-      className="mx-auto mt-[12vh] mb-auto w-[min(40rem,calc(100vw-1.5rem))] max-w-none overflow-hidden rounded-[14px] border border-vp-border bg-vp-elevated p-0 text-vp-text shadow-vp-raised backdrop:bg-black/60"
+      className="mx-auto mt-[12vh] mb-auto w-[min(40rem,calc(100vw-1.5rem))] max-w-none overflow-hidden rounded-[var(--vp-dialog-radius)] border border-vp-border bg-vp-elevated p-0 text-vp-text shadow-vp-raised backdrop:bg-vp-scrim/60"
     >
       <div className="flex items-center gap-3 border-b-2 border-vp-border px-4 focus-within:border-vp-electric">
         <IconSearch className="h-4 w-4 shrink-0 text-vp-muted" />
@@ -101,7 +101,7 @@ export function CommandPalette({
         id={`${id}-list`}
         role="listbox"
         aria-label="Commands"
-        className="vp-scroll max-h-[min(26rem,56vh)] overflow-y-auto p-2"
+        className="vp-scroll max-h-[min(26rem,56dvh)] overflow-y-auto p-2"
       >
         {sections.map((section) => (
           <div key={section.group} role="group" aria-label={section.group} className="pb-1">

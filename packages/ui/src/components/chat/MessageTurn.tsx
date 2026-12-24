@@ -118,7 +118,7 @@ export const MessageTurn = memo(function MessageTurn({
             data-message-role="user"
             className="rounded-[10px] border border-vp-border bg-vp-fill px-4 py-3"
           >
-            <div className="flex items-center gap-2 text-xs text-vp-muted">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-vp-muted">
               <span className="font-semibold text-vp-text">You</span>
               <Timestamp value={turn.user.timestamp} />
             </div>
@@ -165,13 +165,12 @@ export const MessageTurn = memo(function MessageTurn({
         <div className="min-w-0">
           <article
             data-message-role="assistant"
-            // Screen readers announce the reply once, when it is no longer busy.
-            aria-live="polite"
+            aria-live="off"
             aria-busy={running}
             aria-label={running ? "Streaming assistant response" : "Assistant response"}
             className="min-w-0 px-1"
           >
-            <div className="flex items-center gap-2 text-xs text-vp-muted">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-vp-muted">
               <span className="font-semibold text-vp-text">Vanta</span>
               {turn.answeredAt ? <Timestamp value={turn.answeredAt} /> : null}
             </div>

@@ -97,7 +97,7 @@ export function BotWizard({ close, done }: { close: () => void; done?: () => voi
   return (
     <Dialog title="Create bot" size="lg" onClose={close}>
       <form
-        className="bot-editor"
+        className="bot-editor min-w-0 [overflow-wrap:anywhere]"
         onSubmit={(e) => {
           e.preventDefault();
           if (step < 4) go(step + 1);

@@ -12,7 +12,8 @@ export class BotEvents {
     return this.partial;
   }
   private sequence = 0;
-  private buffer: object[] = [];
+  private buffer: { frame: string; bytes: number }[] = [];
+  private retainedBytes = 0;
   constructor(readonly identity: BotTurnIdentity) {}
   emit(type: string, payload: unknown = {}) {
     if (this.closed) return;
@@ -25,7 +26,7 @@ export class BotEvents {
     ) {
       this.partial = (this.partial + payload.delta).slice(-65536);
     }
-    this.buffer.push({
+    const event = {
       ...this.identity,
       version: 1,
       eventId: randomUUID(),
@@ -33,8 +34,23 @@ export class BotEvents {
       timestamp: new Date().toISOString(),
       type,
       payload,
-    });
-    if (this.buffer.length > 256) this.buffer.shift();
+    };
+    // Keep a contiguous replay suffix. An oversized frame expires older cursors.
+    let frame: string;
+    try {
+      frame = JSON.stringify(event);
+    } catch {
+      // A non-JSON provider result must not strand the run in finish().
+      this.buffer = [];
+      this.retainedBytes = 0;
+      return;
+    }
+    const bytes = Buffer.byteLength(frame);
+    this.buffer.push({ frame, bytes });
+    this.retainedBytes += bytes;
+    while (this.buffer.length > 256 || this.retainedBytes > 1024 * 1024) {
+      this.retainedBytes -= this.buffer.shift()!.bytes;
+    }
   }
   replay(after = 0) {
     if (!Number.isSafeInteger(after) || after < 0 || after > this.sequence)
@@ -44,7 +60,7 @@ export class BotEvents {
       cursor: this.sequence,
       ...(start < 0 && this.partial ? { partial: this.partial } : {}),
       resyncRequired: start < 0,
-      events: start < 0 ? [] : this.buffer.slice(start),
+      events: start < 0 ? [] : this.buffer.slice(start).map(({ frame }) => JSON.parse(frame) as object),
     };
   }
 }

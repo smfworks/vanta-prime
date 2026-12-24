@@ -442,7 +442,7 @@ export function OnboardingWizard({
         // Browsers may force a modal shut on repeated Escape.
         if (!dialogRef.current?.open) close();
       }}
-      className="m-auto max-h-[92vh] w-[min(48rem,calc(100vw-1.5rem))] max-w-none flex-col overflow-hidden rounded-[14px] border border-vp-border bg-vp-surface p-0 text-vp-text backdrop:bg-black/60 open:flex"
+      className="m-auto max-h-[92vh] w-[min(48rem,calc(100vw-1.5rem))] max-w-none flex-col overflow-hidden rounded-[14px] border border-vp-border bg-vp-surface p-0 text-vp-text backdrop:bg-vp-scrim/60 open:flex"
     >
         <div className="flex items-start justify-between gap-3 border-b border-vp-border px-5 py-4 sm:px-6">
           <div>

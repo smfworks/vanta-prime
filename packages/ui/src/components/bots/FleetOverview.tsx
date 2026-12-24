@@ -1,3 +1,4 @@
+import { EmptyState } from "../ui/EmptyState.js";
 import { CreateBot } from "./BotWizard.js";
 import { useState } from "react";
 import { matches } from "../../botSelectors.js";
@@ -56,7 +57,7 @@ export function FleetOverview() {
         </select>
         <button onClick={() => toggle(!list)}>{list ? "Grid" : "List"}</button>
       </div>
-      {!rows.length && <p>{bots.length ? "No matches" : "No bots provisioned yet."}</p>}
+      {!rows.length && <EmptyState title={bots.length ? "No matches" : "No bots provisioned yet."}>{bots.length ? "Try another name or change the status filter." : "Create a bot to start a conversation."}</EmptyState>}
       <div
         className={
           "grid gap-4 " + (list ? "" : "grid-cols-[repeat(auto-fit,minmax(min(100%,300px),1fr))]")

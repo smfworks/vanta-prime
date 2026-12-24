@@ -55,7 +55,7 @@ export function BotSwitcher({ close }: { close: () => void }) {
           {b.name} · {b.botId} · {status(b)}
         </a>
       ))}
-      <div className="mt-4 flex justify-between">
+      <div className="mt-4 flex flex-wrap gap-2 justify-between">
         <CreateBot done={close} />
         <a onClick={close} href="#/fleet">
           Fleet

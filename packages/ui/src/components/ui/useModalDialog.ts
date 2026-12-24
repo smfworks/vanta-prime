@@ -15,7 +15,7 @@ export function useModalDialog(ref: RefObject<HTMLDialogElement | null>): void {
     if (!dialog.open) dialog.showModal();
     return () => {
       dialog.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [ref]);
 }
@@ -27,7 +27,7 @@ export function keepTabInside(event: KeyboardEvent<HTMLDialogElement>): void {
   // A dialog opened on top of this one manages its own focus.
   if (event.target.closest("dialog") !== dialog) return;
   const stops = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (node) => node.getClientRects().length > 0
+    (node) => node.tabIndex >= 0 && !node.closest("[inert]") && node.getClientRects().length > 0
   );
   const first = stops[0];
   const last = stops[stops.length - 1];

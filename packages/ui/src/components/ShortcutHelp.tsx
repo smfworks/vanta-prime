@@ -17,7 +17,7 @@ export function ShortcutHelp({ modifier, onClose }: { modifier: string; onClose:
             <h3 className="mb-2 text-sm font-semibold">{section.title}</h3>
             <dl className="space-y-2 text-sm">
               {section.items.map((item) => (
-                <div key={item.label} className="flex items-center justify-between gap-4">
+                <div key={item.label} className="flex flex-wrap items-center justify-between gap-2">
                   <dt className="text-vp-muted">{item.label}</dt>
                   <dd className="flex shrink-0 items-center gap-1">
                     {item.keys.map((key) => (
