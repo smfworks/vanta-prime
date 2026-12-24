@@ -16,12 +16,7 @@ import type {
  */
 
 export type ToolStepState =
-  | "running"
-  | "waiting"
-  | "completed"
-  | "failed"
-  | "blocked"
-  | "cancelled";
+  "running" | "waiting" | "completed" | "failed" | "blocked" | "cancelled";
 
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled" | "unanswered";
 
@@ -351,9 +346,10 @@ function mergeSaved(live: ChatTurn, saved: ChatTurn, savedIndex: number, at: num
   const merged: ChatTurn = {
     ...live,
     savedIndex,
-    user: live.user && !redacted
-      ? { ...live.user, timestamp: saved.user?.timestamp ?? live.user.timestamp }
-      : saved.user,
+    user:
+      live.user && !redacted
+        ? { ...live.user, timestamp: saved.user?.timestamp ?? live.user.timestamp }
+        : saved.user,
     steps: live.steps.length > 0 ? live.steps : saved.steps,
     answeredAt: saved.answeredAt ?? live.answeredAt,
   };
@@ -513,19 +509,20 @@ function applyTool(chat: SessionChat, action: Extract<ChatAction, { type: "tool"
 
   if (action.phase === "start") {
     if (existing && isOpen(existing) && !existing.provisional) return open.chat;
-    const next = existing?.provisional && isOpen(existing)
-      ? replaceStep(turn, {
-          ...existing,
-          callId: action.callId,
-          args: action.args ?? existing.args,
-          provisional: undefined,
-        })
-      : {
-          ...turn,
-          // Text before and after a tool call are separate paragraphs.
-          answer: turn.answer && !turn.answer.endsWith("\n") ? `${turn.answer}\n\n` : turn.answer,
-          steps: [...turn.steps, create()],
-        };
+    const next =
+      existing?.provisional && isOpen(existing)
+        ? replaceStep(turn, {
+            ...existing,
+            callId: action.callId,
+            args: action.args ?? existing.args,
+            provisional: undefined,
+          })
+        : {
+            ...turn,
+            // Text before and after a tool call are separate paragraphs.
+            answer: turn.answer && !turn.answer.endsWith("\n") ? `${turn.answer}\n\n` : turn.answer,
+            steps: [...turn.steps, create()],
+          };
     return replaceTurn(open.chat, next);
   }
 
@@ -816,4 +813,8 @@ export function turnVerdict(
 
 export function threadKey(botId: string, sessionId?: string) {
   return JSON.stringify([botId, sessionId]);
+}
+
+export function turnOrigin(turn: { routine?: boolean; cancelled?: boolean }) {
+  return [turn.routine && "Routine", turn.cancelled && "Stopped"].filter(Boolean).join(" · ");
 }

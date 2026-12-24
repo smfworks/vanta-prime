@@ -1,3 +1,7 @@
+import { attachment } from "./botAttachments.js";
+import { chatParts, interruptible } from "./botChat.js";
+import { botContext } from "./botContext.js";
+import { branchPrefix, searchTurns, exportTranscript } from "@vanta-prime/memory";
 import { retirement } from "./botOperations.js";
 import { importBot } from "./botImport.js";
 import { uploadAvatar } from "./botAssets.js";
@@ -218,13 +222,7 @@ export class BotResources {
       )
         throw new BotError("BOT_POLICY_DENIED", "Use the configured model.");
     }
-    const attachments = (p.attachments ?? []) as Params[];
-    if (attachments.length > 8) throw new Error("Too many attachments");
-    const context = attachments.map((item) => {
-      const asset = memory.ownership.asset(requiredString(item.assetId));
-      if (asset.sessionId !== sessionId) return mismatch();
-      return asset.content;
-    });
+    const parts = chatParts(memory.ownership, sessionId, prompt, p.attachments ?? []);
     return this.runs.start(
       botId,
       sessionId,
@@ -275,7 +273,10 @@ export class BotResources {
           id: selected.id,
           complete: (req) => {
             checkCurrent();
-            return selected.complete({ ...req, temperature: temperature ?? req.temperature });
+            return interruptible(
+              signal,
+              selected.complete({ ...req, temperature: temperature ?? req.temperature })
+            );
           },
         };
         const model = botModelRouting(agentContext, botId, runtime.getModel(), provider.id);
@@ -327,31 +328,67 @@ export class BotResources {
             memory,
             isRegulatoryMode: () => policy.getSettings().regulatory.enabled,
           });
+          const trace: string[] = [];
+          const step = (label: string) => {
+            if (trace.length < 100)
+              trace.push(new Date().toISOString() + " · " + label.slice(0, 128));
+          };
           const result = await turn.runTurn({
+            chatRun: {
+              runId: events.identity.runId,
+              routine: ancestry.length > 0,
+              trace,
+              approval: (toolName, approved) => {
+                const summary =
+                  toolName + (approved ? " approved" : " approval required or denied");
+                step(summary);
+                events.emit("chat.approval", { summary });
+              },
+              partial: () => events.snapshot(),
+            },
             botId,
             agentContext,
             sessionId,
-            userPrompt: [prompt, ...context.map((c) => JSON.stringify({ attachment: c }))].join(
-              "\n"
-            ),
+            ...parts,
             signal,
             settings,
-            onTextDelta: (delta) => events.emit("chat.delta", { delta }),
+            onTextDelta: (delta) => {
+              if (!signal.aborted) events.emit("chat.delta", { delta });
+            },
+            onVerificationEvent: (event) => {
+              const summary = event.toolName + " verification " + event.status;
+              step(summary);
+              events.emit("chat.reasoning", { summary });
+            },
             turnHooks: {
-              onToolCall: (call) =>
-                events.emit("chat.toolStarted", { name: call.name, id: call.id }),
+              onToolCall: (call) => {
+                step(
+                  call.name +
+                    " started · " +
+                    Object.keys(call.arguments ?? {}).length +
+                    " arguments"
+                );
+                events.emit("chat.toolStarted", { name: call.name, id: call.id });
+              },
               beforeToolExecute: ({ call }) => {
                 checkCurrent();
                 events.emit("chat.toolUpdated", { id: call.id });
               },
-              afterToolExecute: ({ call, error }) =>
-                events.emit("chat.toolCompleted", { id: call.id, failed: !!error }),
+              afterToolExecute: ({ call, error }) => {
+                step(call.name + (error ? " failed" : " completed"));
+                events.emit("chat.toolCompleted", { id: call.id, failed: !!error });
+              },
             },
           });
           signal.throwIfAborted();
           if (result.stopReason === "provider_error") throw new Error("Provider failed");
           if (result.usage) events.emit("chat.usage", result.usage);
-          const artifact = memory.ownership.attach(sessionId, "artifact", result.output);
+          const artifact = memory.ownership.output(
+            sessionId,
+            events.identity.runId,
+            result.output,
+            result.usage
+          );
           events.emit("chat.artifact", artifact);
           this.automation.event(
             botId,
@@ -360,7 +397,12 @@ export class BotResources {
             { sessionId },
             ancestry
           );
-          return { output: result.output, model: usedModel ?? model, artifact };
+          return {
+            usage: result.usage,
+            output: result.output,
+            model: usedModel ?? model,
+            artifact,
+          };
         } finally {
           local.close();
         }
@@ -572,8 +614,10 @@ export class BotResources {
         resolveBotScope(store, botId);
         const parent = session();
         const turns = await memory.readTranscript(parent.sessionId);
+        const prefix = branchPrefix(turns, p.beforeIndex);
         const branch = sessions.create(parent.title, parent.sessionId);
-        for (const turn of turns) await memory.appendTurn({ ...turn, sessionId: branch.sessionId });
+        for (const turn of prefix)
+          await memory.appendTurn({ ...turn, runId: undefined, sessionId: branch.sessionId });
         return branch;
       }
       case "botSessions.create":
@@ -582,17 +626,40 @@ export class BotResources {
       case "botSessions.list":
         return { sessions: sessions.list() };
       case "botSessions.get":
-      case "botSessions.export":
-        return { ...session(), turns: await memory.readTranscript(session().sessionId) };
+      case "botSessions.export": {
+        const record = session();
+        const turns = await memory.readTranscript(record.sessionId);
+        if (method === "botSessions.export" && p.format)
+          return { content: exportTranscript(turns, p.format) };
+        const outputs = sessions.outputs(record.sessionId);
+        return {
+          ...record,
+          turns: turns.map((t) =>
+            t.runId && t.role === "assistant" ? { ...t, ...outputs.get(t.runId) } : t
+          ),
+          context: botContext(turns, store.bots.metadata(botId).modelSettings.contextLimit),
+        };
+      }
       case "botSessions.update": {
         const s = session();
         return sessions.update(
           s.sessionId,
           typeof p.title === "string" ? p.title : s.title,
-          typeof p.pinned === "boolean" ? p.pinned : s.pinned
+          typeof p.pinned === "boolean" ? p.pinned : s.pinned,
+          typeof p.archived === "boolean" ? p.archived : s.archived
         );
       }
       case "botSessions.search":
+        if (p.transcript === true) {
+          const query = requiredString(p.query);
+          const hits = [];
+          for (const row of p.sessionId ? [session()] : sessions.list()) {
+            const matches = searchTurns(await memory.readTranscript(row.sessionId), query);
+            for (const match of matches) hits.push({ ...match, sessionId: row.sessionId });
+            if (hits.length >= 100) break;
+          }
+          return { hits: hits.slice(0, 100) };
+        }
       case "botContext.search":
         return { hits: await memory.searchSessionsHybrid(requiredString(p.query)) };
       case "studio.note": {
@@ -615,6 +682,7 @@ export class BotResources {
           sessions: sessions.list().length,
         };
       case "botContext.attach":
+        attachment(requiredString(p.content), p.name);
         return sessions.attach(session().sessionId, "attachment", requiredString(p.content));
       case "botAssets.get":
       case "botAssets.remove":

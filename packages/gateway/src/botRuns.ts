@@ -111,6 +111,7 @@ export class BotRuns {
       status: run.status,
       reason: run.reason,
       result: run.result,
+      ...(run.status === "cancelled" ? { partial: run.events.snapshot() } : {}),
       ...run.events.replay(after),
     };
   }

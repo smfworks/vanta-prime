@@ -39,16 +39,10 @@ export function SessionsPanel(props: {
   onSearch: (event: FormEvent) => void;
 }) {
   return (
-    <section
-      id="sessions"
-      aria-label="Sessions"
-      className="vp-panel overflow-hidden rounded-2xl"
-    >
+    <section id="sessions" aria-label="Sessions" className="vp-panel overflow-hidden rounded-2xl">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-vp-border/70 px-5 py-4">
         <div>
-          <div className="text-xs text-vp-muted">
-            Conversation history
-          </div>
+          <div className="text-xs text-vp-muted">Conversation history</div>
           <h2 className="text-sm font-semibold text-vp-text">Sessions</h2>
         </div>
         <button
@@ -61,10 +55,7 @@ export function SessionsPanel(props: {
         </button>
       </div>
 
-      <form
-        onSubmit={props.onSearch}
-        className="border-b border-vp-border/70 px-4 py-3"
-      >
+      <form onSubmit={props.onSearch} className="border-b border-vp-border/70 px-4 py-3">
         <label className="sr-only" htmlFor="session-search">
           Search sessions
         </label>
@@ -110,9 +101,7 @@ export function SessionsPanel(props: {
                       <Timestamp value={hit.timestamp} relative />
                     </span>
                   </div>
-                  <div className="mt-1 text-xs leading-5 text-vp-muted">
-                    {hit.snippet}
-                  </div>
+                  <div className="mt-1 text-xs leading-5 text-vp-muted">{hit.snippet}</div>
                 </button>
               </li>
             ))}
@@ -150,9 +139,7 @@ export function SessionsPanel(props: {
                     </span>
                   </div>
                   {session.lastPreview && (
-                    <div className="mt-1 truncate text-xs text-vp-muted">
-                      {session.lastPreview}
-                    </div>
+                    <div className="mt-1 truncate text-xs text-vp-muted">{session.lastPreview}</div>
                   )}
                 </button>
               </li>
@@ -171,3 +158,13 @@ export function createSessionId(): string {
 }
 
 export const ACTIVE_SESSION_STORAGE_KEY = "vp_active_session";
+
+export function sortedThreads<T extends { pinned?: boolean; archived?: boolean; title: string }>(
+  threads: T[],
+  query: string,
+  archive: boolean
+) {
+  return threads
+    .filter((t) => !!t.archived === archive && t.title.toLowerCase().includes(query.toLowerCase()))
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+}

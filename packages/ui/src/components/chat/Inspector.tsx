@@ -27,13 +27,17 @@ function StepTab({ turns, selection }: { turns: ChatTurn[]; selection: StepSelec
   const step = turns
     .find((turn) => turn.id === selection?.turnId)
     ?.steps.find((item) => item.id === selection?.stepId);
-  if (!step) return <Empty>Expand a tool step and choose “Open in inspector” to see it here.</Empty>;
+  if (!step)
+    return <Empty>Expand a tool step and choose “Open in inspector” to see it here.</Empty>;
   const { verb, target } = toolPhrase(step);
   return (
     <>
       <h3 className="mb-3 font-semibold break-words">
         {verb} {target ? <span className="font-mono text-sm">{target}</span> : null}
       </h3>
+      <p className="mb-2 text-xs">
+        {step.approved === undefined ? "" : step.approved ? "Approval granted" : "Approval denied"}
+      </p>
       <StepDetails step={step} />
     </>
   );

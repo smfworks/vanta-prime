@@ -38,6 +38,10 @@ import {
 } from "./vector.js";
 
 export interface SessionTurnRecord {
+  routine?: boolean;
+  cancelled?: boolean;
+  runId?: string;
+  trace?: string[];
   botId?: string;
   sessionId: string;
   agentId: string;
@@ -134,6 +138,12 @@ function parseTurnLine(line: string, sessionId: string): SessionTurnRecord | nul
       content: parsed.content,
       timestamp: parsed.timestamp,
     };
+    if (parsed.routine === true) record.routine = true;
+    if (parsed.cancelled === true) record.cancelled = true;
+    if (typeof parsed.runId === "string") record.runId = parsed.runId;
+    if (Array.isArray(parsed.trace)) {
+      record.trace = parsed.trace.filter((s) => typeof s === "string").slice(0, 100);
+    }
     if (typeof parsed.toolName === "string") record.toolName = parsed.toolName;
     if (typeof parsed.verdict === "string") record.verdict = parsed.verdict;
     return record;

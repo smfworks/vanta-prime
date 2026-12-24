@@ -1,3 +1,9 @@
+import { Markdown } from "./Markdown.js";
+import { ProgressSummary } from "./ProgressSummary.js";
+import { ArtifactCard } from "./ArtifactCard.js";
+import { TurnActions } from "./TurnActions.js";
+import { turnOrigin } from "../../chatStore.js";
+import { quote, type ChatBlock } from "../../chatBlocks.js";
 import { WorkspaceLayout } from "../WorkspaceLayout.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { runningTurn, type PromptInput, type SessionChat } from "../../chatStore.js";
@@ -144,7 +150,12 @@ export function ChatView({
   useEffect(() => {
     if (!sessionsOpen && !inspectorOpen) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        document.querySelector("dialog[open]")
+      )
+        return;
       if (sessionsOpen) setSessionsOpen(false);
       else setInspectorOpen(false);
     };
@@ -174,10 +185,20 @@ export function ChatView({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="max-h-[25%] overflow-auto empty:hidden">{notice}</div>
-      <WorkspaceLayout close={() => setInspectorOpen(false)} inspector={inspectorOpen ? (
-        <Inspector turns={turns} tab={tab} selection={selection} onTab={setTab}
-          onClose={() => setInspectorOpen(false)} />
-      ) : null}>
+      <WorkspaceLayout
+        close={() => setInspectorOpen(false)}
+        inspector={
+          inspectorOpen ? (
+            <Inspector
+              turns={turns}
+              tab={tab}
+              selection={selection}
+              onTab={setTab}
+              onClose={() => setInspectorOpen(false)}
+            />
+          ) : null
+        }
+      >
         {/* One instance: a sidebar on wide screens, a drawer on narrow ones. */}
         <div
           role={sessionsOpen ? "dialog" : undefined}
@@ -246,6 +267,12 @@ export function ChatView({
               <div className="mx-auto max-w-[760px] space-y-8">
                 {turns.map((turn) => (
                   <MessageTurn
+                    reply={(value) => {
+                      onDraft({
+                        text: (chat.draft.text ? chat.draft.text + "\n" : "") + quote(value),
+                      });
+                      document.getElementById("chat-message")?.focus();
+                    }}
                     key={turn.id}
                     turn={turn}
                     selectedStepId={
@@ -260,7 +287,10 @@ export function ChatView({
                 ))}
                 {turns.length === 0 ? (
                   loading ? (
-                    <p className="flex items-center gap-2 text-sm text-vp-muted"><ProgressRing label="Loading" />Loading conversation…</p>
+                    <p className="flex items-center gap-2 text-sm text-vp-muted">
+                      <ProgressRing label="Loading" />
+                      Loading conversation…
+                    </p>
                   ) : (
                     <StarterSuggestions
                       settings={settings}
@@ -302,39 +332,98 @@ export function ChatView({
             onDismissFailure={onDismissFailure}
           />
         </section>
-
       </WorkspaceLayout>
     </div>
   );
 }
 
 export function ScopedTranscript({
+  reply,
+  branch,
+  steps,
+  jump,
+  attach,
   turns,
   name,
   stream,
 }: {
-  turns: { role: string; content: string }[];
+  turns: ChatBlock[];
+  attach: (id: string) => void;
+  reply: (value: string) => void;
+  branch?: (index: number, retry: boolean) => void;
+  steps: string[];
+  jump?: number;
   name: string;
   stream: string;
 }) {
   const end = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
+  let previousUser = -1;
+  const parents = turns.map((turn, index) => {
+    if (turn.role === "user") previousUser = index;
+    return previousUser;
+  });
   useLayoutEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
-  }, [turns.length, stream]);
+    if (jump !== undefined) {
+      document.getElementById("turn-" + jump)?.scrollIntoView({ block: "center" });
+      return;
+    }
+    if (followBottom.current) end.current?.scrollIntoView({ block: "nearest" });
+  }, [turns.length, stream, jump]);
   return (
     <div
       role="log"
       aria-label="Conversation"
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      }}
       className="vp-scroll min-h-24 flex-1 space-y-4 overflow-auto py-4 [overflow-wrap:anywhere]"
     >
       {turns.map((turn, i) => (
-        <div key={i} className="whitespace-pre-wrap rounded-lg bg-vp-surface p-4">
+        <div
+          id={"turn-" + i}
+          key={i}
+          className={turn.role === "user" ? "rounded-lg bg-vp-surface p-4" : "p-3"}
+        >
           <strong className="mb-2 block text-sm">
             {turn.role === "assistant" ? name : turn.role === "user" ? "You" : "Tool"}
           </strong>
-          <p>{turn.content}</p>
+          {turnOrigin(turn) && (
+            <span className="rounded bg-vp-fill px-2 text-sm">{turnOrigin(turn)}</span>
+          )}
+          {turn.timestamp && (
+            <time className="text-xs"> {new Date(turn.timestamp).toLocaleString()}</time>
+          )}
+          <ProgressSummary steps={turn.trace} />
+          {turn.role === "assistant" ? (
+            <Markdown text={turn.content} />
+          ) : turn.role === "tool" ? (
+            <ProgressSummary steps={[turn.content]} />
+          ) : (
+            <p className="whitespace-pre-wrap">{turn.content}</p>
+          )}
+          {turn.role === "assistant" && turn.runId && turn.artifactId && (
+            <ArtifactCard
+              artifactId={turn.artifactId}
+              attach={attach}
+              runId={turn.runId}
+              content={turn.content}
+            />
+          )}
+          <TurnActions
+            text={turn.content}
+            reply={reply}
+            edit={branch && turn.role === "user" ? () => branch(i, false) : undefined}
+            retry={
+              branch && turn.role === "assistant" && parents[i] >= 0
+                ? () => branch(parents[i], true)
+                : undefined
+            }
+          />
         </div>
       ))}
+      <ProgressSummary steps={steps} />
       {stream && <p className="whitespace-pre-wrap">{stream}</p>}
       <div ref={end} />
     </div>

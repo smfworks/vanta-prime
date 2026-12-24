@@ -422,3 +422,19 @@ nav[aria-label="Console areas"] a[aria-current="page"] {
 .bot-editor button:disabled { cursor:not-allowed; border-style:dashed; }
 .bot-editor :focus-visible { outline: 2px solid currentColor; outline-offset:2px; }
 .bot-editor pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; }
+
+/* Keep conversation controls legible and reachable at narrow widths. */
+[aria-label="Bot conversations"] :where(button, summary),
+[aria-label="Conversation"] :where(button, summary),
+[data-code-block] button {
+  cursor: pointer;
+  min-height: 2rem;
+  border-radius: var(--vp-control-radius);
+  padding-inline: var(--vp-space-sm);
+}
+[aria-label="Bot conversations"] :where(button, summary):hover,
+[aria-label="Conversation"] :where(button, summary):hover,
+[data-code-block] button:hover {
+  background: var(--vp-fill);
+  color: var(--vp-text);
+}
