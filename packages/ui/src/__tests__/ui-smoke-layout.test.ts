@@ -31,13 +31,21 @@ describe.skipIf(!SMOKE_ENABLED)("Workspace layout", () => {
 
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
-        expect(await page.evaluate(() => document.documentElement.scrollWidth), String(width))
-          .toBeLessThanOrEqual(width);
-        expect(await composer.evaluate(node => {
-          const box = node.getBoundingClientRect();
-          return box.width > 0 && box.top >= 0 && box.bottom <= innerHeight &&
-            document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === node;
-        }), String(width)).toBe(true);
+        await page.evaluate(() => new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        ));
+        await expect.poll(
+          () => page.evaluate(() => document.documentElement.scrollWidth),
+          { message: String(width), timeout: 3000 }
+        ).toBeLessThanOrEqual(width);
+        await expect.poll(
+          () => composer.evaluate(node => {
+            const box = node.getBoundingClientRect();
+            return box.width > 0 && box.top >= 0 && box.bottom <= innerHeight &&
+              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === node;
+          }),
+          { message: String(width), timeout: 3000 }
+        ).toBe(true);
         expect(await violations(page), String(width)).toEqual([]);
 
         if (width === 1280 || width === 1920) {
