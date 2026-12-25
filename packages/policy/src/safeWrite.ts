@@ -12,11 +12,90 @@ function errnoCode(err: unknown): string | undefined {
     : undefined;
 }
 
+function isWithinRealRoot(rootReal: string, candidateReal: string): boolean {
+  return (
+    candidateReal === rootReal ||
+    candidateReal.startsWith(`${rootReal}${path.sep}`)
+  );
+}
+
+function parseConfinedSegments(
+  relativePath: string
+): { normalized: string; segments: string[]; fileName: string } | null {
+  const normalized = path.normalize(relativePath);
+  if (
+    path.isAbsolute(normalized) ||
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith(`..${path.sep}`)
+  ) {
+    return null;
+  }
+  const segments = normalized
+    .split(path.sep)
+    .filter((segment) => segment.length > 0);
+  if (
+    segments.length === 0 ||
+    segments.some((segment) => segment === "." || segment === "..")
+  ) {
+    return null;
+  }
+  const fileName = segments.pop()!;
+  return { normalized, segments, fileName };
+}
+
+/**
+ * Walks parent directory segments on non-Linux platforms (macOS, Windows) where
+ * /proc/self/fd is unavailable, rejecting symlinks at every segment and
+ * verifying realpath confinement under rootReal.
+ */
+async function walkParentDirNonLinux(
+  rootReal: string,
+  segments: string[],
+  createMissing: boolean
+): Promise<
+  | { ok: true; dirPath: string | null }
+  | { ok: false; reason: string }
+> {
+  let current = rootReal;
+  for (const segment of segments) {
+    const next = path.join(current, segment);
+    let st: Awaited<ReturnType<typeof fsp.lstat>> | null = null;
+    try {
+      st = await fsp.lstat(next);
+    } catch (err) {
+      if (errnoCode(err) !== "ENOENT") throw err;
+      if (!createMissing) return { ok: true, dirPath: null };
+      try {
+        await fsp.mkdir(next, { mode: 0o700 });
+      } catch (mkdirErr) {
+        if (errnoCode(mkdirErr) !== "EEXIST") throw mkdirErr;
+      }
+      st = await fsp.lstat(next);
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      return { ok: false, reason: "Path symlink blocked" };
+    }
+    const nextReal = await fsp.realpath(next);
+    if (!isWithinRealRoot(rootReal, nextReal)) {
+      return { ok: false, reason: "Path symlink blocked" };
+    }
+    current = nextReal;
+  }
+  return { ok: true, dirPath: current };
+}
+
+function noFollowFlag(): number {
+  return process.platform !== "win32" && typeof constants.O_NOFOLLOW === "number"
+    ? constants.O_NOFOLLOW
+    : 0;
+}
+
 /**
  * Writes a file inside workspaceRoot without following symlinks in any parent
- * directory or the final file. Directory file descriptors keep the path walk
- * anchored to the real root, so a parent-directory swap cannot redirect the
- * write outside the workspace.
+ * directory or the final file. On Linux, directory file descriptors keep the
+ * path walk anchored to the real root via /proc/self/fd; on macOS and Windows,
+ * each segment is verified via lstat and realpath confinement.
  */
 export async function writeFileWithinRoot(
   workspaceRoot: string,
@@ -31,25 +110,50 @@ export async function writeFileWithinRoot(
     return { ok: false, reason: "Workspace root does not exist" };
   }
 
-  const normalized = path.normalize(relativePath);
-  if (
-    path.isAbsolute(normalized) ||
-    normalized === "." ||
-    normalized === ".." ||
-    normalized.startsWith(`..${path.sep}`)
-  ) {
+  const parsed = parseConfinedSegments(relativePath);
+  if (!parsed) {
     return { ok: false, reason: "Path leaves workspace" };
   }
+  const { normalized, segments, fileName } = parsed;
 
-  const segments = normalized.split(path.sep).filter((segment) => segment.length > 0);
-  if (
-    segments.length === 0 ||
-    segments.some((segment) => segment === "." || segment === "..")
-  ) {
-    return { ok: false, reason: "Path leaves workspace" };
+  if (process.platform !== "linux") {
+    const walked = await walkParentDirNonLinux(rootReal, segments, true);
+    if (!walked.ok) return walked;
+    const destPath = path.join(walked.dirPath!, fileName);
+    try {
+      const existing = await fsp.lstat(destPath);
+      if (existing.isSymbolicLink() || !existing.isFile()) {
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+    } catch (err) {
+      if (errnoCode(err) !== "ENOENT") throw err;
+    }
+    const flags =
+      mode === "append"
+        ? constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | noFollowFlag()
+        : constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollowFlag();
+    let fileHandle: Awaited<ReturnType<typeof fsp.open>>;
+    try {
+      fileHandle = await fsp.open(destPath, flags, 0o600);
+    } catch (err) {
+      const code = errnoCode(err);
+      if (code === "ELOOP" || code === "ENOTDIR") {
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+      throw err;
+    }
+    try {
+      if (mode === "append") {
+        await fileHandle.appendFile(content, "utf8");
+      } else {
+        await fileHandle.writeFile(content, "utf8");
+      }
+    } finally {
+      await fileHandle.close();
+    }
+    return { ok: true, path: normalized };
   }
 
-  const fileName = segments.pop()!;
   let dirHandle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
     dirHandle = await fsp.open(
@@ -146,25 +250,44 @@ export async function readFileWithinRoot(
     return { ok: false, reason: "Workspace root does not exist" };
   }
 
-  const normalized = path.normalize(relativePath);
-  if (
-    path.isAbsolute(normalized) ||
-    normalized === "." ||
-    normalized === ".." ||
-    normalized.startsWith(`..${path.sep}`)
-  ) {
+  const parsed = parseConfinedSegments(relativePath);
+  if (!parsed) {
     return { ok: false, reason: "Path leaves workspace" };
   }
+  const { segments, fileName } = parsed;
 
-  const segments = normalized.split(path.sep).filter((segment) => segment.length > 0);
-  if (
-    segments.length === 0 ||
-    segments.some((segment) => segment === "." || segment === "..")
-  ) {
-    return { ok: false, reason: "Path leaves workspace" };
+  if (process.platform !== "linux") {
+    const walked = await walkParentDirNonLinux(rootReal, segments, false);
+    if (!walked.ok) return walked;
+    if (walked.dirPath === null) return { ok: true, content: null };
+    const destPath = path.join(walked.dirPath, fileName);
+    try {
+      const st = await fsp.lstat(destPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+    } catch (err) {
+      if (errnoCode(err) === "ENOENT") return { ok: true, content: null };
+      throw err;
+    }
+    try {
+      const fileHandle = await fsp.open(destPath, constants.O_RDONLY | noFollowFlag());
+      try {
+        const content = await fileHandle.readFile("utf8");
+        return { ok: true, content };
+      } finally {
+        await fileHandle.close();
+      }
+    } catch (err) {
+      const code = errnoCode(err);
+      if (code === "ENOENT") return { ok: true, content: null };
+      if (code === "ELOOP" || code === "ENOTDIR") {
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+      throw err;
+    }
   }
 
-  const fileName = segments.pop()!;
   let dirHandle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
     dirHandle = await fsp.open(
@@ -232,27 +355,80 @@ export async function stageAndCommitWithinRoot(
     return { ok: false, reason: "Workspace root does not exist" };
   }
 
-  const normalized = path.normalize(relativePath);
-  if (
-    path.isAbsolute(normalized) ||
-    normalized === "." ||
-    normalized === ".." ||
-    normalized.startsWith(`..${path.sep}`)
-  ) {
+  const parsed = parseConfinedSegments(relativePath);
+  if (!parsed) {
     return { ok: false, reason: "Path leaves workspace" };
   }
-
-  const segments = normalized.split(path.sep).filter((segment) => segment.length > 0);
-  if (
-    segments.length === 0 ||
-    segments.some((segment) => segment === "." || segment === "..")
-  ) {
-    return { ok: false, reason: "Path leaves workspace" };
-  }
-
-  const fileName = segments.pop()!;
-  let dirHandle: Awaited<ReturnType<typeof fsp.open>> | undefined;
+  const { normalized, segments, fileName } = parsed;
   const tempName = `.${fileName}.${process.pid}.${Date.now()}.tmp`;
+
+  if (process.platform !== "linux") {
+    const walked = await walkParentDirNonLinux(rootReal, segments, true);
+    if (!walked.ok) return walked;
+    const dirPath = walked.dirPath!;
+    const tempPath = path.join(dirPath, tempName);
+    const destPath = path.join(dirPath, fileName);
+
+    try {
+      const existing = await fsp.lstat(destPath);
+      if (existing.isSymbolicLink()) {
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+    } catch (err) {
+      if (errnoCode(err) !== "ENOENT") throw err;
+    }
+
+    let fileHandle: Awaited<ReturnType<typeof fsp.open>>;
+    try {
+      fileHandle = await fsp.open(
+        tempPath,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollowFlag(),
+        0o600
+      );
+    } catch (err) {
+      const code = errnoCode(err);
+      if (code === "ELOOP" || code === "ENOTDIR") {
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+      throw err;
+    }
+
+    try {
+      await fileHandle.writeFile(content, "utf8");
+      await fileHandle.sync();
+    } finally {
+      await fileHandle.close();
+    }
+
+    try {
+      const dirReal = await fsp.realpath(dirPath);
+      if (!isWithinRealRoot(rootReal, dirReal)) {
+        await fsp.unlink(tempPath).catch(() => {});
+        return { ok: false, reason: "Path symlink blocked" };
+      }
+      try {
+        const destNow = await fsp.lstat(destPath);
+        if (destNow.isSymbolicLink()) {
+          await fsp.unlink(tempPath).catch(() => {});
+          return { ok: false, reason: "Path symlink blocked" };
+        }
+      } catch (err) {
+        if (errnoCode(err) !== "ENOENT") throw err;
+      }
+      await fsp.rename(tempPath, destPath);
+    } catch (err) {
+      try {
+        await fsp.unlink(tempPath);
+      } catch {
+        // best effort cleanup
+      }
+      throw err;
+    }
+
+    return { ok: true, path: normalized };
+  }
+
+  let dirHandle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   try {
     dirHandle = await fsp.open(
       rootReal,
