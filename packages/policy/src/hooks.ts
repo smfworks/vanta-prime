@@ -140,7 +140,14 @@ export function globToRegExp(pattern: string): RegExp {
 }
 
 function splitPathSegments(target: string): string[] {
-  return target.split(path.sep).filter((segment) => segment.length > 0);
+  return target.split(/[\\/]+/).filter((segment) => segment.length > 0);
+}
+
+function stripWindowsExtendedPrefix(p: string): string {
+  if (process.platform === "win32" && p.startsWith("\\\\?\\")) {
+    return p.slice(4);
+  }
+  return p;
 }
 
 /**
@@ -179,12 +186,19 @@ export function resolveRealPath(target: string, maxSymlinks = 40): string {
       if (followed > maxSymlinks) {
         throw new Error("Too many levels of symbolic links while resolving path");
       }
-      const linkTarget = fs.readlinkSync(next);
+      const linkTarget = stripWindowsExtendedPrefix(fs.readlinkSync(next));
       if (path.isAbsolute(linkTarget)) {
         resolved = path.parse(linkTarget).root;
         pending.unshift(...splitPathSegments(linkTarget.slice(resolved.length)));
       } else {
         pending.unshift(...splitPathSegments(linkTarget));
+      }
+    } else if (process.platform === "win32") {
+      // Canonicalize 8.3 short paths (e.g. RUNNER~1) to long names on Windows.
+      try {
+        resolved = stripWindowsExtendedPrefix(fs.realpathSync(next));
+      } catch {
+        resolved = next;
       }
     } else {
       resolved = next;

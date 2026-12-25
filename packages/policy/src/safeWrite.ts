@@ -151,7 +151,7 @@ export async function writeFileWithinRoot(
     } finally {
       await fileHandle.close();
     }
-    return { ok: true, path: normalized };
+    return { ok: true, path: normalized.replaceAll(path.sep, "/") };
   }
 
   let dirHandle: Awaited<ReturnType<typeof fsp.open>> | undefined;
@@ -233,7 +233,7 @@ export async function writeFileWithinRoot(
       await fileHandle.close();
     }
 
-    return { ok: true, path: normalized };
+    return { ok: true, path: normalized.replaceAll(path.sep, "/") };
   } finally {
     await dirHandle?.close();
   }
@@ -425,7 +425,7 @@ export async function stageAndCommitWithinRoot(
       throw err;
     }
 
-    return { ok: true, path: normalized };
+    return { ok: true, path: normalized.replaceAll(path.sep, "/") };
   }
 
   let dirHandle: Awaited<ReturnType<typeof fsp.open>> | undefined;
@@ -523,7 +523,7 @@ export async function stageAndCommitWithinRoot(
       throw err;
     }
 
-    return { ok: true, path: normalized };
+    return { ok: true, path: normalized.replaceAll(path.sep, "/") };
   } finally {
     await dirHandle?.close();
   }

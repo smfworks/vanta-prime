@@ -254,7 +254,7 @@ function fakeSshClient(): SshClientLike {
     sftp(cb) {
       cb(undefined, sftp);
     },
-    exec(_command, cb) {
+    exec(command, cb) {
       const listeners = new Map<string, (arg?: unknown) => void>();
       const stream = {
         on(event: string, cb: (arg?: unknown) => void) {
@@ -266,6 +266,9 @@ function fakeSshClient(): SshClientLike {
       };
       cb(undefined, stream as never);
       queueMicrotask(() => {
+        if (command === "pwd -P") {
+          listeners.get("data")?.(Buffer.from("/workspace\n"));
+        }
         listeners.get("close")?.(0);
       });
     },

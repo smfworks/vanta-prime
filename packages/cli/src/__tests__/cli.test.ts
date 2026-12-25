@@ -391,6 +391,8 @@ describe("vanta CLI", () => {
       encoding: "utf8",
     });
     expect(result.status).toBe(0);
-    expect(fs.statSync(path.join(repoRoot, "install.sh")).mode & 0o111).toBeTruthy();
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(repoRoot, "install.sh")).mode & 0o111).toBeTruthy();
+    }
   });
 });
