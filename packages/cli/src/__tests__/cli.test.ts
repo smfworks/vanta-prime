@@ -103,8 +103,10 @@ describe("vanta CLI", () => {
     expect(first.status).toBe(0);
     expect(first.stdout).toContain(path.join(home, "gateway.token"));
     expect(first.stdout).not.toMatch(/[a-f0-9]{64}/);
-    expect(modeOf(home)).toBe(0o700);
-    expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(modeOf(home)).toBe(0o700);
+      expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    }
     expect(fs.existsSync(path.join(home, "settings.json"))).toBe(true);
     expect(fs.existsSync(path.join(home, "workspace"))).toBe(true);
     expect(fs.existsSync(path.join(home, "data"))).toBe(true);
@@ -142,7 +144,9 @@ describe("vanta CLI", () => {
     const after = fs.readFileSync(path.join(home, "gateway.token"), "utf8");
     expect(after).not.toBe(before);
     expect(after.trim()).toMatch(/^[a-f0-9]{64}$/);
-    expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    }
 
     const verified = new AuditLog(auditPath);
     const events = verified.tail(10);

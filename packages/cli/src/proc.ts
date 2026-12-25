@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,70 @@ export function isPidAlive(pid: number): boolean {
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException).code;
     return code === "EPERM";
+  }
+}
+
+export type TerminateSpec =
+  | { kind: "signal"; signal: "SIGTERM" | "SIGKILL" }
+  | { kind: "taskkill"; command: string; args: string[] };
+
+export function buildTerminateSpec(
+  pid: number,
+  options: { force?: boolean; platform?: NodeJS.Platform } = {}
+): TerminateSpec {
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") {
+    return {
+      kind: "taskkill",
+      command: "taskkill",
+      args: ["/PID", String(pid), "/T", "/F"],
+    };
+  }
+  return { kind: "signal", signal: options.force ? "SIGKILL" : "SIGTERM" };
+}
+
+/**
+ * Terminates a daemon process across POSIX and Windows.
+ * On Windows, terminates the process tree with taskkill so detached child
+ * gateway processes are not orphaned when the wrapper exits.
+ */
+export function terminateProcess(
+  pid: number,
+  options: { force?: boolean; platform?: NodeJS.Platform } = {}
+): { ok: true; alreadyExited?: boolean } | { ok: false; message: string } {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return { ok: false, message: `Invalid PID: ${pid}` };
+  }
+  const spec = buildTerminateSpec(pid, options);
+  if (spec.kind === "taskkill") {
+    const res = spawnSync(spec.command, spec.args, {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    if (res.status === 0) return { ok: true };
+    if (!isPidAlive(pid)) return { ok: true, alreadyExited: true };
+    try {
+      process.kill(pid);
+      return { ok: true };
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return { ok: true, alreadyExited: true };
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : `Failed to terminate PID ${pid}.`,
+      };
+    }
+  }
+  try {
+    process.kill(pid, spec.signal);
+    return { ok: true };
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return { ok: true, alreadyExited: true };
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : `Failed to signal PID ${pid}.`,
+    };
   }
 }
 

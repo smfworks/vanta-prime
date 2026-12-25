@@ -55,6 +55,7 @@ export interface DoctorProbes {
 export interface RunDoctorChecksOptions {
   layout: HomeLayout;
   offline?: boolean;
+  platform?: NodeJS.Platform;
   probes?: DoctorProbes;
   /** Defaults to a stopped gateway on the default address. */
   gateway?: DoctorGateway;
@@ -82,6 +83,8 @@ function defaultRunCommand(
   const result = spawnSync(command, args, {
     encoding: "utf8",
     timeout: timeoutMs,
+    shell: process.platform === "win32",
+    windowsHide: true,
   });
   if (result.error) {
     return {
@@ -145,17 +148,21 @@ function checkRuntime(probes: DoctorProbes): DoctorCheckResult {
 
 function inspectSecretPath(
   filePath: string,
-  label: string
+  label: string,
+  platform: NodeJS.Platform = process.platform
 ): { status: DoctorStatus; summary: string; remediation?: string } | null {
   const mode = posixMode(filePath);
   if (mode === null) {
     return {
       status: "fail",
       summary: `${label} is missing: ${filePath}.`,
-      remediation: `Create ${filePath} with owner-only permissions (chmod 600).`,
+      remediation:
+        platform === "win32"
+          ? `Create ${filePath} with owner-only access.`
+          : `Create ${filePath} with owner-only permissions (chmod 600).`,
     };
   }
-  if (!ownerOnly(mode)) {
+  if (platform !== "win32" && !ownerOnly(mode)) {
     return {
       status: "fail",
       summary: `${label} ${filePath} has mode ${formatMode(mode)}; group- or world-readable secret files are not allowed.`,
@@ -208,7 +215,10 @@ function loadSettings(layout: HomeLayout): {
   }
 }
 
-function checkPermissions(layout: HomeLayout): DoctorCheckResult {
+export function checkPermissions(
+  layout: HomeLayout,
+  platform: NodeJS.Platform = process.platform
+): DoctorCheckResult {
   if (!isInitialized(layout)) {
     return {
       id: "permissions",
@@ -222,7 +232,7 @@ function checkPermissions(layout: HomeLayout): DoctorCheckResult {
   const failures: string[] = [];
   const remediations: string[] = [];
 
-  const tokenIssue = inspectSecretPath(layout.tokenPath, "Gateway token");
+  const tokenIssue = inspectSecretPath(layout.tokenPath, "Gateway token", platform);
   if (tokenIssue) {
     failures.push(tokenIssue.summary);
     if (tokenIssue.remediation) remediations.push(tokenIssue.remediation);
@@ -231,8 +241,12 @@ function checkPermissions(layout: HomeLayout): DoctorCheckResult {
   const dataMode = posixMode(layout.dataDir);
   if (dataMode === null) {
     failures.push(`Data directory is missing: ${layout.dataDir}.`);
-    remediations.push(`mkdir -p ${layout.dataDir} && chmod 700 ${layout.dataDir}`);
-  } else if (!ownerOnly(dataMode)) {
+    remediations.push(
+      platform === "win32"
+        ? `Create ${layout.dataDir} with owner-only access.`
+        : `mkdir -p ${layout.dataDir} && chmod 700 ${layout.dataDir}`
+    );
+  } else if (platform !== "win32" && !ownerOnly(dataMode)) {
     failures.push(
       `Data directory ${layout.dataDir} has mode ${formatMode(dataMode)}; expected owner-only permissions.`
     );
@@ -242,7 +256,7 @@ function checkPermissions(layout: HomeLayout): DoctorCheckResult {
   const loaded = loadSettings(layout);
   if (loaded.settings) {
     for (const secretPath of collectFileSecretPaths(loaded.settings, layout.home)) {
-      const issue = inspectSecretPath(secretPath, "Provider secret file");
+      const issue = inspectSecretPath(secretPath, "Provider secret file", platform);
       if (issue) {
         failures.push(issue.summary);
         if (issue.remediation) remediations.push(issue.remediation);
@@ -265,7 +279,9 @@ function checkPermissions(layout: HomeLayout): DoctorCheckResult {
     name: "Token & Secret File Permissions",
     status: "pass",
     summary:
-      "Gateway token, data directory, and configured file secret refs are owner-only.",
+      platform === "win32"
+        ? "Gateway token, data directory, and configured file secret refs are present (POSIX mode-bit checks skipped on Windows)."
+        : "Gateway token, data directory, and configured file secret refs are owner-only.",
   };
 }
 
@@ -690,7 +706,7 @@ export async function runDoctorChecks(
   const probe = await probeGateway(gateway.host, gateway.port);
   const checks: DoctorCheckResult[] = [
     checkRuntime(probes),
-    checkPermissions(options.layout),
+    checkPermissions(options.layout, options.platform),
     checkGateway(gateway, probe),
     await checkPort(gateway, probe),
     await checkConsole(gateway, probe, probes.env ?? process.env),

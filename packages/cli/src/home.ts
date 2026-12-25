@@ -25,7 +25,9 @@ export interface HomeLayout {
 
 export function expandHomePath(input: string): string {
   if (input === "~") return os.homedir();
-  if (input.startsWith("~/")) return path.join(os.homedir(), input.slice(2));
+  if (input.startsWith("~/") || (process.platform === "win32" && input.startsWith("~\\"))) {
+    return path.join(os.homedir(), input.slice(2));
+  }
   return input;
 }
 

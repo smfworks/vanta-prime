@@ -3455,7 +3455,9 @@ describe("snapshot store and protected control paths", () => {
       .readdirSync(blobDir)
       .find((name) => /^[a-f0-9]{64}$/.test(name));
     expect(blob).toBeTruthy();
-    expect(fs.statSync(path.join(blobDir, blob!)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(blobDir, blob!)).mode & 0o777).toBe(0o600);
+    }
 
     const output = toolMessages.join("\n");
     expect(output).toMatch(/protected control path|SENSITIVE_FILE_BLOCKED|sensitive credential path/i);

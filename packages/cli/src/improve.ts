@@ -433,18 +433,59 @@ export async function cmdImproveEvidence(
   }
 }
 
+export function resolveDemoRunner(
+  scriptPath: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): { command: string; args: string[] } {
+  const ext = path.extname(scriptPath).toLowerCase();
+  if (ext === ".ps1") {
+    return platform === "win32"
+      ? {
+          command: "powershell.exe",
+          args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+        }
+      : { command: "pwsh", args: ["-NoProfile", "-File", scriptPath] };
+  }
+  if (ext === ".cmd" || ext === ".bat") {
+    return {
+      command: env.ComSpec || env.COMSPEC || "cmd.exe",
+      args: ["/d", "/s", "/c", scriptPath],
+    };
+  }
+  return { command: "bash", args: [scriptPath] };
+}
+
+export function resolveDemoScript(
+  rootDir: string,
+  platform: NodeJS.Platform = process.platform
+): string | null {
+  const demoDir = path.join(rootDir, "demos", "d5-recursive-improvement");
+  const candidates =
+    platform === "win32"
+      ? ["run.ps1", "run.cmd", "run.bat", "run.sh"]
+      : ["run.sh", "run.ps1"];
+  for (const name of candidates) {
+    const candidate = path.join(demoDir, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 export async function cmdImproveDemo(flags: CliFlags): Promise<number> {
-  const script = path.join(repoRoot(), "demos", "d5-recursive-improvement", "run.sh");
-  if (!fs.existsSync(script)) {
+  const script = resolveDemoScript(repoRoot());
+  if (!script) {
     return fail(
       "Demo D5 script was not found. Run this command from a Vanta Prime checkout after pnpm build.",
       flags.json
     );
   }
-  const child = spawn("bash", [script], {
+  const runner = resolveDemoRunner(script);
+  const child = spawn(runner.command, runner.args, {
     cwd: repoRoot(),
     stdio: flags.json ? ["ignore", "pipe", "pipe"] : "inherit",
     env: process.env,
+    windowsHide: true,
   });
   let stdout = "";
   let stderr = "";
@@ -456,10 +497,32 @@ export async function cmdImproveDemo(flags: CliFlags): Promise<number> {
       stderr += String(chunk);
     });
   }
+  let spawnError: NodeJS.ErrnoException | null = null;
   const status = await new Promise<number>((resolve) => {
     child.on("exit", (code) => resolve(code ?? 1));
-    child.on("error", () => resolve(1));
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      spawnError = err;
+      resolve(1);
+    });
   });
+  if (spawnError) {
+    const errCode = (spawnError as NodeJS.ErrnoException).code;
+    const message =
+      errCode === "ENOENT" && runner.command === "bash" && process.platform === "win32"
+        ? "Demo D5 requires bash (Git Bash or WSL) on Windows because only run.sh is present."
+        : `Failed to launch demo runner '${runner.command}': ${(spawnError as Error).message}`;
+    if (flags.json) {
+      printJson({
+        ok: false,
+        demo: "d5-recursive-improvement",
+        status: 1,
+        stdout,
+        stderr: stderr ? `${stderr}\n${message}` : message,
+      });
+      return 1;
+    }
+    return fail(message, false);
+  }
   if (flags.json) {
     printJson({
       ok: status === 0,

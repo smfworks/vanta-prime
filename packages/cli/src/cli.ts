@@ -72,6 +72,7 @@ import {
   removePidFile,
   resolveBuiltOrSource,
   sleep,
+  terminateProcess,
   waitForExit,
   writeEndpointFile,
   writePidFile,
@@ -209,11 +210,12 @@ async function startForeground(
   const child = spawn(gateway.command, gateway.args, {
     stdio: "inherit",
     env: gatewayEnv(layout, flags, token),
+    windowsHide: true,
   });
 
   const shutdown = (): void => {
     if (child.pid && isPidAlive(child.pid)) {
-      child.kill("SIGTERM");
+      terminateProcess(child.pid, { force: false });
     }
   };
   process.on("SIGINT", shutdown);
@@ -300,6 +302,7 @@ async function startDetached(
     detached: true,
     stdio: ["ignore", logFd, logFd],
     env: gatewayEnv(layout, flags, token),
+    windowsHide: true,
   });
   fs.closeSync(logFd);
   if (!child.pid) {
@@ -320,11 +323,7 @@ async function startDetached(
       );
     }
   } catch (err: unknown) {
-    try {
-      process.kill(child.pid, "SIGTERM");
-    } catch {
-      // ignore
-    }
+    terminateProcess(child.pid, { force: true });
     removePidFile(layout.pidPath);
     const logTail = fs.existsSync(layout.logPath)
       ? fs.readFileSync(layout.logPath, "utf8").trim().split("\n").slice(-8).join("\n")
@@ -363,31 +362,23 @@ async function cmdStop(layout: HomeLayout, flags: CliFlags): Promise<number> {
     return 0;
   }
 
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch (err: unknown) {
-    return fail(
-      err instanceof Error ? err.message : `Failed to signal PID ${pid}.`,
-      flags.json
-    );
+  const stopped = terminateProcess(pid, { force: false });
+  if (!stopped.ok) {
+    return fail(stopped.message, flags.json);
   }
 
-  let exited = await waitForExit(pid, 4000);
+  let exited = stopped.alreadyExited ? true : await waitForExit(pid, 4000);
   if (!exited && flags.force) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // process may have already exited
-    }
+    terminateProcess(pid, { force: true });
     exited = await waitForExit(pid, 2000);
   }
 
   if (!exited) {
-    return fail(
-      `Gateway PID ${pid} did not exit after SIGTERM. Re-run with --force to send SIGKILL.`,
-      flags.json,
-      { pid }
-    );
+    const hint =
+      process.platform === "win32"
+        ? `Gateway PID ${pid} did not exit. Re-run with --force to terminate it.`
+        : `Gateway PID ${pid} did not exit after SIGTERM. Re-run with --force to send SIGKILL.`;
+    return fail(hint, flags.json, { pid });
   }
 
   removePidFile(layout.pidPath);

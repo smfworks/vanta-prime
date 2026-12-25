@@ -35,6 +35,39 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
+export function resolveLocalShell(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): { file: string; args: string[] } {
+  if (platform === "win32") {
+    const comSpec = env.ComSpec || env.COMSPEC || "cmd.exe";
+    return { file: comSpec, args: ["/d", "/s", "/c", command] };
+  }
+  return { file: "/bin/sh", args: ["-c", command] };
+}
+
+export function buildLocalExecEnv(
+  extra: Record<string, string> = {},
+  platform: NodeJS.Platform = process.platform,
+  hostEnv: NodeJS.ProcessEnv = process.env
+): Record<string, string> {
+  if (platform === "win32") {
+    const base: Record<string, string> = {
+      PATH: hostEnv.PATH ?? hostEnv.Path ?? "",
+    };
+    for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP"] as const) {
+      const value = hostEnv[key];
+      if (value) base[key] = value;
+    }
+    return { ...base, ...extra };
+  }
+  return {
+    PATH: hostEnv.PATH ?? "/usr/bin:/bin",
+    ...extra,
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* LocalBackend                                                         */
 /* ------------------------------------------------------------------ */
@@ -72,15 +105,14 @@ export class LocalBackend implements ExecutionBackend {
       if (opts.signal?.aborted) {
         return { exitCode: 130, stdout: "", stderr: "Execution aborted" };
       }
-      const { stdout, stderr } = await execFileAsync("/bin/sh", ["-c", command], {
+      const shell = resolveLocalShell(command);
+      const { stdout, stderr } = await execFileAsync(shell.file, shell.args, {
         cwd,
         timeout: opts.timeoutMs ?? 30_000,
-        env: {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          ...(opts.env ?? {}),
-        },
+        env: buildLocalExecEnv(opts.env),
         maxBuffer: 4 * 1024 * 1024,
         signal: opts.signal,
+        windowsHide: true,
       });
       return { exitCode: 0, stdout, stderr };
     } catch (err: unknown) {
@@ -99,7 +131,7 @@ export class LocalBackend implements ExecutionBackend {
         (typeof e.code === "string" && e.code === "ABORT_ERR");
       const exitCode = aborted
         ? 130
-        : e.signal === "SIGTERM" && e.killed
+        : e.killed && (e.signal === "SIGTERM" || process.platform === "win32")
           ? 124
           : typeof e.code === "number"
             ? e.code
