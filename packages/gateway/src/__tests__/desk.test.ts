@@ -1,4 +1,5 @@
 import http from "node:http";
+import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -479,6 +480,36 @@ describe("Vanta Desk gateway proxy routes", () => {
     expect(res.status).toBe(200);
     expect(text).not.toContain(DESK_TOKEN);
     expect(JSON.parse(text).healthy).toBe(false);
+  });
+});
+
+describe("Vanta Desk HTTP/1.1 indented-header compatibility", () => {
+  it("handles vanta-desk v0.1.0 indented HTTP/1.1 response headers cleanly", async () => {
+    const server = net.createServer((socket) => {
+      socket.once("data", () => {
+        const body = JSON.stringify({ status: "ok", protocol: "vanta.desk/v1" });
+        socket.end(
+          "HTTP/1.1 200 OK\r\n" +
+            "        Content-Type: application/json\r\n" +
+            `         Content-Length: ${Buffer.byteLength(body)}\r\n` +
+            "         Connection: close\r\n\r\n" +
+            body
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    try {
+      const client = new DeskClient({
+        url: `http://127.0.0.1:${addr.port}`,
+        token: DESK_TOKEN,
+      });
+      const health = await client.healthz();
+      expect(health).toEqual({ status: "ok", protocol: "vanta.desk/v1" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

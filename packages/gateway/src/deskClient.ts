@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import net from "node:net";
 
 export interface DeskConfig {
   url: string;
@@ -287,6 +288,92 @@ export function parseDeskConfig(
   };
 }
 
+
+function isHttpParserError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const check = (value: unknown): boolean => {
+    if (!value || typeof value !== "object") return false;
+    const name = "name" in value ? String((value as { name?: unknown }).name) : "";
+    const msg = "message" in value ? String((value as { message?: unknown }).message) : "";
+    return (
+      name === "HTTPParserError" ||
+      /Unexpected space after start line|Invalid header token|HPE_INVALID_HEADER_TOKEN/i.test(msg)
+    );
+  };
+  return check(err) || ("cause" in err && check((err as { cause?: unknown }).cause));
+}
+
+async function rawHttp1Fallback(
+  urlStr: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<{ status: number; text: string }> {
+  const parsed = new URL(urlStr);
+  if (parsed.protocol !== "http:") {
+    throw new Error("Raw HTTP/1.1 fallback is only supported for http:// URLs.");
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  const port = parsed.port ? Number(parsed.port) : 80;
+  const method = (init.method ?? "GET").toUpperCase();
+  const bodyStr = typeof init.body === "string" ? init.body : "";
+  const bodyBuf = Buffer.from(bodyStr, "utf8");
+  const reqPath = `${parsed.pathname || "/"}${parsed.search || ""}`;
+
+  const headerLines = [
+    `${method} ${reqPath} HTTP/1.1`,
+    `Host: ${parsed.host}`,
+    "Connection: close",
+  ];
+  const headers = (init.headers ?? {}) as Record<string, string>;
+  for (const [k, v] of Object.entries(headers)) {
+    headerLines.push(`${k}: ${v}`);
+  }
+  if (bodyBuf.length > 0) {
+    headerLines.push(`Content-Length: ${bodyBuf.length}`);
+  }
+  const headBuf = Buffer.from(headerLines.join("\r\n") + "\r\n\r\n", "utf8");
+
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      fn();
+    };
+    socket.setTimeout(timeoutMs, () => {
+      finish(() => reject(new Error("Vanta Desk gateway request timed out.")));
+    });
+    socket.on("error", (err) => finish(() => reject(err)));
+    socket.on("connect", () => {
+      socket.write(headBuf);
+      if (bodyBuf.length > 0) socket.write(bodyBuf);
+    });
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("end", () => {
+      finish(() => {
+        const raw = Buffer.concat(chunks);
+        const sep = raw.indexOf("\r\n\r\n");
+        if (sep < 0) {
+          reject(new Error("Malformed HTTP/1.1 response from Vanta Desk gateway."));
+          return;
+        }
+        const statusLine = raw.subarray(0, raw.indexOf("\r\n")).toString("utf8");
+        const match = /^HTTP\/1\.[01]\s+(\d{3})/.exec(statusLine);
+        if (!match) {
+          reject(new Error("Invalid HTTP status line from Vanta Desk gateway."));
+          return;
+        }
+        const status = Number(match[1]);
+        const text = raw.subarray(sep + 4).toString("utf8");
+        resolve({ status, text });
+      });
+    });
+  });
+}
+
 export class DeskClientError extends Error {
   readonly code: number | string;
   readonly status?: number;
@@ -347,14 +434,34 @@ export class DeskClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
-        ...init,
-        signal: controller.signal,
-        redirect: "error",
-      });
-      const rawText = await response.text();
-      if (!response.ok) {
-        let msg = `Vanta Desk gateway returned HTTP ${response.status}`;
+      let status: number;
+      let ok: boolean;
+      let rawText: string;
+      try {
+        const response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
+          ...init,
+          signal: controller.signal,
+          redirect: "error",
+        });
+        status = response.status;
+        ok = response.ok;
+        rawText = await response.text();
+      } catch (fetchErr) {
+        if (this.fetchImpl === fetch && isHttpParserError(fetchErr)) {
+          const fallback = await rawHttp1Fallback(
+            `${this.baseUrl}${pathname}`,
+            init,
+            this.timeoutMs
+          );
+          status = fallback.status;
+          ok = status >= 200 && status < 300;
+          rawText = fallback.text;
+        } else {
+          throw fetchErr;
+        }
+      }
+      if (!ok) {
+        let msg = `Vanta Desk gateway returned HTTP ${status}`;
         try {
           const parsed = JSON.parse(rawText) as { error?: unknown };
           if (typeof parsed.error === "string" && parsed.error) {
@@ -365,7 +472,7 @@ export class DeskClient {
         }
         throw new DeskClientError(sanitizeDeskMessage(msg, this.token), {
           code: "DESK_HTTP_ERROR",
-          status: response.status,
+          status,
         });
       }
       try {
@@ -373,7 +480,7 @@ export class DeskClient {
       } catch {
         throw new DeskClientError("Vanta Desk gateway returned invalid JSON.", {
           code: "DESK_INVALID_JSON",
-          status: response.status,
+          status,
         });
       }
     } catch (err) {
