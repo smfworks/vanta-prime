@@ -693,6 +693,120 @@ async function checkConsole(
       };
 }
 
+
+const GUARD_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export async function checkGuard(
+  env: NodeJS.ProcessEnv,
+  offline: boolean,
+  platform: NodeJS.Platform = process.platform
+): Promise<DoctorCheckResult> {
+  const base = { id: "guard", name: "Vanta Guard" };
+  const rawUrl = env.VANTA_GUARD_URL?.trim() ?? "";
+  const rawSocket = env.VANTA_GUARD_SOCKET?.trim() ?? "";
+  if (!rawUrl && !rawSocket) {
+    return { ...base, status: "pass", summary: "Not configured (optional)." };
+  }
+  if (rawSocket && !rawUrl) {
+    if (platform === "win32") {
+      return {
+        ...base,
+        status: "fail",
+        summary: "VANTA_GUARD_SOCKET is only supported on Unix platforms.",
+        remediation: "Set VANTA_GUARD_URL to http://127.0.0.1:18791 and set VANTA_GUARD_TOKEN.",
+      };
+    }
+    return fs.existsSync(rawSocket)
+      ? { ...base, status: "pass", summary: `Unix socket present at ${rawSocket}.` }
+      : {
+          ...base,
+          status: "fail",
+          summary: `Vanta Guard Unix socket not found at ${rawSocket}.`,
+          remediation: "Start vanta-guard daemon or unset VANTA_GUARD_SOCKET.",
+        };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return {
+      ...base,
+      status: "fail",
+      summary: "VANTA_GUARD_URL is not a valid URL.",
+      remediation: "Set VANTA_GUARD_URL to http://127.0.0.1:18791.",
+    };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      ...base,
+      status: "fail",
+      summary: "VANTA_GUARD_URL must use http:// or https://.",
+      remediation: "Set VANTA_GUARD_URL to http://127.0.0.1:18791.",
+    };
+  }
+  if (!GUARD_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return {
+      ...base,
+      status: "fail",
+      summary: "VANTA_GUARD_URL must target a loopback address (127.0.0.1, localhost, or ::1).",
+      remediation: "Bind vanta-guard to 127.0.0.1:18791 and point VANTA_GUARD_URL at loopback.",
+    };
+  }
+  if (!env.VANTA_GUARD_TOKEN?.trim()) {
+    return {
+      ...base,
+      status: "fail",
+      summary: "VANTA_GUARD_TOKEN is missing while VANTA_GUARD_URL is set.",
+      remediation: "Set VANTA_GUARD_TOKEN from the Vanta Guard token file.",
+    };
+  }
+  const normalizedUrl = parsed.toString().replace(/\/+$/, "");
+  if (offline) {
+    return {
+      ...base,
+      status: "pass",
+      summary: `Configured for ${normalizedUrl} (offline mode; health probe skipped).`,
+    };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_000);
+    timer.unref?.();
+    try {
+      const res = await globalThis.fetch(`${normalizedUrl}/healthz`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return {
+          ...base,
+          status: "fail",
+          summary: `Vanta Guard at ${normalizedUrl}/healthz returned HTTP ${res.status}.`,
+          remediation: "Check that vanta-guard daemon is running and healthy.",
+        };
+      }
+      const data = (await res.json()) as { halted?: boolean; protocol?: string };
+      return {
+        ...base,
+        status: data.halted ? "warn" : "pass",
+        summary: data.halted
+          ? `Reachable at ${normalizedUrl} (HALTED — approvals will abort tasks).`
+          : `Reachable at ${normalizedUrl} (${data.protocol ?? "vanta.guard/v1"}).`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return {
+      ...base,
+      status: "fail",
+      summary: `Vanta Guard at ${normalizedUrl} is unreachable (approvals will fail closed).`,
+      remediation: "Start the vanta-guard daemon before running elevated tasks.",
+    };
+  }
+}
+
 export async function runDoctorChecks(
   options: RunDoctorChecksOptions
 ): Promise<DoctorReport> {
@@ -714,6 +828,7 @@ export async function runDoctorChecks(
     checkDocker(probes),
     checkSqlite(options.layout),
     checkAudit(options.layout),
+    await checkGuard(probes.env ?? process.env, Boolean(options.offline), options.platform),
   ];
   return {
     ok: checks.every((check) => check.status !== "fail"),
