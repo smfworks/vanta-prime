@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { confineToWorkspace, redactSettingsValue } from "@vanta-prime/policy";
+import { confineToWorkspace,
+  resolveRealPath, redactSettingsValue } from "@vanta-prime/policy";
 import {
   ApprovalStore,
   type PersistedApproval,
@@ -202,7 +203,7 @@ async function previewDiff(
       return `Diff preview unavailable: ${deleteConfined.reason}`;
     }
     const deleteRel = path
-      .relative(await fsp.realpath(workspaceRoot), deleteConfined.resolved)
+      .relative(resolveRealPath(workspaceRoot), deleteConfined.resolved)
       .replaceAll(path.sep, "/");
     try {
       const candidate = path.resolve(workspaceRoot, target);
@@ -233,7 +234,7 @@ async function previewDiff(
     return `Diff preview unavailable: ${confined.reason}`;
   }
   const rel = path
-    .relative(await fsp.realpath(workspaceRoot), confined.resolved)
+    .relative(resolveRealPath(workspaceRoot), confined.resolved)
     .replaceAll(path.sep, "/");
   let before = "";
   try {

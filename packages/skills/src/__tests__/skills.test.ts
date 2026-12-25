@@ -220,7 +220,7 @@ describe("SkillRegistry", () => {
       verificationTicket: skillTicket(frontmatter, body),
     });
     expect(result.saved).toBe(true);
-    expect(result.path).toBe(path.join("skills", "new-skill", "SKILL.md"));
+    expect(result.path).toBe("skills/new-skill/SKILL.md");
 
     const file = path.join(dir, "skills", "new-skill", "SKILL.md");
     expect(fs.readFileSync(file, "utf8")).toContain("Do the thing.");
