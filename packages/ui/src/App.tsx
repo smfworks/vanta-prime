@@ -107,6 +107,7 @@ import { ShortcutHelp } from "./components/ShortcutHelp.js";
 import { presetRequest, type PosturePresetView } from "./components/settings/PostureSelector.js";
 import { ConnectionGate } from "./components/ConnectionGate.js";
 import { ConnectionPanel } from "./components/ConnectionPanel.js";
+import { DeskPanel } from "./components/DeskPanel.js";
 import { CronPanel } from "./components/CronPanel.js";
 import type { AuditSource } from "./components/activity/AuditExplorer.js";
 import { NamedItem, restoreRequest } from "./components/activity/confirmations.js";
@@ -2576,6 +2577,8 @@ export function App() {
             onRespondApproval={respond}
           />
         );
+      case "desk":
+        return <DeskPanel gateway={gateway} token={target?.token ?? ""} />;
       case "connection":
         return (
           <ConnectionPanel

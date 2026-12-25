@@ -49,6 +49,7 @@ const VIEW_KEYWORDS: Partial<Record<ViewId, string>> = {
   providers: "models media health api",
   channels: "webhooks delivery",
   connection: "gateway appearance theme version",
+  desk: "desktop screen observe computer approvals audit",
 };
 
 const AREA_KEYS: Record<string, AreaId> = {

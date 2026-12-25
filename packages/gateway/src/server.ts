@@ -194,6 +194,14 @@ import {
   approvalBackendForRequest,
 } from "./approvals.js";
 import { registerCoreTools } from "./tools.js";
+import {
+  DeskClient,
+  parseDeskConfig,
+  type DeskConfig,
+  type DeskFetchLike,
+} from "./deskClient.js";
+import { handleDeskHttp } from "./deskHttp.js";
+import { registerDeskTools } from "./deskTools.js";
 import { captureFailureEvidence, createPolicyScrubber } from "./evidenceCapture.js";
 import { createDefenderRunner, ingestDefenderFindings } from "./defender.js";
 import type { WebFetchSeams } from "./webFetch.js";
@@ -310,6 +318,10 @@ export interface GatewayOptions {
    * `VANTA_UI_DIST_DIR`, then the workspace's `packages/ui/dist`.
    */
   uiDistDir?: string;
+  /** Optional Vanta Desk loopback gateway config; defaults to VANTA_DESK_URL / VANTA_DESK_GATEWAY_TOKEN env. Pass null to disable. */
+  desk?: DeskConfig | null;
+  /** Injectable fetch for Vanta Desk requests (tests). */
+  deskFetch?: DeskFetchLike;
 }
 
 export interface GatewayHandle {
@@ -1027,7 +1039,7 @@ export async function createGateway(
 
   function rejectOrigin(
     req: http.IncomingMessage,
-    surface: "websocket" | "ticket" | "bots"
+    surface: "websocket" | "ticket" | "bots" | "desk"
   ): void {
     const origin = readOriginHeader(req.headers) ?? "";
     try {
@@ -1114,6 +1126,12 @@ export async function createGateway(
     }),
   });
   const extension = botHandlers(agentStore.bots, botResources);
+  const deskConfigState = parseDeskConfig(options.desk);
+  const deskClient =
+    deskConfigState.configured && deskConfigState.config
+      ? new DeskClient(deskConfigState.config, options.deskFetch)
+      : null;
+  const deskService = { state: deskConfigState, client: deskClient };
   const httpServer = http.createServer((req, res) => {
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];
@@ -1182,22 +1200,24 @@ export async function createGateway(
     }
 
     const botRequest = pathname.startsWith("/api/bots/v1/");
-    if (pathname === "/auth/ticket" || botRequest) {
+    const deskRequest = pathname.startsWith("/api/desk/");
+    if (pathname === "/auth/ticket" || botRequest || deskRequest) {
       const origin = readOriginHeader(req.headers);
       const cors = corsHeadersForOrigin(origin, allowedOrigins);
       const decision = originDecisionFor(req);
       if (!decision.allowed) {
-        rejectOrigin(req, botRequest ? "bots" : "ticket");
+        rejectOrigin(req, botRequest ? "bots" : deskRequest ? "desk" : "ticket");
         writeJson(res, 403, { error: "Forbidden" }, { vary: "Origin" });
         return;
       }
       if (botRequest) cors["access-control-allow-methods"] = "GET, POST, PATCH, OPTIONS";
+      if (deskRequest) cors["access-control-allow-methods"] = "GET, POST, OPTIONS";
       if (req.method === "OPTIONS") {
         res.writeHead(204, cors);
         res.end();
         return;
       }
-      if (!botRequest && req.method !== "POST") {
+      if (!botRequest && !deskRequest && req.method !== "POST") {
         writeJson(res, 405, { error: "Method not allowed" }, cors);
         return;
       }
@@ -1206,6 +1226,12 @@ export async function createGateway(
       });
       if (!tokenMatches(provided, token)) {
         writeJson(res, 401, { error: "Unauthorized" }, cors);
+        return;
+      }
+      if (deskRequest) {
+        void handleDeskHttp(req, deskService, (status, body) =>
+          writeJson(res, status, body, cors)
+        );
         return;
       }
       if (botRequest) {
@@ -2039,6 +2065,7 @@ export async function createGateway(
     policy,
     isRegulatoryMode: () => settings.regulatory.enabled,
   });
+  registerDeskTools(runtime, deskClient);
   const pluginBindings = createPluginBindingState();
   const syncPlugins = (): void => {
     syncPluginRuntimeBindings({

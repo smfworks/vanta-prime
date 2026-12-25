@@ -39,6 +39,7 @@ describe("console navigation", () => {
         // Views added with the shell.
         "approvals",
         "connection",
+        "desk",
       ].sort()
     );
   });
