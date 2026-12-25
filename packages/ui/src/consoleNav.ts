@@ -22,7 +22,8 @@ export type PanelId =
   | "capabilities"
   | "providers"
   | "channels"
-  | "connection";
+  | "connection"
+  | "desk";
 
 export type ViewId =
   | "conversation"
@@ -43,7 +44,8 @@ export type ViewId =
   | "capabilities"
   | "providers"
   | "channels"
-  | "connection";
+  | "connection"
+  | "desk";
 
 export interface ConsoleView {
   id: ViewId;
@@ -73,6 +75,7 @@ export const CONSOLE_AREAS: readonly ConsoleArea[] = [
       { id: "improve", label: "Improvements", panels: ["improve"] },
       { id: "observability", label: "Traces", panels: ["observe"] },
       { id: "snapshots", label: "Recovery", panels: ["snapshots"] },
+      { id: "desk", label: "Desk", panels: ["desk"] },
     ],
   },
   {

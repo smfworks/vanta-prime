@@ -54,6 +54,7 @@ const VIEW_ICONS: Record<ViewId, ReactNode> = {
   providers: <IconServer />,
   channels: <IconSend />,
   connection: <IconGlobe />,
+  desk: <IconServer />,
 };
 
 export function areaIcon(id: AreaId): ReactNode {

@@ -443,6 +443,44 @@ When `regulatory.enabled` is set, `AgentRuntime.runTurn` routes the turn through
 3. A deterministic gate checks handle existence, sentence-level citation coverage and lexical entailment (overlap threshold 0.3 by default; an optional `entailmentVerifier` hook can supply model-based judging). Failures trigger up to two repair prompts; after that the draft is replaced by a `VERIFICATION_FAILED` diagnostic.
 4. Verified answers get a `Validated Sources & Citations` table and a structured manifest. Use `exportCitationsManifest(targetPath, manifest)` to write `<targetPath>.citations.json`.
 
+## Vanta Desk Integration
+
+Vanta Prime can pair with a local **Vanta Desk** (`vanta.desk/v1`) loopback gateway daemon to expose read-only desktop observation, capability-scoped sessions, policy-gated actions with HITL Approval Cards, and SHA-256 audit chain verification across both the Operator Console and the agent tool loop.
+
+### Configuration
+
+Set these environment variables on the Vanta Prime gateway process:
+
+```bash
+VANTA_DESK_URL=http://127.0.0.1:18790
+VANTA_DESK_GATEWAY_TOKEN=<vanta-desk-bearer-token>
+```
+
+- `VANTA_DESK_TOKEN` is accepted as a fallback if `VANTA_DESK_GATEWAY_TOKEN` is unset.
+- **Loopback-only by default:** `VANTA_DESK_URL` must resolve to `127.0.0.1`, `localhost`, or `::1` unless `VANTA_DESK_ALLOW_REMOTE=1` is explicitly set.
+- **Token isolation:** The Vanta Desk bearer token is held strictly by the Vanta Prime backend and is never sent to the browser, API responses, or logs.
+
+### Operator Console & Backend Proxy
+
+When configured, open **Activity → Desk** (`#/activity/desk`) in the Operator Console to view `desk.doctor` readiness, trigger read-only screen captures, manage active sessions, resolve pending Approval Cards, and verify Vanta Desk's SQLite WAL SHA-256 audit chain. All browser requests are authenticated with Vanta Prime's gateway token and proxied under `/api/desk/*`:
+
+- `GET /api/desk/status`
+- `GET /api/desk/sessions`, `POST /api/desk/sessions`, `POST /api/desk/sessions/:id/revoke`
+- `POST /api/desk/observe`
+- `GET /api/desk/approvals`, `POST /api/desk/approvals/:id/decide`
+- `GET /api/desk/audit/verify`
+
+### Agent-Loop Tools
+
+When Vanta Desk is configured, Vanta Prime registers the following agent tools (and cleanly omits them when unset):
+
+- `desk_doctor`
+- `desk_session_list`, `desk_session_create`, `desk_session_revoke`
+- `desk_observe` (returns structured display, window, sensitivity, redaction, and image SHA-256 metadata without dumping unbounded base64 into model context)
+- `desk_act` (honors Vanta Desk's approval gate and returns `approval_id` when awaiting human approval)
+- `desk_approvals_list`, `desk_approval_decide`
+- `desk_audit_verify`
+
 ## Credits
 
 Vanta Prime credits the public [agentskills.io](https://agentskills.io) `SKILL.md` layout, [Agent Client Protocol (ACP) v1](https://agentclientprotocol.com/), the open-source runtime and tooling listed in [CREDITS.md](CREDITS.md), and the original SMF Works documentation images in `docs/assets/`. See also [NOTICE](NOTICE).
