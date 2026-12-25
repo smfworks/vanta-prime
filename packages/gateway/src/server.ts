@@ -200,6 +200,15 @@ import {
   type DeskConfig,
   type DeskFetchLike,
 } from "./deskClient.js";
+import {
+  GuardClient,
+  type GuardConfig,
+  type GuardFetchLike,
+  handleGuardHttp,
+  parseGuardConfig,
+  probeGuardStatus,
+  publicGuardSummary,
+} from "./guardClient.js";
 import { handleDeskHttp } from "./deskHttp.js";
 import { registerDeskTools } from "./deskTools.js";
 import { captureFailureEvidence, createPolicyScrubber } from "./evidenceCapture.js";
@@ -322,6 +331,10 @@ export interface GatewayOptions {
   desk?: DeskConfig | null;
   /** Injectable fetch for Vanta Desk requests (tests). */
   deskFetch?: DeskFetchLike;
+  /** Optional Vanta Guard loopback approval config; defaults to VANTA_GUARD_URL / VANTA_GUARD_TOKEN / VANTA_GUARD_SOCKET env. Pass null to disable. */
+  guard?: GuardConfig | null;
+  /** Injectable fetch for Vanta Guard HTTP requests (tests). */
+  guardFetch?: GuardFetchLike;
 }
 
 export interface GatewayHandle {
@@ -514,11 +527,19 @@ export async function createGateway(
   const homeDir =
     options.homeDir ??
     (options.settingsPath ? path.dirname(path.resolve(options.settingsPath)) : workspaceRoot);
+  const guardConfigState = parseGuardConfig(options.guard);
+  const guardClient =
+    guardConfigState.configured && guardConfigState.config
+      ? new GuardClient(guardConfigState.config, options.guardFetch)
+      : null;
+  const guardService = { state: guardConfigState, client: guardClient };
   const redactionSecrets = [
     token,
     ...(options.llmApiKey ? [options.llmApiKey] : []),
     ...(process.env.VANTA_LLM_API_KEY ? [process.env.VANTA_LLM_API_KEY] : []),
     ...(process.env.VANTA_SSH_PASSWORD ? [process.env.VANTA_SSH_PASSWORD] : []),
+    ...(guardConfigState.config?.token ? [guardConfigState.config.token] : []),
+    ...(process.env.VANTA_GUARD_TOKEN ? [process.env.VANTA_GUARD_TOKEN] : []),
   ];
   const resolvedProvider = resolveGatewayProvider(settings, {
     llmBaseUrl: options.llmBaseUrl,
@@ -892,6 +913,44 @@ export async function createGateway(
     blockedPathPatterns: () => policy.getSettings().blockedPathPatterns,
     redactionSecrets: () => redactionSecrets,
     store: approvalStore,
+    guardInterceptor: {
+      configured: guardConfigState.configured,
+      configError: guardConfigState.error,
+      client: guardClient,
+      onDecision: (info) => {
+        audit.append({
+          sessionId: info.record.sessionId ?? "gateway",
+          agentId: info.record.agentId ?? "operator",
+          toolName: info.record.toolName,
+          hookId: "vanta-guard",
+          outcome:
+            info.decision === "ALLOW_ONCE" || info.decision === "ALLOW_SESSION"
+              ? "allow"
+              : "block",
+          code: `GUARD_${info.decision}`,
+          reason: info.reason,
+        });
+      },
+      onAbortTask: (info) => {
+        const sid = info.sessionId ?? info.taskId;
+        const st = sessionTurns.get(sid);
+        if (st) {
+          for (const controller of st.controllers) {
+            controller.abort();
+          }
+        }
+        const active = activeTurns.get(sid);
+        if (active) {
+          active.abort();
+        }
+        broadcast("guard.task_aborted", {
+          taskId: info.taskId,
+          sessionId: info.sessionId ?? null,
+          agentId: info.agentId ?? null,
+          reason: info.reason,
+        });
+      },
+    },
     onRestartExpired: (record) => {
       audit.append({
         sessionId: record.sessionId,
@@ -1201,7 +1260,8 @@ export async function createGateway(
 
     const botRequest = pathname.startsWith("/api/bots/v1/");
     const deskRequest = pathname.startsWith("/api/desk/");
-    if (pathname === "/auth/ticket" || botRequest || deskRequest) {
+    const guardRequest = pathname.startsWith("/api/guard/");
+    if (pathname === "/auth/ticket" || botRequest || deskRequest || guardRequest) {
       const origin = readOriginHeader(req.headers);
       const cors = corsHeadersForOrigin(origin, allowedOrigins);
       const decision = originDecisionFor(req);
@@ -1212,12 +1272,13 @@ export async function createGateway(
       }
       if (botRequest) cors["access-control-allow-methods"] = "GET, POST, PATCH, OPTIONS";
       if (deskRequest) cors["access-control-allow-methods"] = "GET, POST, OPTIONS";
+      if (guardRequest) cors["access-control-allow-methods"] = "GET, OPTIONS";
       if (req.method === "OPTIONS") {
         res.writeHead(204, cors);
         res.end();
         return;
       }
-      if (!botRequest && !deskRequest && req.method !== "POST") {
+      if (!botRequest && !deskRequest && !guardRequest && req.method !== "POST") {
         writeJson(res, 405, { error: "Method not allowed" }, cors);
         return;
       }
@@ -1230,6 +1291,12 @@ export async function createGateway(
       }
       if (deskRequest) {
         void handleDeskHttp(req, deskService, (status, body) =>
+          writeJson(res, status, body, cors)
+        );
+        return;
+      }
+      if (guardRequest) {
+        void handleGuardHttp(req, guardService, (status, body) =>
           writeJson(res, status, body, cors)
         );
         return;
@@ -1575,6 +1642,7 @@ export async function createGateway(
       status: lockdown.active ? "integrity_lockdown" : "ok",
       lockdown,
       integrity,
+      guard: publicGuardSummary(guardConfigState),
       timestamp: new Date().toISOString(),
     };
   };
@@ -2823,6 +2891,7 @@ export async function createGateway(
         regulatoryMode: settings.regulatory.enabled,
         validatedSources: settings.regulatory.validatedSources.length,
         integrityLockdown: lockdown,
+        guard: publicGuardSummary(guardConfigState),
       });
     },
 

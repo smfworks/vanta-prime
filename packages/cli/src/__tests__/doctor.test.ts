@@ -258,6 +258,7 @@ describe("vanta doctor diagnostics", () => {
       "docker",
       "sqlite",
       "audit",
+      "guard",
     ]);
     for (const check of report.checks) {
       expect(["pass", "warn", "fail"]).toContain(check.status);
@@ -337,7 +338,7 @@ describe("vanta doctor diagnostics", () => {
       checks: Array<{ id: string; name: string; status: string; summary: string }>;
     };
     expect(payload.ok).toBe(true);
-    expect(payload.checks).toHaveLength(9);
+    expect(payload.checks).toHaveLength(10);
     expect(payload.checks.every((check) => check.status !== "fail")).toBe(true);
     expect(payload.checks.map((check) => check.id)).toEqual([
       "runtime",
@@ -349,6 +350,7 @@ describe("vanta doctor diagnostics", () => {
       "docker",
       "sqlite",
       "audit",
+      "guard",
     ]);
   }, 15_000);
 

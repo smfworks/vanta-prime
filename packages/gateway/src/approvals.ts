@@ -9,6 +9,11 @@ import {
   type PersistedApproval,
   type PersistedApprovalStatus,
 } from "./approvalStore.js";
+import type {
+  GuardClient,
+  GuardDecision,
+  GuardVia,
+} from "./guardClient.js";
 
 export type ApprovalRisk = "medium" | "high";
 export type ApprovalStatus =
@@ -128,12 +133,34 @@ interface PendingApproval {
   onAbort?: () => void;
 }
 
+export interface GuardInterceptor {
+  configured: boolean;
+  configError?: string;
+  client: GuardClient | null;
+  onDecision?: (info: {
+    record: ApprovalRecord;
+    requestId: string;
+    decision: GuardDecision;
+    via: GuardVia;
+    reason: string;
+    auditId: number;
+    auditHash: string;
+  }) => void;
+  onAbortTask?: (info: {
+    taskId: string;
+    sessionId?: string;
+    agentId?: string;
+    reason: string;
+  }) => void;
+}
+
 export interface ApprovalBrokerOptions {
   workspaceRoot: string;
   timeoutMs?: number;
   blockedPathPatterns?: () => readonly string[];
   redactionSecrets?: () => readonly string[];
   store?: ApprovalStore;
+  guardInterceptor?: GuardInterceptor;
   onRequest?: (record: ApprovalRecord) => void;
   onResolved?: (record: ApprovalRecord) => void;
   onRestartExpired?: (record: PersistedApproval) => void;
@@ -346,6 +373,10 @@ export class ApprovalBroker {
       return false;
     }
 
+    if (this.options.guardInterceptor?.configured) {
+      return this.requestViaGuard(record, input.signal);
+    }
+
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         this.finish(record.id, false, "expired");
@@ -403,5 +434,130 @@ export class ApprovalBroker {
     this.options.onResolved?.({ ...pending.record });
     pending.resolve(approved);
     return { ...pending.record };
+  }
+
+  private async requestViaGuard(
+    record: ApprovalRecord,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const guard = this.options.guardInterceptor;
+    if (!guard) return false;
+    this.options.onRequest?.({ ...record });
+
+    const taskId = record.sessionId ?? record.agentId ?? "gateway";
+    const addon =
+      record.source ??
+      (record.toolName.startsWith("desk_") ? "vanta-desk" : "vanta-prime");
+
+    if (!guard.client) {
+      const reason =
+        guard.configError ??
+        "Vanta Guard is misconfigured; failing closed.";
+      record.status = "denied";
+      try {
+        this.options.store?.updateDecision(
+          record.id,
+          "denied",
+          "vanta-guard",
+          reason
+        );
+      } catch {
+        // best effort
+      }
+      guard.onDecision?.({
+        record: { ...record },
+        requestId: crypto.randomUUID(),
+        decision: "DENY",
+        via: "fail_closed",
+        reason,
+        auditId: 0,
+        auditHash: "",
+      });
+      this.options.onResolved?.({ ...record });
+      return false;
+    }
+
+    if (this.closed || signal?.aborted) {
+      record.status = "cancelled";
+      try {
+        this.options.store?.updateDecision(
+          record.id,
+          "aborted",
+          "gateway",
+          "aborted"
+        );
+      } catch {
+        // best effort
+      }
+      this.options.onResolved?.({ ...record });
+      return false;
+    }
+
+    const requestId = crypto.randomUUID();
+    const res = await guard.client.approve({
+      request_id: requestId,
+      task_id: taskId,
+      addon,
+      tool: record.toolName,
+      risk: record.riskLevel,
+      summary: record.summary,
+      arguments: record.args ?? {},
+      timeout_secs: Math.max(1, Math.min(600, Math.round(this.timeoutMs / 1000))),
+    });
+
+    const allowed =
+      res.decision === "ALLOW_ONCE" || res.decision === "ALLOW_SESSION";
+    const status: Exclude<ApprovalStatus, "pending"> = allowed
+      ? "approved"
+      : res.decision === "ABORT_TASK"
+        ? "cancelled"
+        : res.via === "timeout"
+          ? "expired"
+          : "denied";
+
+    record.status = status;
+    try {
+      this.options.store?.updateDecision(
+        record.id,
+        persistedStatusFor(status),
+        "vanta-guard",
+        res.reason
+      );
+    } catch {
+      // Persistence failures must not block resolution.
+    }
+
+    guard.onDecision?.({
+      record: { ...record },
+      requestId: res.request_id,
+      decision: res.decision,
+      via: res.via,
+      reason: res.reason,
+      auditId: res.audit_id,
+      auditHash: res.audit_hash,
+    });
+
+    if (res.decision === "ABORT_TASK") {
+      guard.onAbortTask?.({
+        taskId,
+        sessionId: record.sessionId,
+        agentId: record.agentId,
+        reason: res.reason,
+      });
+    }
+
+    if (allowed) {
+      void guard.client.recordOutcome({
+        request_id: res.request_id,
+        task_id: taskId,
+        addon,
+        tool: record.toolName,
+        status: "ok",
+        detail: { decision: res.decision, via: res.via },
+      });
+    }
+
+    this.options.onResolved?.({ ...record });
+    return allowed;
   }
 }
