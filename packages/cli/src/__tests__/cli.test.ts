@@ -103,8 +103,10 @@ describe("vanta CLI", () => {
     expect(first.status).toBe(0);
     expect(first.stdout).toContain(path.join(home, "gateway.token"));
     expect(first.stdout).not.toMatch(/[a-f0-9]{64}/);
-    expect(modeOf(home)).toBe(0o700);
-    expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(modeOf(home)).toBe(0o700);
+      expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    }
     expect(fs.existsSync(path.join(home, "settings.json"))).toBe(true);
     expect(fs.existsSync(path.join(home, "workspace"))).toBe(true);
     expect(fs.existsSync(path.join(home, "data"))).toBe(true);
@@ -142,7 +144,9 @@ describe("vanta CLI", () => {
     const after = fs.readFileSync(path.join(home, "gateway.token"), "utf8");
     expect(after).not.toBe(before);
     expect(after.trim()).toMatch(/^[a-f0-9]{64}$/);
-    expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(modeOf(path.join(home, "gateway.token"))).toBe(0o600);
+    }
 
     const verified = new AuditLog(auditPath);
     const events = verified.tail(10);
@@ -279,10 +283,12 @@ describe("vanta CLI", () => {
     expect(healthy.status, healthy.stderr + healthy.stdout).toBe(0);
     expect(healthy.stdout).toContain("PASS");
 
-    fs.chmodSync(path.join(home, "gateway.token"), 0o644);
-    const bad = runCli(doctor, home, env);
-    expect(bad.status).not.toBe(0);
-    expect(`${bad.stdout}${bad.stderr}`).toMatch(/0600|0644|token/i);
+    if (process.platform !== "win32") {
+      fs.chmodSync(path.join(home, "gateway.token"), 0o644);
+      const bad = runCli(doctor, home, env);
+      expect(bad.status).not.toBe(0);
+      expect(`${bad.stdout}${bad.stderr}`).toMatch(/0600|0644|token/i);
+    }
   });
 
   it("lists providers from settings.json and tests a mock provider without env LLM vars", () => {
@@ -387,6 +393,8 @@ describe("vanta CLI", () => {
       encoding: "utf8",
     });
     expect(result.status).toBe(0);
-    expect(fs.statSync(path.join(repoRoot, "install.sh")).mode & 0o111).toBeTruthy();
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(repoRoot, "install.sh")).mode & 0o111).toBeTruthy();
+    }
   });
 });

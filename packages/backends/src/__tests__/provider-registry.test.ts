@@ -37,7 +37,7 @@ afterEach(async () => {
     }
   }
   while (audits.length) {
-    audits.pop();
+    audits.pop()?.close();
   }
   while (dirs.length) {
     const dir = dirs.pop();

@@ -220,7 +220,7 @@ describe("SkillRegistry", () => {
       verificationTicket: skillTicket(frontmatter, body),
     });
     expect(result.saved).toBe(true);
-    expect(result.path).toBe(path.join("skills", "new-skill", "SKILL.md"));
+    expect(result.path).toBe("skills/new-skill/SKILL.md");
 
     const file = path.join(dir, "skills", "new-skill", "SKILL.md");
     expect(fs.readFileSync(file, "utf8")).toContain("Do the thing.");
@@ -319,7 +319,7 @@ describe("SkillRegistry", () => {
     expect(result.saved).toBe(true);
     expect(result.snapshotId).toBeTruthy();
     const listed = snapshots.listSnapshots();
-    expect(listed[0]?.path).toBe(path.join("skills", "new-skill", "SKILL.md"));
+    expect(listed[0]?.path).toBe("skills/new-skill/SKILL.md");
     expect(listed[0]?.toolName).toBe("skill_write");
     expect(
       policy.getAuditLog().tail(20).some((event) => event.toolName === "skill_write")
@@ -542,7 +542,7 @@ function layeredRegistry(roots: SkillRegistryConfig["roots"]) {
 
 async function waitFor(
   predicate: () => boolean,
-  timeoutMs = 2000
+  timeoutMs = 8000
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

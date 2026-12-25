@@ -35,6 +35,43 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
+export function resolveLocalShell(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): { file: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  if (platform === "win32") {
+    const comSpec = env.ComSpec || env.COMSPEC || "cmd.exe";
+    return {
+      file: comSpec,
+      args: ["/d", "/s", "/c", `"${command}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return { file: "/bin/sh", args: ["-c", command] };
+}
+
+export function buildLocalExecEnv(
+  extra: Record<string, string> = {},
+  platform: NodeJS.Platform = process.platform,
+  hostEnv: NodeJS.ProcessEnv = process.env
+): Record<string, string> {
+  if (platform === "win32") {
+    const base: Record<string, string> = {
+      PATH: hostEnv.PATH ?? hostEnv.Path ?? "",
+    };
+    for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TEMP", "TMP"] as const) {
+      const value = hostEnv[key];
+      if (value) base[key] = value;
+    }
+    return { ...base, ...extra };
+  }
+  return {
+    PATH: hostEnv.PATH ?? "/usr/bin:/bin",
+    ...extra,
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* LocalBackend                                                         */
 /* ------------------------------------------------------------------ */
@@ -72,15 +109,15 @@ export class LocalBackend implements ExecutionBackend {
       if (opts.signal?.aborted) {
         return { exitCode: 130, stdout: "", stderr: "Execution aborted" };
       }
-      const { stdout, stderr } = await execFileAsync("/bin/sh", ["-c", command], {
+      const shell = resolveLocalShell(command);
+      const { stdout, stderr } = await execFileAsync(shell.file, shell.args, {
         cwd,
         timeout: opts.timeoutMs ?? 30_000,
-        env: {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          ...(opts.env ?? {}),
-        },
+        env: buildLocalExecEnv(opts.env),
         maxBuffer: 4 * 1024 * 1024,
         signal: opts.signal,
+        windowsHide: true,
+        windowsVerbatimArguments: shell.windowsVerbatimArguments,
       });
       return { exitCode: 0, stdout, stderr };
     } catch (err: unknown) {
@@ -99,7 +136,7 @@ export class LocalBackend implements ExecutionBackend {
         (typeof e.code === "string" && e.code === "ABORT_ERR");
       const exitCode = aborted
         ? 130
-        : e.signal === "SIGTERM" && e.killed
+        : e.killed && (e.signal === "SIGTERM" || process.platform === "win32")
           ? 124
           : typeof e.code === "number"
             ? e.code
@@ -152,54 +189,105 @@ export class LocalBackend implements ExecutionBackend {
       throw new Error(`Refusing to delete non-file '${relPath}'. Only a single regular file is supported.`);
     }
 
-    // Tie the final identity check and unlink to an open parent-directory fd.
-    // A parent swapped for a symlink after the lstat above cannot redirect the
-    // delete outside the workspace; every check is synchronous after the open.
     const parentDir = path.dirname(resolved);
     const baseName = path.basename(resolved);
-    let dirFd: number | undefined;
-    try {
+
+    if (process.platform === "linux") {
+      // On Linux, tie the final identity check and unlink to an open
+      // parent-directory fd via /proc/self/fd so a concurrent parent swap
+      // cannot redirect the unlink outside the workspace.
+      let dirFd: number | undefined;
       try {
-        dirFd = fs.openSync(
-          parentDir,
-          fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
-        );
-      } catch (err: unknown) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === "ELOOP" || code === "ENOTDIR") {
-          throw new Error(`Parent path changed during delete: ${relPath}`);
+        try {
+          dirFd = fs.openSync(
+            parentDir,
+            fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+          );
+        } catch (err: unknown) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === "ELOOP" || code === "ENOTDIR") {
+            throw new Error(`Parent path changed during delete: ${relPath}`);
+          }
+          throw err;
         }
-        throw err;
+        const procDir = `/proc/self/fd/${dirFd}`;
+        const openedDirReal = fs.realpathSync(procDir);
+        if (
+          openedDirReal !== workspaceReal &&
+          !openedDirReal.startsWith(`${workspaceReal}${path.sep}`)
+        ) {
+          throw new Error(`Parent path moved outside the workspace during delete: ${relPath}`);
+        }
+        const procPath = path.join(procDir, baseName);
+        const resolvedNow = fs.lstatSync(procPath);
+        if (
+          !resolvedNow.isFile() ||
+          resolvedNow.dev !== expected.dev ||
+          resolvedNow.ino !== expected.ino
+        ) {
+          throw new Error(`Path changed during delete: ${relPath}`);
+        }
+        const candidateNow = fs.lstatSync(candidate);
+        if (
+          !candidateNow.isFile() ||
+          candidateNow.dev !== expected.dev ||
+          candidateNow.ino !== expected.ino
+        ) {
+          throw new Error(`Path changed during delete: ${relPath}`);
+        }
+        fs.unlinkSync(procPath);
+      } finally {
+        if (dirFd !== undefined) fs.closeSync(dirFd);
       }
-      const procDir = `/proc/self/fd/${dirFd}`;
-      const openedDirReal = fs.realpathSync(procDir);
-      if (
-        openedDirReal !== workspaceReal &&
-        !openedDirReal.startsWith(`${workspaceReal}${path.sep}`)
-      ) {
-        throw new Error(`Parent path moved outside the workspace during delete: ${relPath}`);
-      }
-      const procPath = path.join(procDir, baseName);
-      const resolvedNow = fs.lstatSync(procPath);
-      if (
-        !resolvedNow.isFile() ||
-        resolvedNow.dev !== expected.dev ||
-        resolvedNow.ino !== expected.ino
-      ) {
-        throw new Error(`Path changed during delete: ${relPath}`);
-      }
-      const candidateNow = fs.lstatSync(candidate);
-      if (
-        !candidateNow.isFile() ||
-        candidateNow.dev !== expected.dev ||
-        candidateNow.ino !== expected.ino
-      ) {
-        throw new Error(`Path changed during delete: ${relPath}`);
-      }
-      fs.unlinkSync(procPath);
-    } finally {
-      if (dirFd !== undefined) fs.closeSync(dirFd);
+      return;
     }
+
+    // On macOS and Windows (/proc/self/fd is Linux-only), synchronously verify
+    // every parent segment is a non-symlink directory inside workspaceReal and
+    // re-check file identity immediately before unlinking.
+    const relParent = path.relative(workspaceReal, parentDir);
+    if (
+      relParent === ".." ||
+      relParent.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relParent)
+    ) {
+      throw new Error(`Parent path moved outside the workspace during delete: ${relPath}`);
+    }
+    let current = workspaceReal;
+    for (const seg of relParent.split(path.sep).filter(Boolean)) {
+      current = path.join(current, seg);
+      const st = fs.lstatSync(current);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`Parent path changed during delete: ${relPath}`);
+      }
+    }
+    const parentReal = fs.realpathSync(parentDir);
+    if (
+      parentReal !== workspaceReal &&
+      !parentReal.startsWith(`${workspaceReal}${path.sep}`)
+    ) {
+      throw new Error(`Parent path moved outside the workspace during delete: ${relPath}`);
+    }
+    const targetPath = path.join(parentReal, baseName);
+    const resolvedNow = fs.lstatSync(targetPath);
+    if (
+      resolvedNow.isSymbolicLink() ||
+      !resolvedNow.isFile() ||
+      resolvedNow.dev !== expected.dev ||
+      resolvedNow.ino !== expected.ino
+    ) {
+      throw new Error(`Path changed during delete: ${relPath}`);
+    }
+    const candidateNow = fs.lstatSync(candidate);
+    if (
+      candidateNow.isSymbolicLink() ||
+      !candidateNow.isFile() ||
+      candidateNow.dev !== expected.dev ||
+      candidateNow.ino !== expected.ino
+    ) {
+      throw new Error(`Path changed during delete: ${relPath}`);
+    }
+    fs.unlinkSync(targetPath);
   }
 
   async teardown(): Promise<void> {

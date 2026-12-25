@@ -254,7 +254,7 @@ function fakeSshClient(): SshClientLike {
     sftp(cb) {
       cb(undefined, sftp);
     },
-    exec(_command, cb) {
+    exec(command, cb) {
       const listeners = new Map<string, (arg?: unknown) => void>();
       const stream = {
         on(event: string, cb: (arg?: unknown) => void) {
@@ -266,6 +266,9 @@ function fakeSshClient(): SshClientLike {
       };
       cb(undefined, stream as never);
       queueMicrotask(() => {
+        if (command === "pwd -P") {
+          listeners.get("data")?.(Buffer.from("/workspace\n"));
+        }
         listeners.get("close")?.(0);
       });
     },
@@ -3455,7 +3458,9 @@ describe("snapshot store and protected control paths", () => {
       .readdirSync(blobDir)
       .find((name) => /^[a-f0-9]{64}$/.test(name));
     expect(blob).toBeTruthy();
-    expect(fs.statSync(path.join(blobDir, blob!)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(blobDir, blob!)).mode & 0o777).toBe(0o600);
+    }
 
     const output = toolMessages.join("\n");
     expect(output).toMatch(/protected control path|SENSITIVE_FILE_BLOCKED|sensitive credential path/i);

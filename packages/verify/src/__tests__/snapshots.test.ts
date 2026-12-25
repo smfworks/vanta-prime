@@ -49,8 +49,10 @@ describe("SnapshotStore", () => {
 
     const blob = path.join(workspace, "snapshots", first.beforeSha256!);
     expect(fs.existsSync(blob)).toBe(true);
-    expect(fs.statSync(blob).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.join(workspace, "snapshots")).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(blob).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.join(workspace, "snapshots")).mode & 0o777).toBe(0o700);
+    }
 
     const restarted = new SnapshotStore({ workspaceRoot: workspace, auditLog: audit });
     expect(restarted.listSnapshots().map((item) => item.id)).toEqual([

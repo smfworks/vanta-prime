@@ -678,7 +678,7 @@ export class SkillRegistry {
     });
     await this.reloadIndex();
 
-    return { saved: true, path: relPath, snapshotId: snapshot.id };
+    return { saved: true, path: relPath.replaceAll(path.sep, "/"), snapshotId: snapshot.id };
   }
 
   private attachWatchers(): void {

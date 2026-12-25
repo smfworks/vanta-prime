@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -68,8 +69,10 @@ describe("vanta index and skills import", () => {
     const artifact = path.join(home, "artifact.txt");
     fs.writeFileSync(artifact, "cli artifact\n");
     const payloadPath = path.join(home, "payload.json");
-    const digest = spawnSync("sha256sum", [artifact], { encoding: "utf8" });
-    const sha256 = digest.stdout.trim().split(/\s+/)[0];
+    const sha256 = crypto
+      .createHash("sha256")
+      .update(fs.readFileSync(artifact))
+      .digest("hex");
     fs.writeFileSync(
       payloadPath,
       JSON.stringify(

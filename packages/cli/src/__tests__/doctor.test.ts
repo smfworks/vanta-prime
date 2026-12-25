@@ -352,7 +352,7 @@ describe("vanta doctor diagnostics", () => {
     ]);
   }, 15_000);
 
-  it("fails with chmod 600 remediation when gateway.token is group-readable", () => {
+  it.skipIf(process.platform === "win32")("fails with chmod 600 remediation when gateway.token is group-readable", () => {
     const home = makeHome();
     expect(runCli(["init"], home).status).toBe(0);
     writeMockProvider(home);
@@ -467,9 +467,13 @@ describe("vanta doctor diagnostics", () => {
 
     const missingDir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-docker-missing-"));
     homes.push(missingDir);
-    fs.writeFileSync(path.join(missingDir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    if (process.platform === "win32") {
+      fs.writeFileSync(path.join(missingDir, "docker.cmd"), "@echo off\r\nexit /b 1\r\n");
+    } else {
+      fs.writeFileSync(path.join(missingDir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    }
     const missing = runCli(["doctor", "--json"], home, {
-      PATH: `${missingDir}:${process.env.PATH ?? ""}`,
+      PATH: `${missingDir}${path.delimiter}${process.env.PATH ?? ""}`,
     });
     expect(missing.status, missing.stderr + missing.stdout).toBe(0);
     const missingPayload = JSON.parse(missing.stdout) as {
@@ -480,13 +484,20 @@ describe("vanta doctor diagnostics", () => {
 
     const presentDir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-docker-present-"));
     homes.push(presentDir);
-    fs.writeFileSync(
-      path.join(presentDir, "docker"),
-      "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo 27.1.1; exit 0; fi\nexit 1\n",
-      { mode: 0o755 }
-    );
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        path.join(presentDir, "docker.cmd"),
+        "@echo off\r\nif \"%1\"==\"info\" (echo 27.1.1 & exit /b 0)\r\nexit /b 1\r\n"
+      );
+    } else {
+      fs.writeFileSync(
+        path.join(presentDir, "docker"),
+        "#!/bin/sh\nif [ \"$1\" = \"info\" ]; then echo 27.1.1; exit 0; fi\nexit 1\n",
+        { mode: 0o755 }
+      );
+    }
     const present = runCli(["doctor", "--json"], home, {
-      PATH: `${presentDir}:${process.env.PATH ?? ""}`,
+      PATH: `${presentDir}${path.delimiter}${process.env.PATH ?? ""}`,
     });
     expect(present.status, present.stderr + present.stdout).toBe(0);
     const presentPayload = JSON.parse(present.stdout) as {

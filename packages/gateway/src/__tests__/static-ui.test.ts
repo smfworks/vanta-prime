@@ -300,9 +300,9 @@ describe("gateway-served Operator Console", () => {
 
 describe("console directory and path parsing", () => {
   it("prefers the option, then the environment, then the workspace build", () => {
-    expect(resolveUiDistDir("/opt/console", "/env/console")).toBe("/opt/console");
-    expect(resolveUiDistDir(undefined, "/env/console")).toBe("/env/console");
-    expect(resolveUiDistDir(undefined, " ")).toMatch(/packages\/ui\/dist$/);
+    expect(resolveUiDistDir("/opt/console", "/env/console")).toBe(path.resolve("/opt/console"));
+    expect(resolveUiDistDir(undefined, "/env/console")).toBe(path.resolve("/env/console"));
+    expect(resolveUiDistDir(undefined, " ")).toMatch(/packages[\\/]ui[\\/]dist$/);
   });
 
   it("decodes ordinary names", () => {

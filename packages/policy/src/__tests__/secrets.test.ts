@@ -107,15 +107,17 @@ describe("secret references", () => {
     expect(fileResolved).toEqual({ ok: true, value: "file-secret-value" });
     expect(secretStatusForRef(`file:${secretPath}`, { homeDir: dir })).toBe("resolved");
 
-    fs.chmodSync(secretPath, 0o644);
-    const denied = resolveSecretRef(`file:${secretPath}`, { homeDir: dir });
-    expect(denied.ok).toBe(false);
-    if (!denied.ok) {
-      expect(denied.code).toBe(SECRET_FILE_PERMISSIONS);
+    if (process.platform !== "win32") {
+      fs.chmodSync(secretPath, 0o644);
+      const denied = resolveSecretRef(`file:${secretPath}`, { homeDir: dir });
+      expect(denied.ok).toBe(false);
+      if (!denied.ok) {
+        expect(denied.code).toBe(SECRET_FILE_PERMISSIONS);
+      }
+      expect(secretStatusForRef(`file:${secretPath}`, { homeDir: dir })).toBe(
+        "invalid_perms"
+      );
     }
-    expect(secretStatusForRef(`file:${secretPath}`, { homeDir: dir })).toBe(
-      "invalid_perms"
-    );
   });
 
   it("describes secret refs without returning secret values", () => {

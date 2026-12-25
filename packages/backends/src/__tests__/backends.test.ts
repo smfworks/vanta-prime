@@ -54,10 +54,15 @@ describe("LocalBackend", () => {
     await backend.init(dir);
     process.env.VP_TEST_SECRET = "should-not-leak";
     try {
-      const inherited = await backend.exec('printf %s "$VP_TEST_SECRET"');
+      const inherited = await backend.exec(
+        'node -e "process.stdout.write(process.env.VP_TEST_SECRET || String())"'
+      );
       expect(inherited.stdout).toBe("");
 
-      const explicit = await backend.exec('printf %s "$FOO"', { env: { FOO: "bar" } });
+      const explicit = await backend.exec(
+        'node -e "process.stdout.write(process.env.FOO || String())"',
+        { env: { FOO: "bar" } }
+      );
       expect(explicit.stdout).toBe("bar");
     } finally {
       delete process.env.VP_TEST_SECRET;

@@ -116,8 +116,10 @@ describe("SettingsStore persistence", () => {
       );
       store.saveSync(next);
 
-      const mode = fs.statSync(store.path).mode & 0o777;
-      expect(mode).toBe(0o600);
+      if (process.platform !== "win32") {
+        const mode = fs.statSync(store.path).mode & 0o777;
+        expect(mode).toBe(0o600);
+      }
 
       const reloaded = store.loadSync();
       expect(reloaded.capabilities["shell.localExec"]).toEqual({
