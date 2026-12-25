@@ -39,10 +39,14 @@ export function resolveLocalShell(
   command: string,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env
-): { file: string; args: string[] } {
+): { file: string; args: string[]; windowsVerbatimArguments?: boolean } {
   if (platform === "win32") {
     const comSpec = env.ComSpec || env.COMSPEC || "cmd.exe";
-    return { file: comSpec, args: ["/d", "/s", "/c", command] };
+    return {
+      file: comSpec,
+      args: ["/d", "/s", "/c", `"${command}"`],
+      windowsVerbatimArguments: true,
+    };
   }
   return { file: "/bin/sh", args: ["-c", command] };
 }
@@ -113,6 +117,7 @@ export class LocalBackend implements ExecutionBackend {
         maxBuffer: 4 * 1024 * 1024,
         signal: opts.signal,
         windowsHide: true,
+        windowsVerbatimArguments: shell.windowsVerbatimArguments,
       });
       return { exitCode: 0, stdout, stderr };
     } catch (err: unknown) {

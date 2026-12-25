@@ -196,7 +196,7 @@ export function resolveRealPath(target: string, maxSymlinks = 40): string {
     } else if (process.platform === "win32") {
       // Canonicalize 8.3 short paths (e.g. RUNNER~1) to long names on Windows.
       try {
-        resolved = stripWindowsExtendedPrefix(fs.realpathSync(next));
+        resolved = stripWindowsExtendedPrefix(fs.realpathSync.native(next));
       } catch {
         resolved = next;
       }

@@ -283,10 +283,12 @@ describe("vanta CLI", () => {
     expect(healthy.status, healthy.stderr + healthy.stdout).toBe(0);
     expect(healthy.stdout).toContain("PASS");
 
-    fs.chmodSync(path.join(home, "gateway.token"), 0o644);
-    const bad = runCli(doctor, home, env);
-    expect(bad.status).not.toBe(0);
-    expect(`${bad.stdout}${bad.stderr}`).toMatch(/0600|0644|token/i);
+    if (process.platform !== "win32") {
+      fs.chmodSync(path.join(home, "gateway.token"), 0o644);
+      const bad = runCli(doctor, home, env);
+      expect(bad.status).not.toBe(0);
+      expect(`${bad.stdout}${bad.stderr}`).toMatch(/0600|0644|token/i);
+    }
   });
 
   it("lists providers from settings.json and tests a mock provider without env LLM vars", () => {

@@ -20,11 +20,13 @@ describe("cross-platform local shell helpers", () => {
       })
     ).toEqual({
       file: "C:\\Windows\\System32\\cmd.exe",
-      args: ["/d", "/s", "/c", "echo hi"],
+      args: ["/d", "/s", "/c", '"echo hi"'],
+      windowsVerbatimArguments: true,
     });
     expect(resolveLocalShell("echo hi", "win32", {})).toEqual({
       file: "cmd.exe",
-      args: ["/d", "/s", "/c", "echo hi"],
+      args: ["/d", "/s", "/c", '"echo hi"'],
+      windowsVerbatimArguments: true,
     });
   });
 
