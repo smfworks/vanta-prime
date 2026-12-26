@@ -290,6 +290,48 @@ export class AuditLog {
     }
   }
 
+  /** Establish trust explicitly after operator authorization at the gateway. */
+  migrateAnchor(expectedCount: unknown): AuditAnchor {
+    if (!this.persistFiles || !Number.isSafeInteger(expectedCount)) {
+      throw new Error("Migration requires a persistent database and an expected row count.");
+    }
+    return this.db.transaction(() => {
+      if (fs.lstatSync(this.anchorPath, { throwIfNoEntry: false })) {
+        throw new Error("Refusing to replace an existing audit anchor.");
+      }
+      const rows = this.db.prepare("SELECT * FROM audit_events ORDER BY id").all() as AuditSqlRow[];
+      const sequence = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'audit_events'")
+        .pluck().all();
+      if (rows.length !== expectedCount || rows.some((row, index) => row.id !== index + 1) ||
+          sequence.length > 1 || (sequence.length ? sequence[0] : 0) !== rows.length) {
+        throw new Error("Inconsistent audit count or sequence.");
+      }
+
+      // Only the initial contiguous prefix may use hashes that omit the row ID.
+      const legacyWatermarkId = this.inferLegacyWatermark(rows);
+      if (!this.walkChain(rows, legacyWatermarkId).ok ||
+          rows.some(row => row.id <= legacyWatermarkId && this.hashMatches(row, false))) {
+        throw new Error("Invalid audit chain.");
+      }
+      let lastCheckpointId = 0;
+      if (fs.lstatSync(this.checkpointPath, { throwIfNoEntry: false })) {
+        const checkpoint = this.readCheckpoint();
+        const id = rows.length - rows.length % CHECKPOINT_INTERVAL;
+        if (!id || checkpoint?.id !== id || checkpoint.rowCount !== id ||
+            checkpoint.headHash !== rows[id - 1]!.entry_hash) {
+          throw new Error("Invalid audit checkpoint.");
+        }
+        lastCheckpointId = id;
+      }
+      const anchor = {
+        headHash: rows.at(-1)?.entry_hash ?? GENESIS_HASH,
+        rowCount: rows.length, lastCheckpointId, legacyWatermarkId,
+      };
+      fs.writeFileSync(this.anchorPath, JSON.stringify(anchor) + "\n", { flag: "wx", mode: 0o600 });
+      return anchor;
+    }).immediate();
+  }
+
   private lastHash(): string {
     const row = this.db
       .prepare("SELECT entry_hash FROM audit_events ORDER BY id DESC LIMIT 1")

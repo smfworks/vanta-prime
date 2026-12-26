@@ -614,7 +614,7 @@ describe("hash-chained audit log", () => {
     reopened.close();
   });
 
-  it("verifies legacy rows that have no evidenceSha256", () => {
+  it.each([true, false])("verifies legacy rows without evidenceSha256 (anchored=%s)", (anchored) => {
     const auditPath = path.join(workspace, "audit-legacy.db");
     const raw = new Database(auditPath);
     raw.exec(`
@@ -665,13 +665,17 @@ describe("hash-chained audit log", () => {
         entryHash
       );
     raw.close();
-    fs.writeFileSync(
+    if (anchored) fs.writeFileSync(
       `${auditPath}.anchor.json`,
       `${JSON.stringify({ headHash: entryHash, rowCount: 1, lastCheckpointId: 0 })}\n`,
       { mode: 0o600 }
     );
 
     const audit = new AuditLog(auditPath);
+    if (!anchored) {
+      expect(audit.verifyChain().ok).toBe(false);
+      expect(audit.migrateAnchor(1)).toMatchObject({ headHash: entryHash, legacyWatermarkId: 1 });
+    }
     expect(audit.verifyChain()).toEqual({ ok: true, count: 1 });
     audit.append({
       sessionId: "s1",
@@ -720,6 +724,55 @@ describe("hash-chained audit log", () => {
     hookId: "pipeline", outcome: "allow",
   } as const;
 
+  it("requires explicit migration even for an empty shared database", () => {
+    const file = path.join(workspace, "shared.db");
+    new Database(file).close();
+    const audit = new AuditLog(file);
+    expect(audit.verifyChain().ok).toBe(false);
+    expect(() => audit.append(event)).toThrow(/anchor/);
+    expect(() => audit.migrateAnchor(1)).toThrow(/count/);
+    expect(audit.migrateAnchor(0).rowCount).toBe(0);
+    audit.append(event);
+    audit.close();
+    const reopened = new AuditLog(file);
+    expect(reopened.verifyChain()).toEqual({ ok: true, count: 1 });
+    reopened.close();
+  });
+
+  it.each([
+    ["UPDATE audit_events SET reason = 'changed' WHERE id = 1", 2],
+    ["DELETE FROM audit_events WHERE id = 2", 1],
+    ["UPDATE audit_events SET prev_hash = 'broken' WHERE id = 2", 2],
+  ] as const)("rejects migration after %s", (sql, count) => {
+    const file = path.join(workspace, "damaged.db");
+    const audit = new AuditLog(file);
+    audit.append(event);
+    audit.append(event);
+    fs.unlinkSync(file + ".anchor.json");
+    const raw = new Database(file);
+    raw.exec(sql);
+    raw.close();
+    expect(() => audit.migrateAnchor(count)).toThrow(/audit/);
+    expect(fs.existsSync(file + ".anchor.json")).toBe(false);
+    audit.close();
+  });
+
+  it("refuses corrupt checkpoints and preserves valid ones during migration", () => {
+    const file = path.join(workspace, "checkpoint.db");
+    const audit = new AuditLog(file);
+    for (let i = 0; i < 10; i++) audit.append(event);
+    fs.unlinkSync(file + ".anchor.json");
+    const checkpoint = file + ".checkpoint.json";
+    const saved = fs.readFileSync(checkpoint);
+    fs.writeFileSync(checkpoint, "{}");
+    expect(() => audit.migrateAnchor(10)).toThrow(/checkpoint/);
+    fs.writeFileSync(checkpoint, saved);
+    expect(audit.migrateAnchor(10).lastCheckpointId).toBe(10);
+    expect(audit.verifyChain().ok).toBe(true);
+    expect(() => audit.migrateAnchor(10)).toThrow(/existing/);
+    audit.close();
+  });
+
   it("blocks appends when a committed row is ahead of the durable anchor", () => {
     const file = path.join(workspace, "interrupted.db");
     const seed = new AuditLog(file);
@@ -746,6 +799,7 @@ describe("hash-chained audit log", () => {
     const reopened = new AuditLog(file);
     expect(reopened.verifyChain().ok).toBe(false);
     expect(() => reopened.append(event)).toThrow(/anchor/);
+    if (contents !== undefined) expect(() => reopened.migrateAnchor(1)).toThrow(/existing/);
     expect(fs.existsSync(anchor) ? fs.readFileSync(anchor, "utf8") : undefined).toBe(contents);
     reopened.close();
   });

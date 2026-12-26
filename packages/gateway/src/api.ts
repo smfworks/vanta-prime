@@ -160,6 +160,7 @@ export const FROZEN_RPC_METHODS_V1 = [
   "subagent.spawn",
   "subagent.kill",
   "subagent.killAll",
+  "audit.migrateAnchor",
 ] as const;
 
 export type FrozenRpcMethodV1 = (typeof FROZEN_RPC_METHODS_V1)[number];
@@ -222,6 +223,9 @@ export function rpcAccessError(origin: CallerOrigin, method: string): string | u
   // Only these handlers authenticate the sender against the ticket binding.
   if (origin === "agent" && method !== "agents.send" && method !== "agents.messages.ack") {
     return "Method unavailable to agent-scoped tickets.";
+  }
+  if (origin !== "operator" && method === "audit.migrateAnchor") {
+    return "Audit migration is operator-only.";
   }
   if (origin !== "operator" && (method === "settings.setCapability" || method === "settings.update")) {
     return "Settings changes are operator-only.";

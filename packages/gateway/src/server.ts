@@ -3213,6 +3213,9 @@ export async function createGateway(
       }
     },
 
+    "audit.migrateAnchor"(ws, id, params) {
+      sendResult(ws, id, audit.migrateAnchor(params.expectedCount));
+    },
     "audit.verify"(ws, id) {
       sendResult(ws, id, audit.verifyChain());
     },

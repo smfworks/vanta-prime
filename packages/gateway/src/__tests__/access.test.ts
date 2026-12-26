@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { createGateway } from "../server.js";
 import { rpcAccessError } from "../api.js";
 
-it.each(["settings.setCapability", "settings.update"])("restricts %s to operators", (method) => {
+it.each(["settings.setCapability", "settings.update", "audit.migrateAnchor"])("restricts %s to operators", (method) => {
   expect(rpcAccessError("agent", method)).toMatch(/agent-scoped/);
   expect(rpcAccessError("acp", method)).toMatch(/operator-only/);
   expect(rpcAccessError("operator", method)).toBeUndefined();

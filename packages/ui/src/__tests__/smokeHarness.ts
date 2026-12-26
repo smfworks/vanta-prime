@@ -106,6 +106,13 @@ export class SmokeRun {
     return handle;
   }
 
+  async closeGateway(handle: GatewayHandle): Promise<void> {
+    const index = this.gateways.indexOf(handle);
+    if (index < 0) return;
+    await handle.close();
+    this.gateways.splice(index, 1);
+  }
+
   private async newPage(): Promise<Page> {
     expect(CHROMIUM, "Set VANTA_CHROMIUM to a Chromium executable.").toBeTruthy();
     expect(fs.existsSync(path.join(distDir, "index.html")), "Run the UI build first.").toBe(true);
