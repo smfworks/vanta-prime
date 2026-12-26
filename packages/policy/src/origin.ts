@@ -1,4 +1,5 @@
 export type CallerOrigin =
+  | "agent"
   | "operator"
   | "acp"
   | "cron"
@@ -23,6 +24,7 @@ export function channelIdFromOrigin(origin: `channel:${string}`): string {
 export function isCallerOrigin(value: unknown): value is CallerOrigin {
   if (typeof value !== "string" || value.length === 0) return false;
   switch (value) {
+    case "agent":
     case "operator":
     case "acp":
     case "cron":
@@ -50,9 +52,12 @@ function headerValues(value: string | string[] | undefined): string[] {
  * origins are never granted from client handshake fields.
  */
 export function stampConnectionOrigin(input: {
+  /** Server-validated ticket binding, never a client header. */
+  boundAgentId?: string;
   protocol?: string | string[];
   callerHeader?: string | string[];
-}): Extract<CallerOrigin, "operator" | "acp"> {
+}): Extract<CallerOrigin, "operator" | "acp" | "agent"> {
+  if (input.boundAgentId) return "agent";
   const protocols = headerValues(input.protocol).map((value) =>
     value.toLowerCase()
   );

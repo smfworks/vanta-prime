@@ -1,3 +1,4 @@
+import metadata from "../package.json" with { type: "json" };
 import { BotResources } from "./botResources.js";
 import { botHandlers } from "./botHandlers.js";
 import { handleBotHttp } from "./botHttp.js";
@@ -36,6 +37,7 @@ import {
   type AuditEventRow,
   type AuditOutcome,
   type AuditQueryOptions,
+  loopbackBindHost,
   type CallerOrigin,
   type CapabilityKey,
   type ProviderKind,
@@ -94,6 +96,7 @@ import { listImportedSkills } from "./importedSkills.js";
 import {
   gatewayApiVersionInfo,
   lookupRpcHandler,
+  rpcAccessError,
   sanitizeRpcParams,
 } from "./api.js";
 import {
@@ -244,7 +247,7 @@ import {
   type IntegrityLockdownState,
 } from "./integrity.js";
 
-export const GATEWAY_VERSION = "0.1.0";
+export const GATEWAY_VERSION = metadata.version;
 export const DEFAULT_WS_MAX_PAYLOAD = 2 * 1024 * 1024;
 export {
   FROZEN_RPC_METHODS_V1,
@@ -502,7 +505,7 @@ function parseRunStatus(value: unknown): SchedulerRunStatus | undefined {
 export async function createGateway(
   options: GatewayOptions
 ): Promise<GatewayHandle> {
-  const host = options.host ?? "127.0.0.1";
+  const host = loopbackBindHost(options.host ?? "127.0.0.1");
   const port = options.port ?? 18789;
   const workspaceRoot = path.resolve(options.workspaceRoot);
   const token = options.token;
@@ -5996,14 +5999,15 @@ export async function createGateway(
       }
     }
 
+    const boundAgentId = ticketAgentIds.get(req);
     connectionOrigins.set(
       ws,
       stampConnectionOrigin({
+        boundAgentId,
         protocol: req.headers["sec-websocket-protocol"],
         callerHeader: req.headers[ACP_CALLER_HEADER],
       })
     );
-    const boundAgentId = ticketAgentIds.get(req);
     if (boundAgentId) {
       connectionAgentIds.set(ws, boundAgentId);
     }
@@ -6032,6 +6036,12 @@ export async function createGateway(
       const handler = lookupRpcHandler(handlers, request.method);
       if (!handler) {
         sendError(ws, request.id, -32601, `Method not found: ${request.method}`);
+        return;
+      }
+
+      const accessError = rpcAccessError(originFor(ws), request.method);
+      if (accessError) {
+        sendError(ws, request.id, -32003, accessError);
         return;
       }
 

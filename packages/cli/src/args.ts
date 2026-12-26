@@ -1,3 +1,5 @@
+import { loopbackBindHost } from "@vanta-prime/policy";
+
 export interface CliFlags {
   home?: string;
   port?: number;
@@ -271,12 +273,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     if (arg === "--host") {
-      flags.host = takeValue(argv, i, "--host");
+      flags.host = loopbackBindHost(takeValue(argv, i, "--host"));
       i += 1;
       continue;
     }
     if (arg.startsWith("--host=")) {
-      flags.host = arg.slice("--host=".length);
+      flags.host = loopbackBindHost(arg.slice("--host=".length));
       continue;
     }
     if (arg === "--db") {

@@ -1,3 +1,4 @@
+import type { CallerOrigin } from "@vanta-prime/policy";
 import { VANTA_PLUGIN_API_VERSION } from "@vanta-prime/plugins";
 import { SKILL_SCHEMA_VERSION } from "@vanta-prime/skills";
 
@@ -215,4 +216,15 @@ export function lookupRpcHandler<T>(
   if (!Object.hasOwn(handlers, method)) return undefined;
   const handler = handlers[method];
   return typeof handler === "function" ? handler : undefined;
+}
+
+export function rpcAccessError(origin: CallerOrigin, method: string): string | undefined {
+  // Only these handlers authenticate the sender against the ticket binding.
+  if (origin === "agent" && method !== "agents.send" && method !== "agents.messages.ack") {
+    return "Method unavailable to agent-scoped tickets.";
+  }
+  if (origin !== "operator" && (method === "settings.setCapability" || method === "settings.update")) {
+    return "Settings changes are operator-only.";
+  }
+  return undefined;
 }

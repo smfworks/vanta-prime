@@ -7,7 +7,7 @@
 </p>
 
 > [!WARNING]
-> **Early development — not yet suited for regular use.** Vanta Prime (`v0.1.0`) is an active, pre-release proof of concept. The 1.0 RPC, plugin SDK, and skill schema contracts are frozen in [docs/api-stability-1.0.md](docs/api-stability-1.0.md); storage layout, CLI ergonomics, and capability defaults may still change. Treat it as a reference design and testbed for autonomous-agent security, not production software. The internal pre-release security review is in [docs/security-review-1.0.md](docs/security-review-1.0.md).
+> **Early development — not yet suited for regular use.** Vanta Prime (`v0.1.2`) is an active, pre-release proof of concept. The 1.0 RPC, plugin SDK, and skill schema contracts are frozen in [docs/api-stability-1.0.md](docs/api-stability-1.0.md); storage layout, CLI ergonomics, and capability defaults may still change. Treat it as a reference design and testbed for autonomous-agent security, not production software. The internal pre-release security review is in [docs/security-review-1.0.md](docs/security-review-1.0.md).
 
 Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 17 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
 

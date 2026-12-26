@@ -715,25 +715,60 @@ describe("hash-chained audit log", () => {
     reopened.close();
   });
 
-  it("bootstraps a missing anchor for a healthy upgraded database", () => {
-    const auditPath = path.join(workspace, "audit-upgrade.db");
-    const seed = new AuditLog(auditPath);
-    seed.append({
-      sessionId: "s1",
-      agentId: "primary",
-      toolName: "fs_read",
-      hookId: "pipeline",
-      outcome: "allow",
-    });
-    seed.close();
-    fs.rmSync(`${auditPath}.anchor.json`, { force: true });
-    fs.rmSync(`${auditPath}.checkpoint.json`, { force: true });
+  const event = {
+    sessionId: "s1", agentId: "primary", toolName: "fs_read",
+    hookId: "pipeline", outcome: "allow",
+  } as const;
 
-    const upgraded = new AuditLog(auditPath);
-    expect(fs.existsSync(`${auditPath}.anchor.json`)).toBe(true);
-    expect(upgraded.verifyChain()).toEqual({ ok: true, count: 1 });
-    upgraded.close();
+  it("blocks appends when a committed row is ahead of the durable anchor", () => {
+    const file = path.join(workspace, "interrupted.db");
+    const seed = new AuditLog(file);
+    const anchor = file + ".anchor.json";
+    const genesis = fs.readFileSync(anchor);
+    seed.append(event);
+    seed.close();
+    fs.writeFileSync(anchor, genesis);
+    const reopened = new AuditLog(file);
+    expect(reopened.verifyChain().ok).toBe(false);
+    expect(() => reopened.append(event)).toThrow(/anchor/);
+    expect(fs.readFileSync(anchor)).toEqual(genesis);
+    reopened.close();
   });
+
+  it.each([undefined, "{", "{}"])("preserves missing or damaged anchors (%s)", (contents) => {
+    const file = path.join(workspace, "audit.db");
+    const anchor = file + ".anchor.json";
+    const seed = new AuditLog(file);
+    seed.append(event);
+    seed.close();
+    if (contents === undefined) fs.unlinkSync(anchor);
+    else fs.writeFileSync(anchor, contents);
+    const reopened = new AuditLog(file);
+    expect(reopened.verifyChain().ok).toBe(false);
+    expect(() => reopened.append(event)).toThrow(/anchor/);
+    expect(fs.existsSync(anchor) ? fs.readFileSync(anchor, "utf8") : undefined).toBe(contents);
+    reopened.close();
+  });
+
+  it.each(["DELETE FROM audit_events WHERE id = 2", "DELETE FROM audit_events WHERE id = 1",
+    "UPDATE audit_events SET entry_hash = 'changed' WHERE id = 2"])(
+    "refuses to anchor a changed database after %s", (sql) => {
+      const file = path.join(workspace, "audit.db");
+      const audit = new AuditLog(file);
+      audit.append(event);
+      audit.append(event);
+      const anchor = fs.readFileSync(file + ".anchor.json");
+      const raw = new Database(file);
+      raw.exec(sql);
+      const rows = raw.prepare("SELECT * FROM audit_events");
+      const before = rows.all();
+      expect(() => audit.append(event)).toThrow(/anchor/);
+      expect(rows.all()).toEqual(before);
+      expect(fs.readFileSync(file + ".anchor.json")).toEqual(anchor);
+      raw.close();
+      audit.close();
+    }
+  );
 
   it("rejects a legacy hash on a row newer than the recorded watermark", () => {
     const auditPath = path.join(workspace, "audit-watermark.db");

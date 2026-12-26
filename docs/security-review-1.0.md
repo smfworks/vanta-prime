@@ -30,7 +30,7 @@ Out of scope for this internal pass: network attackers beyond the existing loopb
 - Isolated agents cannot run `shell_exec` on an unsandboxed host shell. The runtime forces `cwd` to `profile.workspaceRoot` and denies the call with `AGENT_SHELL_SANDBOX_REQUIRED` unless a workspace-confined sandbox backend is active.
 - Isolated `subagent_spawn` propagates the parent `AgentContext` into the child: capabilities are the parent profile grants intersected with the requested subset, `workspaceRoot` and `allowedSkills` stay those of the parent, and `isolate` remains true. Child approval is the stricter of the parent profile grant and global policy, so an `ask` grant cannot become `allow`. Child audit rows use the subagent run id. Isolated agents cannot call `persistent_consult_specialists`, which runs specialists under an unrestricted system context.
 - Relayed turns never inherit the sender's grants, never escalate beyond the target grant ∩ global policy ∩ `allowedRelayCapabilities`, and never convert `ask` into `allow`.
-- `agents.send` and `agents.messages.ack` bind identity to the connection. An operator-token connection is the authenticated operator acting on behalf of the requested `agentId`. An agent-scoped session ticket binds that connection to one agent and cannot override it.
+- `agents.send` and `agents.messages.ack` bind identity to the connection. An operator-token connection is the authenticated operator acting on behalf of the requested `agentId`. An agent-scoped session ticket binds that connection to one agent and cannot override it. Scoped tickets can invoke only these two methods.
 
 Evidence: `packages/runtime/src/runtime.ts`, `packages/runtime/src/agentContext.ts`, `packages/gateway/src/agentTurn.ts`, `packages/agents/src/isolation.ts`, `packages/gateway/src/__tests__/phase7-exit.test.ts`.
 
@@ -97,9 +97,9 @@ Evidence: `packages/observability/src/allowlist.ts`, `packages/observability/src
 
 - Each audit entry hash includes the row `id`.
 - After append, the SQLite transaction commits first. The gateway then writes the external anchor with an atomic temp-file rename and mode `0600`, plus periodic checkpoints.
-- If the process crashes after the SQLite commit and before the anchor rename, the database can be ahead of the last durable anchor. On the next boot, a missing anchor is treated as an upgrade/reset: the existing chain is verified and a new anchor is written, recording `legacyWatermarkId` when the database already had rows. A present but stale anchor whose row count or head hash no longer matches the database fails `verifyChain()` and engages integrity lockdown.
-- Deleting the anchor file alone does not prove tampering. Boot re-verifies the remaining chain and rewrites the anchor. A coordinated truncation that also deletes the anchor is not detected by the missing-anchor path; blocked path patterns and operator review remain the controls for that residual.
-- On first boot, an existing database with rows and no anchor verifies the current chain and bootstraps the anchor, recording `legacyWatermarkId` so legacy hashes are accepted only for rows at or below that watermark.
+- A crash between SQLite commit and anchor persistence can leave the database ahead of its anchor. Appends require the stored head and count to match the database.
+- Missing, malformed or mismatched anchors fail verification. Stop the gateway and restore the database and sidecars together from a trusted backup before restarting.
+- Only a new database receives a genesis anchor. Existing unanchored logs require explicit recovery.
 - `verifyChain()` walks forward from the last valid checkpoint and checks the external anchor, so deleting trailing rows or rewriting the SQLite database fails closed when the anchor is still present.
 - Default blocked path patterns include the exact gateway audit files `vanta.db`, `vanta.db-wal`, `vanta.db-shm`, `vanta.db.anchor.json`, and `vanta.db.checkpoint.json` so a workspace write cannot tamper with the audit database.
 - Workspace checkpoints skip exact gateway-owned control-plane paths (`vanta.db`, `vanta.db-wal`, `vanta.db-shm`, `vanta.db.anchor.json`, `vanta.db.checkpoint.json`, `workflows/runs.sqlite`, and the provenance ledger) so `persistent.rollback` cannot rewind those files. User `*.db` and `*.checkpoint.json` files remain in the checkpoint set.

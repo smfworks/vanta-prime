@@ -250,10 +250,14 @@ export class AuditLog {
     this.persistFiles = dbPath !== ":memory:";
     this.anchorPath = `${dbPath}.anchor.json`;
     this.checkpointPath = `${dbPath}.checkpoint.json`;
+    const fresh = !this.persistFiles || (!fs.existsSync(dbPath) &&
+      !fs.existsSync(this.anchorPath) && !fs.existsSync(this.checkpointPath));
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.initSchema();
-    this.bootstrapAnchorIfNeeded();
+    if (fresh) {
+      this.persistAnchor({ headHash: GENESIS_HASH, rowCount: 0, lastCheckpointId: 0, legacyWatermarkId: 0 });
+    }
   }
 
   private initSchema(): void {
@@ -309,7 +313,18 @@ export class AuditLog {
   }
 
   private readAnchor(): AuditAnchor | undefined {
-    return this.persistFiles ? this.readJson<AuditAnchor>(this.anchorPath) : this.memoryAnchor;
+    const anchor = this.persistFiles ? this.readJson<AuditAnchor>(this.anchorPath) : this.memoryAnchor;
+    if (!anchor || typeof anchor.headHash !== "string" || !/^[a-f0-9]{64}$/.test(anchor.headHash) ||
+        !Number.isSafeInteger(anchor.rowCount) || anchor.rowCount < 0 ||
+        !Number.isSafeInteger(anchor.lastCheckpointId) || anchor.lastCheckpointId < 0 ||
+        anchor.lastCheckpointId > anchor.rowCount) return undefined;
+    // Older anchored logs predate the watermark. Never rewrite them on open.
+    if (!("legacyWatermarkId" in (anchor as object))) {
+      const rows = this.db.prepare("SELECT * FROM audit_events ORDER BY id").all() as AuditSqlRow[];
+      return { ...anchor, legacyWatermarkId: this.inferLegacyWatermark(rows) };
+    }
+    return Number.isSafeInteger(anchor.legacyWatermarkId) && anchor.legacyWatermarkId >= 0 &&
+      anchor.legacyWatermarkId <= anchor.rowCount ? anchor : undefined;
   }
 
   private readCheckpoint(): AuditCheckpoint | undefined {
@@ -399,37 +414,6 @@ export class AuditLog {
     return watermark;
   }
 
-  private bootstrapAnchorIfNeeded(): void {
-    if (!this.persistFiles) return;
-    const existing = this.readAnchor();
-    const rows = this.db
-      .prepare("SELECT * FROM audit_events ORDER BY id ASC")
-      .all() as AuditSqlRow[];
-    if (existing) {
-      if (typeof existing.legacyWatermarkId !== "number") {
-        const inferred = this.inferLegacyWatermark(rows);
-        this.persistAnchor({
-          headHash: existing.headHash,
-          rowCount: existing.rowCount,
-          lastCheckpointId: existing.lastCheckpointId,
-          legacyWatermarkId: inferred,
-        });
-      }
-      return;
-    }
-    if (rows.length === 0) return;
-    const watermark = rows[rows.length - 1]!.id;
-    const walked = this.walkChain(rows, watermark);
-    if (!walked.ok) return;
-    const last = rows[rows.length - 1]!;
-    this.persistAnchor({
-      headHash: last.entry_hash,
-      rowCount: rows.length,
-      lastCheckpointId: 0,
-      legacyWatermarkId: watermark,
-    });
-  }
-
   /**
    * Calls `listener` after each event is committed and anchored. Listeners
    * observe only: a throwing listener never affects the append. Returns an
@@ -446,6 +430,11 @@ export class AuditLog {
     const appendTxn = this.db.transaction(() => {
       const timestamp = new Date().toISOString();
       const prevHash = this.lastHash();
+      const previousAnchor = this.readAnchor();
+      const { count } = this.db.prepare("SELECT COUNT(*) AS count FROM audit_events").get() as { count: number };
+      if (!previousAnchor || previousAnchor.headHash !== prevHash || previousAnchor.rowCount !== count) {
+        throw new Error("Audit anchor missing, invalid or mismatched. Restore a trusted database and anchor before appending.");
+      }
       const id = this.nextId();
       const code = event.code ?? null;
       const reason = event.reason ?? null;
@@ -484,12 +473,8 @@ export class AuditLog {
           entryHash
         );
 
-      const countRow = this.db
-        .prepare("SELECT COUNT(*) AS count FROM audit_events")
-        .get() as { count: number };
-      const previousAnchor = this.readAnchor();
       const lastCheckpointId =
-        id % CHECKPOINT_INTERVAL === 0 ? id : (previousAnchor?.lastCheckpointId ?? 0);
+        id % CHECKPOINT_INTERVAL === 0 ? id : (previousAnchor.lastCheckpointId);
 
       return {
         id,
@@ -498,10 +483,10 @@ export class AuditLog {
         evidenceSha256: evidenceSha256 ?? undefined,
         prevHash,
         entryHash,
-        rowCount: countRow.count,
+        rowCount: count + 1,
         lastCheckpointId,
         writeCheckpoint: id % CHECKPOINT_INTERVAL === 0,
-        legacyWatermarkId: previousAnchor?.legacyWatermarkId ?? 0,
+        legacyWatermarkId: previousAnchor.legacyWatermarkId,
       };
     });
 
@@ -648,7 +633,7 @@ export class AuditLog {
 
     const anchor = this.readAnchor();
     if (rows.length === 0) {
-      if (anchor && (anchor.rowCount !== 0 || anchor.headHash !== GENESIS_HASH)) {
+      if (!anchor || anchor.rowCount !== 0 || anchor.headHash !== GENESIS_HASH) {
         return { ok: false, count: 0, brokenAt: 0 };
       }
       return { ok: true, count: 0 };
