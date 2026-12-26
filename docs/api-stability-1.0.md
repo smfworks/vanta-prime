@@ -4,7 +4,7 @@ This document freezes the 1.0 contracts for the gateway JSON-RPC surface, the pl
 
 PR #61's merge commit establishes the official 1.0 baseline. Before the first tagged 1.0 release, that change set tightens `agents.send`, `agents.messages.ack`, `index.verify`, and `skills.import`: send and ack bind an authenticated `agentId`, and unsigned index verification or import fails closed unless an operator explicitly opts out.
 
-The product package version may still read `0.1.0` during the pre-release window. The frozen contracts below are independent of that package version and are advertised at runtime by `system.version` and `gateway.apiVersion`.
+The product package version may still read `0.1.2` during the pre-release window. The frozen contracts below are independent of that package version and are advertised at runtime by `system.version` and `gateway.apiVersion`.
 
 ## Advertised versions
 

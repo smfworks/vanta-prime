@@ -229,3 +229,10 @@ export async function assertSafeOutboundTarget(
   }
   return parsed;
 }
+
+/** Pin the local alias to a literal so binding never depends on DNS. */
+export function loopbackBindHost(host: string): string {
+  if (host === "localhost") return "127.0.0.1";
+  if (host === "::1" || (net.isIPv4(host) && host.startsWith("127."))) return host;
+  throw new Error("Gateway host must be a loopback address.");
+}

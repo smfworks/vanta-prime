@@ -11,6 +11,7 @@ describe("CallerOrigin", () => {
   it("accepts the reserved origins and defender identities", () => {
     const accepted: CallerOrigin[] = [
       "operator",
+      "agent",
       "acp",
       "cron",
       "verifier",
@@ -37,6 +38,11 @@ describe("CallerOrigin", () => {
     ]) {
       expect(isCallerOrigin(value)).toBe(false);
     }
+  });
+
+  it("prioritizes ticket binding over default and caller-supplied origins", () => {
+    expect(stampConnectionOrigin({ boundAgentId: "primary" })).toBe("agent");
+    expect(stampConnectionOrigin({ boundAgentId: "primary", callerHeader: "acp" })).toBe("agent");
   });
 
   it("stamps acp only from a recognized ACP handshake and otherwise operator", () => {

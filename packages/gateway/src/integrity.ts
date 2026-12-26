@@ -117,6 +117,7 @@ export const FORENSIC_RPC_METHODS = new Set([
   "audit.tail",
   "audit.query",
   "audit.verify",
+  "audit.migrateAnchor",
   "verify.classifyFailure",
   "evidence.list",
   "evidence.get",

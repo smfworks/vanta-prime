@@ -270,6 +270,10 @@ describe("gateway agents RPCs", () => {
     expect(ticketRes.status).toBe(200);
     const ticketBody = (await ticketRes.json()) as { ticket: string };
     const scoped = await TestClient.connectTicket(handle!.port, ticketBody.ticket);
+    for (const method of ["settings.setCapability", "settings.update", "agents.messages.list"]) {
+      const denied = await scoped.rpc(method, { key: "vcs.remotePush", enabled: true });
+      expect(denied.error?.message).toMatch(/agent-scoped/);
+    }
     const spoof = await scoped.rpc("agents.send", {
       agentId: "beta",
       toAgentId: "alpha",

@@ -1,3 +1,4 @@
+import { enableCapability } from "./operatorClient.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -206,7 +207,7 @@ describe("ACP Slice 5.3 streaming, permissions, cancel, and load", () => {
     );
     const { server, parsed } = makeServer(client);
     try {
-      await client.request("settings.setCapability", {
+      await enableCapability(handle.port, token, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",
@@ -322,7 +323,7 @@ describe("ACP Slice 5.3 streaming, permissions, cancel, and load", () => {
     );
     const { server, parsed } = makeServer(client);
     try {
-      await client.request("settings.setCapability", {
+      await enableCapability(handle.port, token, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",
@@ -492,7 +493,7 @@ describe("ACP Slice 5.3 streaming, permissions, cancel, and load", () => {
     );
     const { server, parsed } = makeServer(client);
     try {
-      await client.request("settings.setCapability", {
+      await enableCapability(handle.port, token, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",
@@ -573,7 +574,7 @@ describe("ACP Slice 5.3 streaming, permissions, cancel, and load", () => {
     );
     const { server, parsed } = makeServer(client);
     try {
-      await client.request("settings.setCapability", {
+      await enableCapability(handle.port, token, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",
@@ -798,7 +799,7 @@ describe("ACP Slice 5.3 streaming, permissions, cancel, and load", () => {
     const attached = server.attachStream(input);
     const parsed = () => lines.map((line) => JSON.parse(line) as JsonRpcMessage);
     try {
-      await client.request("settings.setCapability", {
+      await enableCapability(handle.port, token, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",
@@ -878,7 +879,7 @@ describe("ACP Slice 5.3 streaming, permissions, cancel, and load", () => {
     );
     const { server, parsed } = makeServer(client);
     try {
-      await client.request("settings.setCapability", {
+      await enableCapability(handle.port, token, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",

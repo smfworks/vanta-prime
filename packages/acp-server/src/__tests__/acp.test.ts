@@ -1,3 +1,4 @@
+import { enableCapability } from "./operatorClient.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -261,11 +262,14 @@ describe("WebSocketGatewayClient", () => {
     );
     const { server, parsed } = makeServer(client);
     try {
-      await client.request("settings.setCapability", {
+      const capability = {
         key: "filesystem.readWorkspace",
         enabled: true,
         approval: "allow",
-      });
+      } as const;
+      await expect(client.request("audit.migrateAnchor", { expectedCount: 0 })).rejects.toThrow(/operator-only/);
+      await expect(client.request("settings.setCapability", capability)).rejects.toThrow(/operator-only/);
+      await enableCapability(handle.port, token, capability);
       await server.handleLine(
         JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: {} })
       );

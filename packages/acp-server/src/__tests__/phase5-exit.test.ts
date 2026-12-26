@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import WebSocket from "ws";
+import { TestClient, enableCapability } from "./operatorClient.js";
 import { describe, expect, it } from "vitest";
 import { createGateway, type GatewayHandle } from "@vanta-prime/gateway";
 import { AuditLog } from "@vanta-prime/policy";
@@ -52,12 +52,6 @@ outputs:
     text: "{{ steps.echo.outputs.text }}"
 `;
 
-interface RpcResponse {
-  id?: number | string | null;
-  result?: unknown;
-  error?: { code: number; message: string };
-}
-
 interface JsonRpcMessage {
   jsonrpc?: string;
   id?: string | number | null;
@@ -65,47 +59,6 @@ interface JsonRpcMessage {
   params?: Record<string, unknown>;
   result?: unknown;
   error?: { code: number; message: string };
-}
-
-class TestClient {
-  readonly events: Array<{ method?: string; params?: Record<string, unknown> }> = [];
-  private nextId = 1;
-  private pending = new Map<number, (res: RpcResponse) => void>();
-
-  private constructor(private readonly ws: WebSocket) {
-    ws.on("message", (raw) => {
-      const msg = JSON.parse(raw.toString()) as RpcResponse & {
-        method?: string;
-        params?: Record<string, unknown>;
-      };
-      if (msg.method === "event") this.events.push(msg);
-      if (typeof msg.id === "number" && this.pending.has(msg.id)) {
-        const resolve = this.pending.get(msg.id)!;
-        this.pending.delete(msg.id);
-        resolve(msg);
-      }
-    });
-  }
-
-  static connect(port: number, token: string): Promise<TestClient> {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
-    return new Promise((resolve, reject) => {
-      ws.once("open", () => resolve(new TestClient(ws)));
-      ws.once("error", reject);
-    });
-  }
-
-  rpc(method: string, params?: Record<string, unknown>): Promise<RpcResponse> {
-    const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.pending.set(id, resolve);
-      this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    });
-  }
-
-  close(): void {
-    this.ws.close();
-  }
 }
 
 function git(cwd: string, args: string[]): string {
@@ -301,7 +254,7 @@ describe("Phase 5 exit criteria", () => {
     );
     const first = makeServer(gateway);
     try {
-      await gateway.request("settings.setCapability", {
+      await enableCapability(handle.port, TOKEN, {
         key: "filesystem.writeWorkspace",
         enabled: true,
         approval: "ask",

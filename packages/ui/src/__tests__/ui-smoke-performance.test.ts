@@ -59,6 +59,17 @@ it.skipIf(!SMOKE_ENABLED)("reads a long legacy transcript through frozen v1 and 
   } finally {
     history.close();
   }
+  const legacy = await smoke.gateway({ workspaceRoot });
+  const operator = await connectSmokeRpc(legacy.port, TOKEN);
+  try {
+    expect(await operator("audit.verify")).toMatchObject({ ok: false, count: 0 });
+    expect(await operator("audit.migrateAnchor", { expectedCount: 0 })).toMatchObject({ rowCount: 0 });
+    expect(await operator("audit.verify")).toMatchObject({ ok: true, count: 0 });
+    expect(await operator("health")).toMatchObject({ status: "integrity_lockdown" });
+  } finally {
+    operator.close();
+    await smoke.closeGateway(legacy);
+  }
   const { port } = await smoke.gateway({ workspaceRoot });
   const rpc = await connectSmokeRpc(port, TOKEN);
   try {
