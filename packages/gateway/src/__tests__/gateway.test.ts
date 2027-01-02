@@ -380,7 +380,7 @@ describe("gateway RPC surface", () => {
     const result = settings.result as {
       capabilities: Record<string, { enabled: boolean }>;
     };
-    expect(Object.keys(result.capabilities)).toHaveLength(17);
+    expect(Object.keys(result.capabilities)).toHaveLength(19);
     expect(
       Object.values(result.capabilities).every((cap) => !cap.enabled)
     ).toBe(true);

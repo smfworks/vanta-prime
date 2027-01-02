@@ -1,9 +1,33 @@
-import type { AgentRuntime } from "@vanta-prime/runtime";
+import type { CapabilityKey } from "@vanta-prime/policy";
+import {
+  isWriteClassTool,
+  type AgentRuntime,
+  type RegisteredTool,
+  type ToolExecutionContext,
+} from "@vanta-prime/runtime";
 import {
   DeskClient,
+  DeskClientError,
   summarizeObservationForLlm,
   type DeskScopeState,
 } from "./deskClient.js";
+
+const OBSERVE: CapabilityKey = "desk.observe";
+const CONTROL: CapabilityKey = "desk.control";
+
+const OBSERVE_SCOPE = "desk.screen.observe";
+/** Terminal, file, clipboard, browser, and sandbox scopes are never granted to agents. */
+const CONTROL_SCOPES = [
+  "desk.input.pointer",
+  "desk.input.keyboard",
+  "desk.window.manage",
+] as const;
+
+/** Arguments only the gateway may decide. */
+const SERVER_OWNED_ARGS = ["scopes", "caller", "approval_token"] as const;
+
+const DEFAULT_TTL_SECONDS = 300;
+const MAX_TTL_SECONDS = 3600;
 
 function pass() {
   return { passed: true as const };
@@ -13,6 +37,34 @@ function fail(reason: string) {
   return { passed: false as const, reason };
 }
 
+function serverOwnedArgError(args: Record<string, unknown>): string | undefined {
+  const key = SERVER_OWNED_ARGS.find((name) => Object.hasOwn(args ?? {}, name));
+  return key
+    ? `Argument '${key}' is not accepted: Vanta Desk authority is derived server-side.`
+    : undefined;
+}
+
+function denied(message: string): DeskClientError {
+  return new DeskClientError(message, { code: "DESK_DENIED", status: 403 });
+}
+
+function ownerOf(ctx: ToolExecutionContext): string {
+  if (typeof ctx.agentId !== "string" || !ctx.agentId) {
+    throw denied("DESK_DENIED: an agent identity is required.");
+  }
+  // A relayed turn acts for another agent and gets its own sessions.
+  return JSON.stringify([ctx.agentId, ctx.agentContext?.relay?.senderOrigin ?? null]);
+}
+
+function callerOf(ctx: ToolExecutionContext): string {
+  const relay = ctx.agentContext?.relay?.senderOrigin;
+  return relay ? `agent:${ctx.agentId}:relay:${relay}` : `agent:${ctx.agentId}`;
+}
+
+/**
+ * Registers the model-facing Vanta Desk tools. Approval decisions are
+ * deliberately absent: only an operator resolves Approval Cards.
+ */
 export function registerDeskTools(
   runtime: AgentRuntime,
   deskClient: DeskClient | null
@@ -21,8 +73,61 @@ export function registerDeskTools(
     return;
   }
 
-  runtime.registerTool({
+  const granted = (ctx: ToolExecutionContext, capability: CapabilityKey) =>
+    runtime.getEffectiveCapability(ctx, capability) !== "deny";
+
+  const deriveScopes = (
+    ctx: ToolExecutionContext
+  ): Record<string, DeskScopeState> => {
+    const scopes: Record<string, DeskScopeState> = {};
+    // Vanta Desk only observes in "allow"; each call is gated by Vanta policy.
+    if (granted(ctx, OBSERVE)) scopes[OBSERVE_SCOPE] = "allow";
+    // Agent actions always wait for a human decision on an Approval Card.
+    if (granted(ctx, CONTROL)) {
+      for (const scope of CONTROL_SCOPES) scopes[scope] = "ask";
+    }
+    return scopes;
+  };
+
+  const register = (
+    tool: Omit<RegisteredTool, "verify"> & {
+      requiredCapability: CapabilityKey;
+      verify: (args: Record<string, unknown>) => ReturnType<typeof pass> | ReturnType<typeof fail>;
+    },
+    opts: { anyDeskCapability?: boolean } = {}
+  ): void => {
+    const accepted = opts.anyDeskCapability
+      ? [CONTROL, OBSERVE]
+      : [tool.requiredCapability];
+    runtime.registerTool({
+      ...tool,
+      verify(args) {
+        const error = serverOwnedArgError(args);
+        return error ? fail(error) : tool.verify(args);
+      },
+      async execute(args, ctx) {
+        const error = serverOwnedArgError(args);
+        if (error) throw denied(error);
+        ownerOf(ctx);
+        // Re-check live grants: they may change while an approval is pending.
+        if (!accepted.some((capability) => granted(ctx, capability))) {
+          throw denied(
+            `DESK_DENIED: capability '${tool.requiredCapability}' is not granted to this agent.`
+          );
+        }
+        if (isWriteClassTool(tool.name)) {
+          await runtime.assertWriteIntegrity(ctx.sessionId, tool.name);
+        }
+        const check = tool.verify(args);
+        if (!check.passed) throw new Error(check.reason);
+        return tool.execute(args, ctx);
+      },
+    });
+  };
+
+  register({
     name: "desk_doctor",
+    requiredCapability: OBSERVE,
     description:
       "Check Vanta Desk gateway readiness, host OS/arch, active adapter, active sessions, and pending approvals.",
     parameters: {
@@ -43,10 +148,11 @@ export function registerDeskTools(
     },
   });
 
-  runtime.registerTool({
+  register({
     name: "desk_session_list",
+    requiredCapability: CONTROL,
     description:
-      "List active Vanta Desk sessions tracked by Vanta Prime and active session count from desk.doctor.",
+      "List active Vanta Desk sessions owned by this agent.",
     parameters: {
       type: "object",
       properties: {},
@@ -59,38 +165,27 @@ export function registerDeskTools(
         ? pass()
         : fail("desk_session_list returned empty output.");
     },
-    async execute() {
-      const result = await deskClient.listSessions();
+    async execute(_args, ctx) {
+      const result = await deskClient.listOwnedSessions(ownerOf(ctx));
       return JSON.stringify(result);
     },
-  });
+  }, { anyDeskCapability: true });
 
-  runtime.registerTool({
+  register({
     name: "desk_session_create",
+    requiredCapability: CONTROL,
     description:
-      "Create a revocable capability-scoped Vanta Desk session (deny-by-default; pass scopes map like { 'desk.screen.observe': 'allow' }).",
+      "Create a revocable Vanta Desk session owned by this agent. Scopes and caller are derived server-side from the agent's granted capabilities.",
     parameters: {
       type: "object",
       properties: {
-        caller: {
-          type: "string",
-          description: "Optional caller identifier for audit logs.",
-        },
-        scopes: {
-          type: "object",
-          description:
-            "Capability scope map with values 'off', 'allow', or 'ask'.",
-        },
         ttl_seconds: {
           type: "number",
-          description: "Session lifetime in seconds (default 300).",
+          description: `Session lifetime in seconds (default ${DEFAULT_TTL_SECONDS}, maximum ${MAX_TTL_SECONDS}).`,
         },
       },
     },
     verify(args) {
-      if (args.caller !== undefined && typeof args.caller !== "string") {
-        return fail("Argument 'caller' must be a string.");
-      }
       if (
         args.ttl_seconds !== undefined &&
         (typeof args.ttl_seconds !== "number" ||
@@ -98,24 +193,6 @@ export function registerDeskTools(
           args.ttl_seconds <= 0)
       ) {
         return fail("Argument 'ttl_seconds' must be a positive number.");
-      }
-      if (args.scopes !== undefined) {
-        if (
-          !args.scopes ||
-          typeof args.scopes !== "object" ||
-          Array.isArray(args.scopes)
-        ) {
-          return fail("Argument 'scopes' must be an object.");
-        }
-        for (const [k, v] of Object.entries(
-          args.scopes as Record<string, unknown>
-        )) {
-          if (v !== "off" && v !== "allow" && v !== "ask") {
-            return fail(
-              `Scope '${k}' must be 'off', 'allow', or 'ask'.`
-            );
-          }
-        }
       }
       return pass();
     },
@@ -125,25 +202,27 @@ export function registerDeskTools(
         : fail("desk_session_create did not return a session_id.");
     },
     async execute(args, ctx) {
-      const created = await deskClient.createSession({
-        caller:
-          typeof args.caller === "string" && args.caller.trim()
-            ? args.caller.trim()
-            : `agent:${ctx.agentId}`,
-        scopes: args.scopes as Record<string, DeskScopeState> | undefined,
+      const scopes = deriveScopes(ctx);
+      if (Object.keys(scopes).length === 0) {
+        throw denied("DESK_DENIED: no Vanta Desk capability is granted to this agent.");
+      }
+      const created = await deskClient.createOwnedSession(ownerOf(ctx), {
+        caller: callerOf(ctx),
+        scopes,
         ttl_seconds:
           typeof args.ttl_seconds === "number"
-            ? Math.floor(args.ttl_seconds)
-            : 300,
+            ? Math.min(MAX_TTL_SECONDS, Math.max(1, Math.floor(args.ttl_seconds)))
+            : DEFAULT_TTL_SECONDS,
       });
       return JSON.stringify(created);
     },
-  });
+  }, { anyDeskCapability: true });
 
-  runtime.registerTool({
+  register({
     name: "desk_session_revoke",
+    requiredCapability: CONTROL,
     description:
-      "Immediately revoke a Vanta Desk session and cancel any pending Approval Cards for that session.",
+      "Immediately revoke a Vanta Desk session owned by this agent and cancel any pending Approval Cards for that session.",
     parameters: {
       type: "object",
       properties: {
@@ -165,16 +244,18 @@ export function registerDeskTools(
         ? pass()
         : fail("desk_session_revoke returned empty output.");
     },
-    async execute(args) {
-      const result = await deskClient.revokeSession(
+    async execute(args, ctx) {
+      const result = await deskClient.revokeOwnedSession(
+        ownerOf(ctx),
         (args.session_id as string).trim()
       );
       return JSON.stringify(result);
     },
-  });
+  }, { anyDeskCapability: true });
 
-  runtime.registerTool({
+  register({
     name: "desk_observe",
+    requiredCapability: OBSERVE,
     description:
       "Capture a read-only observation from Vanta Desk and return structured display, focused window, sensitivity, redaction, and image hash metadata without dumping raw megabytes of base64 into context.",
     parameters: {
@@ -213,22 +294,27 @@ export function registerDeskTools(
         : fail("desk_observe did not return an observation_id.");
     },
     async execute(args, ctx) {
+      const owner = ownerOf(ctx);
       let sessionId =
         typeof args.session_id === "string" && args.session_id.trim()
           ? args.session_id.trim()
           : undefined;
       let ephemeral = false;
       if (!sessionId) {
-        const created = await deskClient.createSession({
-          caller: `agent:${ctx.agentId}:observe`,
-          scopes: { "desk.screen.observe": "allow" },
+        const created = await deskClient.createOwnedSession(owner, {
+          caller: `${callerOf(ctx)}:observe`,
+          scopes: { [OBSERVE_SCOPE]: "allow" },
           ttl_seconds: 60,
         });
         sessionId = created.session_id;
         ephemeral = true;
+      } else if (
+        deskClient.ownedSessionScopes(owner, sessionId)[OBSERVE_SCOPE] !== "allow"
+      ) {
+        throw denied("DESK_DENIED: this session was created without observation access.");
       }
       try {
-        const obs = await deskClient.observe(sessionId);
+        const obs = await deskClient.observeOwned(owner, sessionId);
         return JSON.stringify(
           summarizeObservationForLlm(obs, {
             includeImageBase64: args.include_image_base64 === true,
@@ -242,8 +328,9 @@ export function registerDeskTools(
     },
   });
 
-  runtime.registerTool({
+  register({
     name: "desk_act",
+    requiredCapability: CONTROL,
     description:
       "Execute a policy-gated action via Vanta Desk. Honors Vanta Desk's approval gate and returns approval_id when awaiting human approval.",
     parameters: {
@@ -297,9 +384,15 @@ export function registerDeskTools(
         ? pass()
         : fail("desk_act returned empty output.");
     },
-    async execute(args) {
-      const response = await deskClient.act({
-        session_id: (args.session_id as string).trim(),
+    async execute(args, ctx) {
+      const owner = ownerOf(ctx);
+      const sessionId = (args.session_id as string).trim();
+      const scopes = deskClient.ownedSessionScopes(owner, sessionId);
+      if (!CONTROL_SCOPES.some((scope) => scopes[scope] === "ask")) {
+        throw denied("DESK_DENIED: this session was created without control access.");
+      }
+      const response = await deskClient.actOwned(owner, {
+        session_id: sessionId,
         plane: (args.plane as string).trim(),
         action_type: (args.action_type as string).trim(),
         observation_id:
@@ -335,10 +428,11 @@ export function registerDeskTools(
     },
   });
 
-  runtime.registerTool({
+  register({
     name: "desk_approvals_list",
+    requiredCapability: CONTROL,
     description:
-      "List pending (or resolved) Vanta Desk HITL Approval Cards.",
+      "List pending (or resolved) Vanta Desk HITL Approval Cards for this agent's sessions. Only an operator can decide them.",
     parameters: {
       type: "object",
       properties: {
@@ -372,76 +466,21 @@ export function registerDeskTools(
         ? pass()
         : fail("desk_approvals_list did not return an approvals list.");
     },
-    async execute(args) {
-      const result = await deskClient.listApprovals({
+    async execute(args, ctx) {
+      const result = await deskClient.listOwnedApprovals(ownerOf(ctx), {
         session_id:
-          typeof args.session_id === "string" ? args.session_id : undefined,
+          typeof args.session_id === "string" && args.session_id.trim()
+            ? args.session_id.trim()
+            : undefined,
         include_resolved: args.include_resolved === true,
       });
       return JSON.stringify(result);
     },
   });
 
-  runtime.registerTool({
-    name: "desk_approval_decide",
-    description:
-      "Approve or deny a pending Vanta Desk Approval Card (calls desk.approvals.resolve).",
-    parameters: {
-      type: "object",
-      properties: {
-        approval_id: {
-          type: "string",
-          description: "Approval Card ID to resolve.",
-        },
-        decision: {
-          type: "string",
-          enum: ["approve", "deny"],
-          description: "Decision: 'approve' or 'deny'.",
-        },
-        execute: {
-          type: "boolean",
-          description:
-            "Whether to execute the approved action immediately (default true on approve).",
-        },
-        reason: {
-          type: "string",
-          description: "Optional decision reason.",
-        },
-      },
-      required: ["approval_id", "decision"],
-    },
-    verify(args) {
-      if (typeof args.approval_id !== "string" || !args.approval_id.trim()) {
-        return fail("Argument 'approval_id' must be a non-empty string.");
-      }
-      if (args.decision !== "approve" && args.decision !== "deny") {
-        return fail("Argument 'decision' must be 'approve' or 'deny'.");
-      }
-      return pass();
-    },
-    postVerify(_args, result) {
-      return typeof result === "string" && result.includes("approval_card")
-        ? pass()
-        : fail("desk_approval_decide did not return an approval_card.");
-    },
-    async execute(args, ctx) {
-      const decision = args.decision as "approve" | "deny";
-      const result = await deskClient.decideApproval({
-        approval_id: (args.approval_id as string).trim(),
-        decision,
-        approver: `agent:${ctx.agentId}`,
-        execute:
-          typeof args.execute === "boolean"
-            ? args.execute
-            : decision === "approve",
-        reason: typeof args.reason === "string" ? args.reason : undefined,
-      });
-      return JSON.stringify(result);
-    },
-  });
-
-  runtime.registerTool({
+  register({
     name: "desk_audit_verify",
+    requiredCapability: OBSERVE,
     description:
       "Verify Vanta Desk's SQLite WAL SHA-256 audit chain integrity.",
     parameters: {

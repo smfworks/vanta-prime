@@ -61,6 +61,8 @@ export const CAPABILITY_GROUPS: readonly CapabilityGroupDef[] = [
       "channels.externalSend",
       "media.generate",
       "acp.remoteTransport",
+      "desk.observe",
+      "desk.control",
     ],
   },
 ];
@@ -136,6 +138,14 @@ const CAPABILITY_HELP: Record<string, CapabilityHelp> = {
   "media.generate": {
     summary: "The agent can create images, audio or video with a media provider you configured.",
     example: "draw an illustration for a post",
+  },
+  "desk.observe": {
+    summary: "The agent can see your desktop through Vanta Desk.",
+    example: "check which window is open",
+  },
+  "desk.control": {
+    summary: "The agent can ask to click, type and switch windows through Vanta Desk, and you approve each action.",
+    example: "press the Save button in an editor",
   },
   "acp.remoteTransport": {
     summary: "Editors on other computers can connect to the agent over the network.",

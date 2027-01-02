@@ -46,6 +46,17 @@ async function readJsonBody(
 export interface DeskServiceHandle {
   state: DeskConfigState;
   client: DeskClient | null;
+  /** Throws while Integrity Lockdown is active. */
+  assertIntegrity?: () => void;
+}
+
+function assertNotLockedDown(service: DeskServiceHandle): void {
+  try {
+    service.assertIntegrity?.();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "INTEGRITY_LOCKDOWN";
+    throw new DeskClientError(message, { code: "INTEGRITY_LOCKDOWN", status: 423 });
+  }
 }
 
 export async function handleDeskHttp(
@@ -57,7 +68,17 @@ export async function handleDeskHttp(
   const [pathname, queryString] = rawUrl.slice("/api/desk".length).split("?");
   const method = (req.method ?? "GET").toUpperCase();
 
+  // Re-check after the body arrives: lockdown may begin while it streams.
+  const readMutationBody = async (): Promise<Record<string, unknown>> => {
+    const body = await readJsonBody(req);
+    assertNotLockedDown(service);
+    return body;
+  };
+
   try {
+    // Every non-GET route mutates Desk state, including POST /observe.
+    if (method !== "GET") assertNotLockedDown(service);
+
     if (pathname === "/status" && method === "GET") {
       if (!service.state.configured) {
         return reply(200, {
@@ -115,7 +136,7 @@ export async function handleDeskHttp(
     }
 
     if (pathname === "/sessions" && method === "POST") {
-      const body = await readJsonBody(req);
+      const body = await readMutationBody();
       const caller =
         typeof body.caller === "string" && body.caller.trim()
           ? body.caller.trim()
@@ -166,7 +187,7 @@ export async function handleDeskHttp(
     }
 
     if (pathname === "/observe" && method === "POST") {
-      const body = await readJsonBody(req);
+      const body = await readMutationBody();
       const explicitSessionId =
         typeof body.session_id === "string" && body.session_id.trim()
           ? body.session_id.trim()
@@ -238,7 +259,7 @@ export async function handleDeskHttp(
     const decideMatch = /^\/approvals\/([^/]+)\/decide$/.exec(pathname);
     if (decideMatch && method === "POST") {
       const approvalId = decodeURIComponent(decideMatch[1]);
-      const body = await readJsonBody(req);
+      const body = await readMutationBody();
       const decision = body.decision;
       if (decision !== "approve" && decision !== "deny") {
         return reply(400, {
@@ -273,6 +294,9 @@ export async function handleDeskHttp(
     return reply(404, { error: "Unknown Vanta Desk API route." });
   } catch (err) {
     if (err instanceof DeskClientError) {
+      if (err.code === "INTEGRITY_LOCKDOWN") {
+        return reply(423, { error: err.message, code: "INTEGRITY_LOCKDOWN" });
+      }
       const status =
         err.status && err.status >= 400 && err.status < 600
           ? err.status

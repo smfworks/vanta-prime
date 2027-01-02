@@ -9,7 +9,12 @@ import {
   isAgentError,
 } from "@vanta-prime/agents";
 import {
+  CHANNEL_CAPABILITY_DENIED,
+  effectiveMode,
+  intersectApprovalModes,
   isChannelOrigin,
+  type CapabilityKey,
+  type EffectiveMode,
   type PolicyEngine,
   type VantaSecuritySettings,
 } from "@vanta-prime/policy";
@@ -160,7 +165,29 @@ export const WRITE_CLASS_TOOLS = new Set([
   "cron_create",
   "cron_delete",
   "subagent_spawn",
+  "desk_session_create",
+  "desk_session_revoke",
+  "desk_act",
 ]);
+
+/**
+ * Desk session lifecycle tools serve both observation and control, so either
+ * capability admits them. The tools derive session scopes from the grants held.
+ */
+const DESK_SESSION_TOOLS = new Set([
+  "desk_session_list",
+  "desk_session_create",
+  "desk_session_revoke",
+]);
+const DESK_CAPABILITIES: readonly CapabilityKey[] = ["desk.control", "desk.observe"];
+
+function isDeskTool(toolName: string): boolean {
+  return toolName.startsWith("desk_");
+}
+
+function looksLikeChannelOrigin(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase().startsWith("channel:");
+}
 
 export interface IntegrityGuard {
   /** Called before a new turn and before write-class tool execution. */
@@ -367,6 +394,11 @@ export class AgentRuntime {
   /** Skills activated by skill_load during the current turn, keyed by session. */
   private readonly activeSkills = new Map<string, ActiveSkillConstraint[]>();
   private readonly fallbackTrackers = new Map<string, FallbackTracker>();
+  /** Turn policy inputs for in-flight tool executions. */
+  private readonly executionTurns = new WeakMap<
+    ToolExecutionContext,
+    { settings: VantaSecuritySettings; origin?: string }
+  >();
 
   constructor(private readonly cfg: RuntimeConfig) {
     this.maxIterations = cfg.maxToolIterations ?? 8;
@@ -386,6 +418,53 @@ export class AgentRuntime {
 
   getModel(): string {
     return this.cfg.model;
+  }
+
+  /**
+   * Effective grant of one capability for a tool call: the intersection of
+   * live policy, the turn's settings, and any isolated agent profile.
+   */
+  getEffectiveCapability(
+    ctx: Pick<ToolExecutionContext, "agentContext">,
+    capability: CapabilityKey
+  ): EffectiveMode {
+    const turn = this.executionTurns.get(ctx as ToolExecutionContext);
+    return this.effectiveCapabilityFor(
+      ctx.agentContext,
+      capability,
+      turn?.settings,
+      turn?.origin
+    );
+  }
+
+  private effectiveCapabilityFor(
+    context: AgentContext | undefined,
+    capability: CapabilityKey,
+    turnSettings?: VantaSecuritySettings,
+    origin?: string
+  ): EffectiveMode {
+    const live = this.cfg.policy.getSettings();
+    const modeOf = (settings: VantaSecuritySettings | undefined): EffectiveMode => {
+      if (!settings?.capabilities?.[capability]) return "deny";
+      if (!context?.isolate) return effectiveMode(settings, capability);
+      const verdict = context.relay
+        ? evaluateAgentRelayedCapability(
+            settings,
+            context.profile,
+            context.relay.senderOrigin,
+            capability,
+            {}
+          )
+        : evaluateAgentCapability(settings, context.profile, capability, {}, { origin });
+      return verdict.allowed ? verdict.mode : "deny";
+    };
+    const mode = modeOf(live);
+    return turnSettings ? intersectApprovalModes(mode, modeOf(turnSettings)) : mode;
+  }
+
+  /** Re-runs the write-phase integrity gate. Rejects under lockdown. */
+  async assertWriteIntegrity(sessionId: string, toolName: string): Promise<void> {
+    await this.cfg.integrityGuard?.assertReady({ phase: "write", toolName, sessionId });
   }
 
   registerTool(tool: RegisteredTool): void {
@@ -1137,7 +1216,7 @@ export class AgentRuntime {
     markUsage: () => void
   ): Promise<void> {
     await params.turnHooks?.onToolCall?.(call);
-    const tool = this.resolveTool(call.name, params.extraTools, params.omitTools);
+    let tool = this.resolveTool(call.name, params.extraTools, params.omitTools);
     if (!tool) {
       const classified = this.classifyAndAudit({
         sessionId: params.sessionId,
@@ -1156,6 +1235,60 @@ export class AgentRuntime {
         }),
       });
       return;
+    }
+
+    if (isDeskTool(tool.name)) {
+      const channelOrigin = [
+        params.origin,
+        agentId,
+        params.agentContext.relay?.senderOrigin,
+      ].find(looksLikeChannelOrigin);
+      if (channelOrigin !== undefined) {
+        const code = CHANNEL_CAPABILITY_DENIED;
+        const reason = `Origin '${channelOrigin}' cannot use desktop tools. Vanta Desk is never available to channel-origin turns.`;
+        const classified = this.classifyAndAudit({
+          sessionId: params.sessionId,
+          agentId,
+          toolName: tool.name,
+          targetKey: this.targetKeyFor(tool.name, call.arguments),
+          input: { code, reason },
+        });
+        blockedTools.push({
+          toolName: tool.name,
+          code,
+          reason,
+          failureClass: classified.failureClass,
+          fallback: classified.fallback,
+        });
+        messages.push({
+          role: "tool",
+          toolCallId: call.id,
+          content: JSON.stringify({
+            blocked: true,
+            code,
+            reason,
+            failureClass: classified.failureClass,
+            fallback: classified.fallback,
+          }),
+        });
+        return;
+      }
+      if (
+        DESK_SESSION_TOOLS.has(tool.name) &&
+        tool.requiredCapability &&
+        DESK_CAPABILITIES.includes(tool.requiredCapability)
+      ) {
+        const granted = DESK_CAPABILITIES.find(
+          (capability) =>
+            this.effectiveCapabilityFor(
+              params.agentContext,
+              capability,
+              params.settings,
+              params.origin
+            ) !== "deny"
+        );
+        if (granted) tool = { ...tool, requiredCapability: granted };
+      }
     }
 
     const policyArgs = tool.policyArgs
@@ -1507,6 +1640,10 @@ export class AgentRuntime {
         argsSha256: executeArgs.proposal?.argsSha256,
         verificationTicket: executeArgs.ticket,
       };
+      this.executionTurns.set(executeCtx, {
+        settings: params.settings,
+        origin: params.origin,
+      });
       const rewrittenArgs = this.confineIsolatedShellArgs(
         params,
         tool.name,
@@ -1555,6 +1692,9 @@ export class AgentRuntime {
       });
       if (
         classified.failureClass === "timeout" &&
+        // A timed-out desktop mutation may already have run, and the retry
+        // context carries no agent grants, so desk tools are never replayed.
+        !isDeskTool(tool.name) &&
         this.trackerFor(params.sessionId).consume({
           toolName: tool.name,
           targetKey: this.targetKeyFor(tool.name, executeArgs.args),

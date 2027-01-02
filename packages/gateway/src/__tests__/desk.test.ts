@@ -527,7 +527,9 @@ describe("Vanta Desk agent-loop tools", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-desk-rt-"));
     cleanups.push(async () => fs.rmSync(dir, { recursive: true, force: true }));
     const settings = loadDefaultSettings(dir);
-    const policy = new PolicyEngine({ settings });
+    settings.capabilities["desk.observe"] = { enabled: true, approval: "allow" };
+    settings.capabilities["desk.control"] = { enabled: true, approval: "allow" };
+    const policy = new PolicyEngine(settings);
     const provider: LlmProvider = {
       id: "mock",
       complete: async () => ({ content: "ok", toolCalls: [] }),
@@ -563,12 +565,13 @@ describe("Vanta Desk agent-loop tools", () => {
     expect(docOut.adapter).toBe("linux-native");
 
     const sessOut = JSON.parse(
-      await runtime.getRegisteredTool("desk_session_create")!.execute(
-        { scopes: { "desk.screen.observe": "allow", "desk.input.pointer": "ask" } },
-        ctx
-      )
+      await runtime.getRegisteredTool("desk_session_create")!.execute({}, ctx)
     );
     expect(sessOut.session_id).toBeTruthy();
+    expect(sessOut.scopes).toMatchObject({
+      "desk.screen.observe": "allow",
+      "desk.input.pointer": "ask",
+    });
 
     // Observe summarizes large frame without dumping raw base64 into context
     const obsRaw = await runtime.getRegisteredTool("desk_observe")!.execute(
@@ -610,12 +613,12 @@ describe("Vanta Desk agent-loop tools", () => {
     );
     expect(apprList.approvals.length).toBe(1);
 
-    const decided = JSON.parse(
-      await runtime.getRegisteredTool("desk_approval_decide")!.execute(
-        { approval_id: actOut.approval_id, decision: "deny" },
-        ctx
-      )
-    );
+    // Approval decisions are operator-only.
+    expect(runtime.getRegisteredTool("desk_approval_decide")).toBeUndefined();
+    const decided = await client.decideApproval({
+      approval_id: actOut.approval_id,
+      decision: "deny",
+    });
     expect(decided.approval_card.status).toBe("denied");
 
     const audit = JSON.parse(

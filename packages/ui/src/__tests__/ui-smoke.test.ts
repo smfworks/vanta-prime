@@ -208,7 +208,7 @@ describe.skipIf(!SMOKE_ENABLED)("Operator Console smoke", () => {
     await gotoRoute(page, "settings/capabilities");
     const readMode = page.locator('[data-capability="filesystem.readWorkspace"]');
     await expect.poll(() => readMode.getAttribute("data-mode")).toBe("ask");
-    expect(await page.getByText("1 of 17 on", { exact: false }).count()).toBeGreaterThan(0);
+    expect(await page.getByText("1 of 19 on", { exact: false }).count()).toBeGreaterThan(0);
     await gotoRoute(page, "activity/audit");
     await page.getByText("SETTINGS_CHANGED", { exact: false }).first().waitFor({
       state: "visible",
