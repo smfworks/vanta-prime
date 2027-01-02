@@ -9,7 +9,7 @@
 > [!WARNING]
 > **Early development — not yet suited for regular use.** Vanta Prime (`v0.1.2`) is an active, pre-release proof of concept. The 1.0 RPC, plugin SDK, and skill schema contracts are frozen in [docs/api-stability-1.0.md](docs/api-stability-1.0.md); storage layout, CLI ergonomics, and capability defaults may still change. Treat it as a reference design and testbed for autonomous-agent security, not production software. The internal pre-release security review is in [docs/security-review-1.0.md](docs/security-review-1.0.md).
 
-Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 17 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
+Vanta Prime is a local-first, Linux-native autonomous AI agent control plane built from scratch by **SMF Works** — not a fork, wrapper, or add-on. It runs on your own machine, starts locked down with all 19 capabilities **OFF** (deny-by-default), and enforces every privilege at runtime rather than by prompting the model.
 
 Today it pairs any OpenAI-compatible model provider (configured via secret references in `settings.json`, never plaintext keys) with a loopback-only gateway, a fail-closed policy engine, an independent verification and bounded self-healing gate (`@vanta-prime/verify`), provenance-aware snapshots and rollback, isolated Docker defender subagents with a verified kill switch, hash-chained audit logging with tamper lockdown, a validated source registry for citation-verified **Regulatory Mode**, disk skills, searchable session memory, a cron scheduler, Persistent Mode with a durable task ledger and per-round `SnapshotStore` checkpoints, Recursive Agent Improvement with hash-bound evidence, suggest-only lessons, sandboxed probes, and human-gated promotion, declarative `*.vanta.yaml` workflows, git worktree-per-run isolation with diff-first remote push, a complete stdio ACP server for IDEs, an operator CLI (`vanta`), and a React Operator Console.
 
@@ -29,7 +29,7 @@ A manual run on 2026-12-20 exercised the full operator loop: enable `filesystem.
 
 ## Agent capabilities at present
 
-Every privilege is a named capability selector. All seventeen start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
+Every privilege is a named capability selector. All nineteen start **OFF** on a fresh install. An operator turns each one on and chooses whether the agent must ask before each use (`ask`) or may use it directly (`allow`). A disabled capability is always `deny`.
 
 | Capability selector | What it lets the agent do | Risk | Default approval |
 | --- | --- | --- | --- |
@@ -50,6 +50,8 @@ Every privilege is a named capability selector. All seventeen start **OFF** on a
 | `vcs.local` | Create, inspect, commit, and remove isolated run worktrees without mutating the primary checkout. | medium | ask |
 | `vcs.remotePush` | Push a run branch to a remote after a diff-first preview. Always requires explicit human approval. | high | ask |
 | `media.generate` | Generate image, audio, or video artifacts through a declared media provider and persist provenance sidecars. | medium | ask |
+| `desk.observe` | Observe the desktop through Vanta Desk and inspect its readiness and audit integrity. | medium | ask |
+| `desk.control` | Request pointer, keyboard, and window actions through Vanta Desk. Each action still needs a human decision on its Approval Card. | high | ask |
 
 ## What exists today (Phases 0–7)
 
@@ -58,7 +60,7 @@ Phase 0 established the loopback gateway, default-off capabilities, and the hash
 ## Packages
 
 - `@vanta-prime/policy` — the security core.
-  - Seventeen capability selectors (see the table above). Every selector is **OFF** on a fresh install.
+  - Nineteen capability selectors (see the table above). Every selector is **OFF** on a fresh install.
   - Per-capability HITL approval mode (`ask` or `allow`); a disabled capability is always `deny`.
   - Fail-closed `PolicyEngine`. Built-in hooks run in priority order: capability gate (0), workspace confinement (10), outbound network allowlist (15), secret redaction (20), destructive shell interceptor (30). A hook that throws or times out blocks the tool call.
   - Workspace confinement resolves symlinks and blocks credential files (`.gateway-token`, `.env`, `*.pem`, `*.key`, `id_rsa*`, `.ssh/*`, `.aws/credentials`, `.config/gcloud/*`, configurable).
@@ -482,6 +484,8 @@ When configured, open **Activity → Desk** (`#/activity/desk`) in the Operator 
 - `GET /api/desk/approvals`, `POST /api/desk/approvals/:id/decide`
 - `GET /api/desk/audit/verify`
 
+Integrity Lockdown blocks every `POST` route with HTTP 423.
+
 ### Agent-Loop Tools
 
 When Vanta Desk is configured, Vanta Prime registers the following agent tools (and cleanly omits them when unset):
@@ -490,8 +494,15 @@ When Vanta Desk is configured, Vanta Prime registers the following agent tools (
 - `desk_session_list`, `desk_session_create`, `desk_session_revoke`
 - `desk_observe` (returns structured display, window, sensitivity, redaction, and image SHA-256 metadata without dumping unbounded base64 into model context)
 - `desk_act` (honors Vanta Desk's approval gate and returns `approval_id` when awaiting human approval)
-- `desk_approvals_list`, `desk_approval_decide`
+- `desk_approvals_list`
 - `desk_audit_verify`
+
+- `desk_doctor`, `desk_observe`, and `desk_audit_verify` require `desk.observe`. `desk_act` and `desk_approvals_list` require `desk.control`. The session tools accept either capability.
+- The gateway derives each session's caller and scopes from the agent's grants and rejects `caller`, `scopes`, and `approval_token` arguments. `desk.observe` grants `desk.screen.observe`. `desk.control` grants `desk.input.pointer`, `desk.input.keyboard`, and `desk.window.manage` in `ask` mode. Vanta Desk actions need an observation from the same session, so control normally requires both capabilities.
+- Only an operator can approve or deny Approval Cards.
+- An agent can list, use, and revoke only the sessions it created. Sessions last at most one hour.
+- Channel-origin turns cannot use any Desk tool.
+- `desk_session_create`, `desk_session_revoke`, and `desk_act` are write-class tools and are blocked under Integrity Lockdown.
 
 ## Credits
 

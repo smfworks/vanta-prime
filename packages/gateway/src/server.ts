@@ -1193,7 +1193,11 @@ export async function createGateway(
     deskConfigState.configured && deskConfigState.config
       ? new DeskClient(deskConfigState.config, options.deskFetch)
       : null;
-  const deskService = { state: deskConfigState, client: deskClient };
+  const deskService = {
+    state: deskConfigState,
+    client: deskClient,
+    assertIntegrity: () => assertIntegrityReady("desk"),
+  };
   const httpServer = http.createServer((req, res) => {
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];

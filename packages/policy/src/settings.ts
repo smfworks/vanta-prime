@@ -31,6 +31,8 @@ export const CAPABILITY_KEYS = [
   "vcs.local",
   "vcs.remotePush",
   "media.generate",
+  "desk.observe",
+  "desk.control",
 ] as const;
 
 export type CapabilityKey = (typeof CAPABILITY_KEYS)[number];
@@ -152,6 +154,20 @@ export const CAPABILITY_META: Record<CapabilityKey, CapabilityMeta> = {
     description:
       "Generate image, audio, or video artifacts through a declared media provider and persist them with provenance sidecars.",
     risk: "medium",
+    defaultApproval: "ask",
+  },
+  "desk.observe": {
+    label: "Desktop observation",
+    description:
+      "Observe the desktop through Vanta Desk and inspect its readiness and audit integrity.",
+    risk: "medium",
+    defaultApproval: "ask",
+  },
+  "desk.control": {
+    label: "Desktop control",
+    description:
+      "Request pointer, keyboard, and window actions through Vanta Desk. Each action still needs a human decision on its Approval Card.",
+    risk: "high",
     defaultApproval: "ask",
   },
 };

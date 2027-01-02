@@ -391,12 +391,25 @@ export class DeskClientError extends Error {
   }
 }
 
+interface OwnedDeskSession {
+  owner: string;
+  /** Scopes the gateway requested; the upstream echo never widens these. */
+  grantedScopes: Record<string, DeskScopeState>;
+  expiresAt: number;
+}
+
 export class DeskClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: DeskFetchLike;
   private readonly trackedSessions = new Map<string, DeskSessionSummary>();
+  /**
+   * Server-side ownership of agent-created sessions. Sessions absent here
+   * (operator-created, expired, revoked, or from before a restart) are
+   * inaccessible to every agent.
+   */
+  private readonly ownedSessions = new Map<string, OwnedDeskSession>();
   private nextRpcId = 1;
 
   constructor(config: DeskConfig, fetchImpl: DeskFetchLike = fetch) {
@@ -425,6 +438,110 @@ export class DeskClient {
         this.trackedSessions.delete(id);
       }
     }
+    for (const [id, owned] of this.ownedSessions.entries()) {
+      if (owned.expiresAt <= now) this.ownedSessions.delete(id);
+    }
+  }
+
+  private ownedSession(owner: string, sessionId: string): OwnedDeskSession {
+    this.pruneExpiredSessions();
+    const owned = this.ownedSessions.get(sessionId);
+    if (!owner || !owned || owned.owner !== owner) {
+      // Same answer for foreign and unknown ids, so ids cannot be probed.
+      throw new DeskClientError(
+        "DESK_SESSION_DENIED: no active Vanta Desk session with that id belongs to this agent.",
+        { code: "DESK_SESSION_DENIED", status: 403 }
+      );
+    }
+    return owned;
+  }
+
+  /** Scopes granted to a session owned by `owner`; throws for any other session. */
+  ownedSessionScopes(
+    owner: string,
+    sessionId: string
+  ): Readonly<Record<string, DeskScopeState>> {
+    return { ...this.ownedSession(owner, sessionId).grantedScopes };
+  }
+
+  async createOwnedSession(
+    owner: string,
+    params: Required<DeskSessionCreateParams>
+  ): Promise<DeskSessionSummary> {
+    if (!owner) {
+      throw new DeskClientError("DESK_SESSION_DENIED: session owner is required.", {
+        code: "DESK_SESSION_DENIED",
+        status: 403,
+      });
+    }
+    this.pruneExpiredSessions();
+    const grantedScopes = { ...params.scopes };
+    const summary = await this.createSession({ ...params, scopes: grantedScopes });
+    if (typeof summary.session_id !== "string" || !summary.session_id) {
+      throw new DeskClientError("Vanta Desk did not return a session_id.", {
+        code: "DESK_INVALID_RESPONSE",
+      });
+    }
+    const localExpiry = Date.now() + params.ttl_seconds * 1000;
+    const remoteExpiry = Date.parse(summary.expires_at);
+    this.ownedSessions.set(summary.session_id, {
+      owner,
+      grantedScopes,
+      expiresAt: Number.isFinite(remoteExpiry)
+        ? Math.min(remoteExpiry, localExpiry)
+        : localExpiry,
+    });
+    return summary;
+  }
+
+  async listOwnedSessions(
+    owner: string
+  ): Promise<{ sessions: DeskSessionSummary[]; sessions_active: number }> {
+    const { sessions } = await this.listSessions();
+    this.pruneExpiredSessions();
+    const mine = sessions.filter(
+      (s) => owner && this.ownedSessions.get(s.session_id)?.owner === owner
+    );
+    return { sessions: mine, sessions_active: mine.length };
+  }
+
+  async revokeOwnedSession(
+    owner: string,
+    sessionId: string
+  ): Promise<DeskSessionRevokeResult> {
+    this.ownedSession(owner, sessionId);
+    return this.revokeSession(sessionId);
+  }
+
+  async observeOwned(owner: string, sessionId: string): Promise<DeskObservation> {
+    this.ownedSession(owner, sessionId);
+    return this.observe(sessionId);
+  }
+
+  async actOwned(
+    owner: string,
+    params: Omit<DeskActParams, "approval_token">
+  ): Promise<DeskActResponse> {
+    this.ownedSession(owner, params.session_id);
+    return this.act({ ...params, approval_token: undefined });
+  }
+
+  async listOwnedApprovals(
+    owner: string,
+    params: DeskApprovalsListParams = {}
+  ): Promise<{ approvals: DeskApprovalCard[] }> {
+    if (params.session_id !== undefined) {
+      this.ownedSession(owner, params.session_id);
+    }
+    const result = await this.listApprovals(params);
+    this.pruneExpiredSessions();
+    const approvals = (Array.isArray(result?.approvals) ? result.approvals : []).filter(
+      (card) =>
+        Boolean(owner) &&
+        this.ownedSessions.get(card.session_id)?.owner === owner &&
+        (params.session_id === undefined || card.session_id === params.session_id)
+    );
+    return { approvals };
   }
 
   private async requestJson<T>(
@@ -629,6 +746,7 @@ export class DeskClient {
       { session_id: sessionId }
     );
     this.trackedSessions.delete(sessionId);
+    this.ownedSessions.delete(sessionId);
     return result;
   }
 

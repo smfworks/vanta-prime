@@ -14,8 +14,8 @@ import {
 } from "../index.js";
 
 describe("Secure-by-default capability selectors", () => {
-  it("defines exactly the seventeen spec capability selectors, all OFF by default", () => {
-    expect(CAPABILITY_KEYS).toHaveLength(17);
+  it("defines exactly the nineteen spec capability selectors, all OFF by default", () => {
+    expect(CAPABILITY_KEYS).toHaveLength(19);
     const settings = loadDefaultSettings("/tmp/vp-workspace");
     for (const key of CAPABILITY_KEYS) {
       expect(settings.capabilities[key].enabled).toBe(false);
@@ -34,6 +34,14 @@ describe("Secure-by-default capability selectors", () => {
       approval: "ask",
     });
     expect(settings.capabilities["media.generate"]).toEqual({
+      enabled: false,
+      approval: "ask",
+    });
+    expect(settings.capabilities["desk.observe"]).toEqual({
+      enabled: false,
+      approval: "ask",
+    });
+    expect(settings.capabilities["desk.control"]).toEqual({
       enabled: false,
       approval: "ask",
     });

@@ -262,7 +262,7 @@ describe.skipIf(!SMOKE_ENABLED)("Approvals and permissions", () => {
 
     // Every control has a name that says what it governs.
     const groups = page.locator("#capabilities").getByRole("radiogroup");
-    expect(await groups.count()).toBe(17);
+    expect(await groups.count()).toBe(19);
     for (const group of await groups.all()) {
       expect(await group.getAttribute("aria-label")).toMatch(/^Permission for \S/);
     }
