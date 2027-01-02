@@ -249,6 +249,42 @@ export const CapabilitiesSchema = z.preprocess((value) => {
   return merged;
 }, capabilitiesObjectSchema);
 
+/**
+ * Control files owned by the VCS service. These stay blocked for every tool,
+ * regardless of the configured blockedPathPatterns.
+ */
+export const WORKTREE_CONTROL_PATH_PATTERNS: readonly string[] = [
+  ".vanta/worktrees.json",
+  ".vanta/worktrees.json.*",
+];
+
+function foldPathSegment(segment: string): string {
+  return segment
+    .normalize("NFKC")
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .toUpperCase()
+    .toLowerCase()
+    .replace(/:.*$/s, "")
+    .replace(/[. ]+$/, "");
+}
+
+/**
+ * True when a path names a worktree control file, including case and
+ * filesystem aliases of it.
+ */
+export function isWorktreeControlPath(target: string): boolean {
+  const segments = target
+    .split(/[\\/]+/)
+    .filter((segment) => segment.length > 0)
+    .map(foldPathSegment);
+  for (let i = 0; i + 1 < segments.length; i++) {
+    if (segments[i] !== ".vanta") continue;
+    const name = segments[i + 1]!;
+    if (name === "worktrees.json" || name.startsWith("worktrees.json.")) return true;
+  }
+  return false;
+}
+
 export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   ".gateway-token",
   ".gateway-token.*",
@@ -269,6 +305,7 @@ export const DEFAULT_BLOCKED_PATH_PATTERNS = [
   "evidence/**",
   ".vanta/artifacts",
   ".vanta/artifacts/**",
+  ...WORKTREE_CONTROL_PATH_PATTERNS,
   "vanta.db",
   "vanta.db-wal",
   "vanta.db-shm",
