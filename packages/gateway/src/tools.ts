@@ -1,4 +1,9 @@
 import path from "node:path";
+import {
+  assertAgentWorkspacePath,
+  canonicalizeExisting,
+  isWithinRoot,
+} from "@vanta-prime/agents";
 import type {
   BrowserAutomation,
   LocalBackend,
@@ -8,7 +13,11 @@ import type { GeneralSubagentManager } from "./subagents/manager.js";
 import type { MemoryStore } from "@vanta-prime/memory";
 import { verifyMemoryNoteContent } from "@vanta-prime/memory";
 import { hostMatchesAllowlist, type AuditLog, type PolicyEngine } from "@vanta-prime/policy";
-import type { AgentRuntime, PropertyCheckResult } from "@vanta-prime/runtime";
+import type {
+  AgentRuntime,
+  PropertyCheckResult,
+  RegisteredTool,
+} from "@vanta-prime/runtime";
 import {
   isProtectedControlPath,
   protectedControlPathReason,
@@ -200,7 +209,7 @@ function isLessonsStorePath(relPath: string): boolean {
 }
 
 async function postCheckWrittenArtifact(
-  services: ToolSurfaceServices,
+  services: FileToolServices,
   input: {
     path: string;
     sessionId: string;
@@ -292,7 +301,7 @@ async function postCheckWrittenArtifact(
 }
 
 function recordWriteSnapshot(
-  services: ToolSurfaceServices,
+  services: FileToolServices,
   input: {
     path: string;
     beforeContent: Buffer | null;
@@ -338,22 +347,32 @@ function parseJsonResult(result: unknown): Record<string, unknown> | null {
   }
 }
 
-/**
- * Registers the core local tools on the runtime served by the gateway. Each
- * tool carries its required capability key; AgentRuntime's policy pipeline
- * blocks it when OFF, asks the operator when enabled in ask mode, and redacts
- * output before returning it to the model.
- */
-export function registerCoreTools(
-  runtime: AgentRuntime,
+type FileToolServices = Pick<
+  ToolSurfaceServices,
+  | "snapshots"
+  | "workspaceRoot"
+  | "verifier"
+  | "policy"
+  | "evidenceStore"
+  | "audit"
+  | "skillValidator"
+  | "isRegulatoryMode"
+>;
+
+/** Services behind each core file tool, reused for per-bot file tools. */
+const coreFileServices = new WeakMap<RegisteredTool, FileToolServices>();
+
+function registerFileTools(
+  runtime: Pick<AgentRuntime, "registerTool">,
   localBackend: LocalBackend,
-  browserAutomation: BrowserAutomation,
-  services: ToolSurfaceServices
+  services: FileToolServices,
+  snapshotPath: (relPath: string) => string = (relPath) => relPath
 ): void {
   runtime.registerTool({
     name: "fs_read",
     description: "Read a UTF-8 text file inside the workspace.",
     requiredCapability: "filesystem.readWorkspace",
+    idempotent: true,
     parameters: {
       type: "object",
       properties: {
@@ -386,6 +405,7 @@ export function registerCoreTools(
     name: "fs_write",
     description: "Write UTF-8 text to a file inside the workspace.",
     requiredCapability: "filesystem.writeWorkspace",
+    idempotent: false,
     parameters: {
       type: "object",
       properties: {
@@ -424,7 +444,7 @@ export function registerCoreTools(
         : null;
       await localBackend.writeFile(relPath, content);
       recordWriteSnapshot(services, {
-        path: relPath,
+        path: snapshotPath(relPath),
         beforeContent,
         afterContent: content,
         sessionId: ctx.sessionId,
@@ -464,6 +484,7 @@ export function registerCoreTools(
     description:
       "Delete one regular file inside the workspace. Does not delete directories or follow symlinks.",
     requiredCapability: "filesystem.deleteWorkspace",
+    idempotent: false,
     parameters: {
       type: "object",
       properties: {
@@ -495,7 +516,7 @@ export function registerCoreTools(
         : null;
       await localBackend.deleteFile(relPath);
       recordWriteSnapshot(services, {
-        path: relPath,
+        path: snapshotPath(relPath),
         beforeContent,
         afterContent: null,
         sessionId: ctx.sessionId,
@@ -506,6 +527,30 @@ export function registerCoreTools(
       return JSON.stringify({ deleted: true, path: relPath });
     },
   });
+}
+
+/**
+ * Registers the core local tools on the runtime served by the gateway. Each
+ * tool carries its required capability key; AgentRuntime's policy pipeline
+ * blocks it when OFF, asks the operator when enabled in ask mode, and redacts
+ * output before returning it to the model.
+ */
+export function registerCoreTools(
+  runtime: AgentRuntime,
+  localBackend: LocalBackend,
+  browserAutomation: BrowserAutomation,
+  services: ToolSurfaceServices
+): void {
+  registerFileTools(
+    {
+      registerTool(tool) {
+        coreFileServices.set(tool, services);
+        runtime.registerTool(tool);
+      },
+    },
+    localBackend,
+    services
+  );
 
   runtime.registerTool({
     name: "shell_exec",
@@ -705,6 +750,7 @@ export function registerCoreTools(
     name: "web_fetch",
     description: "Fetch an HTTP or HTTPS URL and return its response body as text.",
     requiredCapability: "network.outboundHttp",
+    idempotent: true,
     parameters: {
       type: "object",
       properties: {
@@ -1284,11 +1330,77 @@ export function registerCoreTools(
   }
 }
 
-export function registerBotFileTools(runtime: AgentRuntime, base: AgentRuntime) {
+export interface BotFileScope {
+  botId: string;
+  /** The bot's own workspace. */
+  workspaceRoot: string;
+  /** Backend rooted at `workspaceRoot`. */
+  backend: LocalBackend;
+  services?: FileToolServices;
+}
+
+/**
+ * Registers file tools bound to one bot's workspace. Arguments are relative
+ * to that workspace, and the shared gateway backend is never used.
+ */
+export function registerBotFileTools(
+  runtime: AgentRuntime,
+  base: AgentRuntime,
+  scope: BotFileScope
+) {
+  const available = new Map<string, RegisteredTool>();
   for (const name of ["fs_read", "fs_write", "fs_delete"]) {
     const tool = base.getRegisteredTool(name);
-    if (tool) runtime.registerTool(tool);
+    if (tool) available.set(name, tool);
   }
+  if (available.size === 0) return;
+  const shared =
+    [...available.values()].map((tool) => coreFileServices.get(tool)).find(Boolean) ??
+    scope.services ??
+    {};
+  const botRoot = canonicalizeExisting(scope.workspaceRoot);
+  const sharedRoot = shared.workspaceRoot ? canonicalizeExisting(shared.workspaceRoot) : undefined;
+  // The shared snapshot store keys paths from the gateway workspace.
+  const snapshotPrefix =
+    sharedRoot && sharedRoot !== botRoot && isWithinRoot(sharedRoot, botRoot)
+      ? path.relative(sharedRoot, botRoot)
+      : undefined;
+  registerFileTools(
+    {
+      registerTool(tool) {
+        if (!available.has(tool.name)) return;
+        runtime.registerTool({
+          ...tool,
+          async execute(args, ctx) {
+            const context = ctx?.agentContext;
+            if (
+              !context?.isolate ||
+              context.botId !== scope.botId ||
+              canonicalizeExisting(context.workspaceRoot) !== botRoot ||
+              canonicalizeExisting(context.backendWorkspaceRoot) !== botRoot
+            ) {
+              throw new Error("Bot file tools require the owning bot's context.");
+            }
+            const relPath = requireString(args, "path");
+            const resolved = assertAgentWorkspacePath(context.profile, relPath, {
+              peerWorkspaceRoots: context.peerWorkspaceRoots,
+            });
+            if (!isWithinRoot(botRoot, resolved)) {
+              throw new Error(`Path escape blocked: ${relPath}`);
+            }
+            return tool.execute({ ...args, path: path.relative(botRoot, resolved) || "." }, ctx);
+          },
+        });
+      },
+    },
+    scope.backend,
+    {
+      ...shared,
+      workspaceRoot: botRoot,
+      snapshots: snapshotPrefix ? shared.snapshots : undefined,
+    },
+    (relPath) => path.join(snapshotPrefix ?? "", relPath)
+  );
 }
 
 export function registerMemoryTool(

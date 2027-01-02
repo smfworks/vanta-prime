@@ -107,6 +107,12 @@ export interface RegisteredTool {
    * Plugin tools without verify declarations set this.
    */
   askOnly?: boolean;
+  /**
+   * Whether re-executing with the same arguments is safe. Only idempotent
+   * tools are retried after a timeout. When omitted, only known read-only
+   * tools are treated as idempotent.
+   */
+  idempotent?: boolean;
 }
 
 export interface TokenUsage {

@@ -10,7 +10,9 @@ import {
 } from "@vanta-prime/agents";
 import {
   isChannelOrigin,
+  type CapabilityKey,
   type PolicyEngine,
+  type PolicyVerdict,
   type VantaSecuritySettings,
 } from "@vanta-prime/policy";
 import type { AgentContext } from "./agentContext.js";
@@ -173,6 +175,69 @@ export interface IntegrityGuard {
 
 export function isWriteClassTool(toolName: string): boolean {
   return WRITE_CLASS_TOOLS.has(toolName);
+}
+
+/** Every capability a tool declares, without duplicates. */
+export function toolCapabilities(
+  tool: Pick<RegisteredTool, "requiredCapability" | "requiredCapabilities">
+): CapabilityKey[] {
+  const all = new Set<CapabilityKey>();
+  if (tool.requiredCapability) all.add(tool.requiredCapability);
+  for (const capability of tool.requiredCapabilities ?? []) all.add(capability);
+  return [...all];
+}
+
+const IDEMPOTENT_TOOL_NAMES = new Set([
+  "fs_read",
+  "file_read",
+  "fs_list",
+  "fs_search",
+  "memory_search",
+  "skill_list",
+  "skill_load",
+  "skill_resource_read",
+  "web_fetch",
+  "browser_page_text",
+  "improve_lessons_suggest",
+  "persistent_status",
+]);
+
+const READ_ONLY_CAPABILITIES = new Set<CapabilityKey>([
+  "filesystem.readWorkspace",
+  "network.outboundHttp",
+  "browser.automation",
+]);
+
+/** Whether a blind retry after a timeout is safe. Unknown tools are not. */
+export function isIdempotentTool(
+  tool: Pick<
+    RegisteredTool,
+    "name" | "idempotent" | "askOnly" | "requiredCapability" | "requiredCapabilities"
+  >
+): boolean {
+  if (typeof tool.idempotent === "boolean") return tool.idempotent;
+  if (tool.askOnly || isWriteClassTool(tool.name)) return false;
+  const capabilities = toolCapabilities(tool);
+  if (IDEMPOTENT_TOOL_NAMES.has(tool.name)) {
+    return capabilities.every((capability) => READ_ONLY_CAPABILITIES.has(capability));
+  }
+  return (
+    capabilities.length > 0 &&
+    capabilities.every((capability) => capability === "filesystem.readWorkspace")
+  );
+}
+
+function copyArgs(args: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return structuredClone(args);
+  } catch {
+    return { ...args };
+  }
+}
+
+interface AgentBlock {
+  code: string;
+  reason: string;
 }
 
 export function resolveExecutionBackend(
@@ -1125,6 +1190,128 @@ export class AgentRuntime {
     };
   }
 
+  /** Checks every declared capability against the agent profile. */
+  private evaluateAgentCapabilities(
+    params: RunTurnParams,
+    tool: RegisteredTool,
+    args: Record<string, unknown>
+  ): { block?: AgentBlock; ask?: CapabilityKey } {
+    const context = params.agentContext;
+    if (!context.isolate) return {};
+    let ask: CapabilityKey | undefined;
+    for (const capability of toolCapabilities(tool)) {
+      const audit = this.cfg.policy.getAuditLog();
+      const agentVerdict = context.relay
+        ? evaluateAgentRelayedCapability(
+            params.settings,
+            context.profile,
+            context.relay.senderOrigin,
+            capability,
+            args,
+            { audit, sessionId: params.sessionId }
+          )
+        : evaluateAgentCapability(params.settings, context.profile, capability, args, {
+            audit,
+            sessionId: params.sessionId,
+            origin: params.origin,
+          });
+      if (!agentVerdict.allowed) {
+        return {
+          block: {
+            code: agentVerdict.code ?? "AGENT_CAPABILITY_DENIED",
+            reason: agentVerdict.reason ?? "Agent capability denied.",
+          },
+        };
+      }
+      if (agentVerdict.mode === "ask") ask ??= capability;
+    }
+    return { ask };
+  }
+
+  private applyAgentCapabilities(
+    params: RunTurnParams,
+    agentId: string,
+    tool: RegisteredTool,
+    args: Record<string, unknown>,
+    verdict: PolicyVerdict
+  ): AgentBlock | null {
+    const { block, ask } = this.evaluateAgentCapabilities(params, tool, args);
+    if (block) return block;
+    if (ask && verdict.action === "allow") {
+      verdict.action = "require_approval";
+      verdict.approval = {
+        hookId: "agents.isolation",
+        capability: ask,
+        summary: `Approve ${ask} for agent '${agentId}'`,
+        riskLevel: "medium",
+      };
+    }
+    return null;
+  }
+
+  private recheckAgentAccess(
+    params: RunTurnParams,
+    agentId: string,
+    tool: RegisteredTool,
+    args: Record<string, unknown>,
+    approved: boolean
+  ): AgentBlock | null {
+    const isolation = this.enforceAgentIsolation(
+      params,
+      agentId,
+      tool.name,
+      tool.requiredCapability,
+      args
+    );
+    if (isolation) return isolation;
+    const { block, ask } = this.evaluateAgentCapabilities(params, tool, args);
+    if (block) return block;
+    if (ask && !approved) {
+      return {
+        code: "APPROVAL_REQUIRED",
+        reason: `Approve ${ask} for agent '${agentId}'`,
+      };
+    }
+    return null;
+  }
+
+  private recordAgentBlock(
+    params: RunTurnParams,
+    agentId: string,
+    call: ToolCall,
+    toolName: string,
+    args: Record<string, unknown>,
+    { code, reason }: AgentBlock,
+    messages: ChatMessage[],
+    blockedTools: BlockedTool[]
+  ): void {
+    const classified = this.classifyAndAudit({
+      sessionId: params.sessionId,
+      agentId,
+      toolName,
+      targetKey: this.targetKeyFor(toolName, args),
+      input: { code, reason },
+    });
+    blockedTools.push({
+      toolName,
+      code,
+      reason,
+      failureClass: classified.failureClass,
+      fallback: classified.fallback,
+    });
+    messages.push({
+      role: "tool",
+      toolCallId: call.id,
+      content: JSON.stringify({
+        blocked: true,
+        code,
+        reason,
+        failureClass: classified.failureClass,
+        fallback: classified.fallback,
+      }),
+    });
+  }
+
   private async handleToolCall(
     call: ToolCall,
     params: RunTurnParams,
@@ -1218,72 +1405,20 @@ export class AgentRuntime {
     };
 
     const verdict = await this.cfg.policy.evaluate(ctx);
-    if (
-      params.agentContext.isolate &&
-      tool.requiredCapability &&
-      verdict.action !== "block"
-    ) {
-      const agentVerdict = params.agentContext.relay
-        ? evaluateAgentRelayedCapability(
-            params.settings,
-            params.agentContext.profile,
-            params.agentContext.relay.senderOrigin,
-            tool.requiredCapability,
-            policyArgs,
-            {
-              audit: this.cfg.policy.getAuditLog(),
-              sessionId: params.sessionId,
-            }
-          )
-        : evaluateAgentCapability(
-            params.settings,
-            params.agentContext.profile,
-            tool.requiredCapability,
-            policyArgs,
-            {
-              audit: this.cfg.policy.getAuditLog(),
-              sessionId: params.sessionId,
-              origin: params.origin,
-            }
-          );
-      if (!agentVerdict.allowed) {
-        const code = agentVerdict.code ?? "AGENT_CAPABILITY_DENIED";
-        const reason = agentVerdict.reason ?? "Agent capability denied.";
-        const classified = this.classifyAndAudit({
-          sessionId: params.sessionId,
+    if (verdict.action !== "block") {
+      const agentBlock = this.applyAgentCapabilities(params, agentId, tool, policyArgs, verdict);
+      if (agentBlock) {
+        this.recordAgentBlock(
+          params,
           agentId,
-          toolName: tool.name,
-          targetKey: this.targetKeyFor(tool.name, call.arguments),
-          input: { code, reason },
-        });
-        blockedTools.push({
-          toolName: tool.name,
-          code,
-          reason,
-          failureClass: classified.failureClass,
-          fallback: classified.fallback,
-        });
-        messages.push({
-          role: "tool",
-          toolCallId: call.id,
-          content: JSON.stringify({
-            blocked: true,
-            code,
-            reason,
-            failureClass: classified.failureClass,
-            fallback: classified.fallback,
-          }),
-        });
+          call,
+          tool.name,
+          call.arguments,
+          agentBlock,
+          messages,
+          blockedTools
+        );
         return;
-      }
-      if (agentVerdict.mode === "ask" && verdict.action === "allow") {
-        verdict.action = "require_approval";
-        verdict.approval = {
-          hookId: "agents.isolation",
-          capability: tool.requiredCapability,
-          summary: `Approve ${tool.requiredCapability} for agent '${agentId}'`,
-          riskLevel: "medium",
-        };
       }
     }
     const effectiveVerdict =
@@ -1439,6 +1574,7 @@ export class AgentRuntime {
       usageTotal,
       markUsage,
       approvalSatisfied: true,
+      approved: effectiveVerdict.action === "require_approval",
     });
     if (!executeArgs) return;
 
@@ -1495,25 +1631,58 @@ export class AgentRuntime {
       return;
     }
 
-    try {
-      const executeCtx: ToolExecutionContext = {
-        sessionId: params.sessionId,
-        agentId,
-        agentContext: params.agentContext,
-        approvalSource: params.approvalSource,
-        signal: params.signal,
-        deadlineAt: params.deadlineAt,
-        proposalId: executeArgs.proposal?.id,
-        argsSha256: executeArgs.proposal?.argsSha256,
-        verificationTicket: executeArgs.ticket,
-      };
-      const rewrittenArgs = this.confineIsolatedShellArgs(
+    // Hooks, approval waits, and repairs may have changed the arguments or
+    // the filesystem since the first check, so check the final arguments.
+    const finalArgs = copyArgs(executeArgs.args);
+    const blockFinal = async (block: AgentBlock): Promise<void> => {
+      this.recordAgentBlock(
         params,
+        agentId,
+        call,
         tool.name,
-        this.rewriteAgentToolPaths(params, executeArgs.args)
+        finalArgs,
+        block,
+        messages,
+        blockedTools
       );
-      const rawResult = await tool.execute(rewrittenArgs, executeCtx);
-      const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
+      await params.turnHooks?.afterToolExecute?.({
+        call,
+        args: executeArgs.args,
+        error: block.reason,
+      });
+    };
+    const finalBlock = this.recheckAgentAccess(
+      params,
+      agentId,
+      tool,
+      finalArgs,
+      executeArgs.approved
+    );
+    if (finalBlock) {
+      await blockFinal(finalBlock);
+      return;
+    }
+
+    const executeCtx: ToolExecutionContext = {
+      sessionId: params.sessionId,
+      agentId,
+      agentContext: params.agentContext,
+      approvalSource: params.approvalSource,
+      signal: params.signal,
+      deadlineAt: params.deadlineAt,
+      proposalId: executeArgs.proposal?.id,
+      argsSha256: executeArgs.proposal?.argsSha256,
+      verificationTicket: executeArgs.ticket,
+    };
+    const rewrittenArgs = this.confineIsolatedShellArgs(
+      params,
+      tool.name,
+      this.rewriteAgentToolPaths(params, finalArgs)
+    );
+    let executed = false;
+    try {
+      const rawResult = await tool.execute(copyArgs(rewrittenArgs), { ...executeCtx });
+      executed = true;      const redacted = await this.cfg.policy.redactOutput(ctx, rawResult);
       if (executeArgs.proposal && this.cfg.verifier) {
         await this.runPostCheck({
           proposal: executeArgs.proposal,
@@ -1553,30 +1722,47 @@ export class AgentRuntime {
           error: err,
         },
       });
+      const retryable = !executed && isIdempotentTool(tool);
+      if (classified.failureClass === "timeout" && !retryable) {
+        classified.fallback = {
+          ...classified.fallback,
+          retryable: false,
+          maxFallbacks: 0,
+          action: "stop_and_surface",
+          stopCondition:
+            "Stop after this timeout. The tool may already have taken effect and is not retried automatically.",
+        };
+      }
       if (
+        retryable &&
         classified.failureClass === "timeout" &&
+        !this.deadlineExceeded(params) &&
         this.trackerFor(params.sessionId).consume({
           toolName: tool.name,
           targetKey: this.targetKeyFor(tool.name, executeArgs.args),
           failureClass: "timeout",
         }).allowed
       ) {
+        const retryBlock = this.recheckAgentAccess(
+          params,
+          agentId,
+          tool,
+          finalArgs,
+          executeArgs.approved
+        );
+        if (retryBlock) {
+          await blockFinal(retryBlock);
+          return;
+        }
         try {
           const retryCtx: ToolExecutionContext = {
-            sessionId: params.sessionId,
-            agentId,
-            approvalSource: params.approvalSource,
-            signal: params.signal,
+            ...executeCtx,
             deadlineAt:
               typeof params.deadlineAt === "number"
                 ? Math.min(params.deadlineAt, Date.now() + 5_000)
                 : Date.now() + 5_000,
-            proposalId: executeArgs.proposal?.id,
-            argsSha256: executeArgs.proposal?.argsSha256,
-            verificationTicket: executeArgs.ticket,
           };
-          const retryResult = await tool.execute(executeArgs.args, retryCtx);
-          const retryRedacted = await this.cfg.policy.redactOutput(ctx, retryResult);
+          const retryResult = await tool.execute(copyArgs(rewrittenArgs), retryCtx);          const retryRedacted = await this.cfg.policy.redactOutput(ctx, retryResult);
           if (executeArgs.proposal && this.cfg.verifier) {
             await this.runPostCheck({
               proposal: executeArgs.proposal,
@@ -1750,8 +1936,10 @@ export class AgentRuntime {
     usageTotal: TokenUsage;
     markUsage: () => void;
     approvalSatisfied: boolean;
+    approved: boolean;
   }): Promise<{
     args: Record<string, unknown>;
+    approved: boolean;
     proposal?: Proposal;
     ticket?: {
       status: "VERIFY_PASS";
@@ -1762,7 +1950,7 @@ export class AgentRuntime {
   } | null> {
     const verifier = this.cfg.verifier;
     if (!verifier) {
-      return { args: input.initialArgs };
+      return { args: input.initialArgs, approved: input.approved };
     }
 
     const maxRepairs = this.cfg.maxVerificationRepairs ?? 2;
@@ -1770,6 +1958,31 @@ export class AgentRuntime {
     let parentProposalId: string | undefined;
     let repairsUsed = 0;
     let approvalSatisfied = input.approvalSatisfied;
+    let approvalGranted = input.approved;
+    const blockRepair = (
+      blockedArgs: Record<string, unknown>,
+      block: AgentBlock
+    ): null => {
+      this.recordAgentBlock(
+        input.params,
+        input.agentId,
+        input.call,
+        input.tool.name,
+        blockedArgs,
+        block,
+        input.messages,
+        input.blockedTools
+      );
+      return null;
+    };
+    const checkRepairIsolation = (candidate: Record<string, unknown>) =>
+      this.enforceAgentIsolation(
+        input.params,
+        input.agentId,
+        input.tool.name,
+        input.tool.requiredCapability,
+        candidate
+      );
 
     while (true) {
       if (input.params.signal?.aborted) {
@@ -1835,6 +2048,7 @@ export class AgentRuntime {
         );
         return {
           args,
+          approved: approvalGranted,
           proposal,
           ticket: createSelfModifyTicket({
             argsSha256: proposal.argsSha256,
@@ -1948,6 +2162,7 @@ export class AgentRuntime {
 
       repairsUsed += 1;
       const repaired = await this.requestMinimalRepair({
+        call: input.call,
         tool: input.tool,
         params: input.params,
         messages: input.messages,
@@ -1965,15 +2180,29 @@ export class AgentRuntime {
       const policyArgs = input.tool.policyArgs
         ? await input.tool.policyArgs(repaired.arguments)
         : repaired.arguments;
+      const repairIsolation = checkRepairIsolation(policyArgs);
+      if (repairIsolation) return blockRepair(policyArgs, repairIsolation);
       const recheck = await this.cfg.policy.evaluate({
         ...input.policyCtx,
         args: policyArgs,
+        backend: resolveExecutionBackend(input.tool, policyArgs, this.cfg.backend),
       });
+      approvalGranted = false;
       if (recheck.action === "block") {
         args = recheck.args;
         approvalSatisfied = true;
         continue;
       }
+      const recheckBlock =
+        checkRepairIsolation(recheck.args) ??
+        this.applyAgentCapabilities(
+          input.params,
+          input.agentId,
+          input.tool,
+          recheck.args,
+          recheck
+        );
+      if (recheckBlock) return blockRepair(recheck.args, recheckBlock);
       if (recheck.action === "require_approval") {
         let approved = false;
         if (input.params.requestApproval && recheck.approval) {
@@ -1991,10 +2220,19 @@ export class AgentRuntime {
           throw err;
         }
         if (!approved) {
+          // The verifier only re-evaluates global policy, so a per-agent
+          // approval denial has to stop here.
+          if (recheck.approval?.hookId === "agents.isolation") {
+            return blockRepair(recheck.args, {
+              code: "APPROVAL_REQUIRED",
+              reason: recheck.approval.summary,
+            });
+          }
           args = recheck.args;
           approvalSatisfied = false;
           continue;
         }
+        approvalGranted = true;
       }
       args = recheck.args;
       approvalSatisfied = true;
@@ -2002,6 +2240,7 @@ export class AgentRuntime {
   }
 
   private async requestMinimalRepair(input: {
+    call: ToolCall;
     tool: RegisteredTool;
     params: RunTurnParams;
     messages: ChatMessage[];
@@ -2014,8 +2253,33 @@ export class AgentRuntime {
       description: tool.description,
       parameters: tool.parameters,
     }));
+    // Providers reject a user message that follows unanswered tool calls.
+    // These placeholders exist only in the repair request.
+    let assistantIndex = input.messages.length - 1;
+    while (assistantIndex >= 0 && input.messages[assistantIndex].role !== "assistant") {
+      assistantIndex--;
+    }
+    const batch = input.messages[assistantIndex]?.toolCalls ?? [input.call];
+    const answered = new Set(
+      input.messages
+        .slice(assistantIndex + 1)
+        .filter((message) => message.role === "tool")
+        .map((message) => message.toolCallId)
+    );
+    const pending: ChatMessage[] = batch
+      .filter((pendingCall) => !answered.has(pendingCall.id))
+      .map((pendingCall) => ({
+        role: "tool",
+        toolCallId: pendingCall.id,
+        content: JSON.stringify(
+          pendingCall.id === input.call.id
+            ? { blocked: true, code: "VERIFY_FAIL", reasons: input.reasons }
+            : { pending: true, reason: "This tool call has not run yet." }
+        ),
+      }));
     const repairMessages: ChatMessage[] = [
       ...input.messages,
+      ...pending,
       {
         role: "user",
         content: [
