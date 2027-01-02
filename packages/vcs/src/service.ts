@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -16,6 +17,7 @@ import {
   type VcsApprovalRequest,
   type VcsDiffPreview,
   type WorktreeRecord,
+  type WorktreeRefusal,
 } from "./types.js";
 import { WorktreeManager, assertSafeRunId } from "./worktree.js";
 
@@ -72,6 +74,13 @@ export class VcsService {
   private readonly isLockdownActive: () => boolean;
   private readonly requestApproval?: VcsServiceOptions["requestApproval"];
   private readonly worktrees: WorktreeManager;
+  /** Run IDs created by this service instance. */
+  private readonly owned = new Set<string>();
+  private readonly scope = new AsyncLocalStorage<{
+    sessionId: string;
+    agentId: string;
+    toolName: string;
+  }>();
 
   constructor(options: VcsServiceOptions) {
     this.workspaceRoot = path.resolve(options.workspaceRoot);
@@ -80,10 +89,18 @@ export class VcsService {
     this.snapshots = options.snapshots;
     this.isLockdownActive = options.isLockdownActive ?? (() => false);
     this.requestApproval = options.requestApproval;
-    this.worktrees = new WorktreeManager(this.workspaceRoot);
+    this.worktrees = new WorktreeManager(this.workspaceRoot, (refusal) =>
+      this.auditRefusal(refusal)
+    );
   }
 
   list(ctxInput: VcsCallContext = {}): WorktreeRecord[] {
+    return this.scope.run({ ...this.context(ctxInput), toolName: "vcs.worktree.list" }, () =>
+      this.doList(ctxInput)
+    );
+  }
+
+  private doList(ctxInput: VcsCallContext = {}): WorktreeRecord[] {
     const ctx = this.context(ctxInput);
     if (effectiveMode(this.policy.getSettings(), "vcs.local") === "deny") {
       throw new VcsError(
@@ -96,6 +113,14 @@ export class VcsService {
   }
 
   async create(
+    input: { runId?: string } & VcsCallContext = {}
+  ): Promise<WorktreeRecord> {
+    return this.scope.run({ ...this.context(input), toolName: "vcs.worktree.create" }, () =>
+      this.doCreate(input)
+    );
+  }
+
+  private async doCreate(
     input: { runId?: string } & VcsCallContext = {}
   ): Promise<WorktreeRecord> {
     const ctx = this.context(input);
@@ -111,6 +136,7 @@ export class VcsService {
       );
     }
     const record = await this.worktrees.create(runId);
+    this.owned.add(record.runId);
     auditVcs(this.audit, {
       ...ctx,
       toolName: "vcs.worktree.create",
@@ -125,6 +151,14 @@ export class VcsService {
   }
 
   async diff(
+    input: { runId: string; remote?: string; ref?: string } & VcsCallContext
+  ): Promise<VcsDiffPreview> {
+    return this.scope.run({ ...this.context(input), toolName: "vcs.worktree.diff" }, () =>
+      this.doDiff(input)
+    );
+  }
+
+  private async doDiff(
     input: { runId: string; remote?: string; ref?: string } & VcsCallContext
   ): Promise<VcsDiffPreview> {
     const ctx = this.context(input);
@@ -145,6 +179,18 @@ export class VcsService {
   }
 
   async commit(
+    input: {
+      runId: string;
+      message: string;
+      paths?: string[];
+    } & VcsCallContext
+  ): Promise<{ record: WorktreeRecord; preview: VcsDiffPreview; commitSha: string }> {
+    return this.scope.run({ ...this.context(input), toolName: "vcs.worktree.commit" }, () =>
+      this.doCommit(input)
+    );
+  }
+
+  private async doCommit(
     input: {
       runId: string;
       message: string;
@@ -189,6 +235,7 @@ export class VcsService {
           })
       );
     }
+    this.worktrees.get(record.runId);
     if (input.paths && input.paths.length > 0) {
       for (const rel of input.paths) {
         this.assertWorktreePath(record, rel);
@@ -215,6 +262,14 @@ export class VcsService {
   }
 
   async applyBack(
+    input: { runId: string } & VcsCallContext
+  ): Promise<{ record: WorktreeRecord; preview: VcsDiffPreview; snapshotId?: string }> {
+    return this.scope.run({ ...this.context(input), toolName: "vcs.worktree.apply" }, () =>
+      this.doApplyBack(input)
+    );
+  }
+
+  private async doApplyBack(
     input: { runId: string } & VcsCallContext
   ): Promise<{ record: WorktreeRecord; preview: VcsDiffPreview; snapshotId?: string }> {
     const ctx = this.context(input);
@@ -256,6 +311,7 @@ export class VcsService {
     const primaryBranch = (
       await git(this.workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"])
     ).stdout.trim();
+    this.worktrees.get(record.runId);
     await git(this.workspaceRoot, ["merge", "--ff-only", record.branch]);
     auditVcs(this.audit, {
       ...ctx,
@@ -269,6 +325,14 @@ export class VcsService {
   }
 
   async remove(
+    input: { runId: string; automated?: boolean } & VcsCallContext
+  ): Promise<WorktreeRecord> {
+    return this.scope.run({ ...this.context(input), toolName: "vcs.worktree.remove" }, () =>
+      this.doRemove(input)
+    );
+  }
+
+  private async doRemove(
     input: { runId: string; automated?: boolean } & VcsCallContext
   ): Promise<WorktreeRecord> {
     const ctx = this.context(input);
@@ -289,7 +353,16 @@ export class VcsService {
         );
       }
     }
+    if (input.automated && !this.mayCleanUp(input.runId)) {
+      const record = this.worktrees.get(input.runId);
+      this.auditSkipped(record.runId, ctx);
+      throw new VcsError(
+        "CAPABILITY_DISABLED",
+        "Capability 'vcs.local' is OFF; automated cleanup only covers worktrees created in this session."
+      );
+    }
     const record = await this.worktrees.remove(input.runId);
+    this.owned.delete(record.runId);
     auditVcs(this.audit, {
       ...ctx,
       toolName: "vcs.worktree.remove",
@@ -301,6 +374,14 @@ export class VcsService {
   }
 
   async remotePush(
+    input: { runId: string; remote?: string; ref?: string } & VcsCallContext
+  ): Promise<{ preview: VcsDiffPreview; remote: string; ref: string }> {
+    return this.scope.run({ ...this.context(input), toolName: "vcs.remotePush" }, () =>
+      this.doRemotePush(input)
+    );
+  }
+
+  private async doRemotePush(
     input: { runId: string; remote?: string; ref?: string } & VcsCallContext
   ): Promise<{ preview: VcsDiffPreview; remote: string; ref: string }> {
     const ctx = this.context(input);
@@ -389,10 +470,28 @@ export class VcsService {
   }
 
   async teardownAll(ctx: VcsCallContext = {}): Promise<void> {
+    return this.scope.run({ ...this.context(ctx), toolName: "vcs.worktree.remove" }, () =>
+      this.doTeardownAll(ctx)
+    );
+  }
+
+  private async doTeardownAll(ctx: VcsCallContext = {}): Promise<void> {
     const call = this.context(ctx);
-    for (const record of this.worktrees.list()) {
+    let records: WorktreeRecord[];
+    try {
+      // Invalid records are refused and audited even when vcs.local is off.
+      records = this.worktrees.list();
+    } catch {
+      return;
+    }
+    for (const record of records) {
       try {
+        if (!this.mayCleanUp(record.runId)) {
+          this.auditSkipped(record.runId, call);
+          continue;
+        }
         await this.worktrees.remove(record.runId);
+        this.owned.delete(record.runId);
         auditVcs(this.audit, {
           ...call,
           toolName: "vcs.worktree.remove",
@@ -404,6 +503,35 @@ export class VcsService {
         // Best-effort cleanup on gateway shutdown.
       }
     }
+  }
+
+  private mayCleanUp(runId: string): boolean {
+    return (
+      this.owned.has(runId) ||
+      effectiveMode(this.policy.getSettings(), "vcs.local") !== "deny"
+    );
+  }
+
+  private auditSkipped(runId: string, ctx: { sessionId: string; agentId: string }): void {
+    auditVcs(this.audit, {
+      ...ctx,
+      toolName: "vcs.worktree.remove",
+      outcome: "block",
+      code: "VCS_WORKTREE_TEARDOWN_SKIPPED",
+      reason: `${runId}: vcs.local is disabled and the worktree predates this session`,
+    });
+  }
+
+  private auditRefusal(refusal: WorktreeRefusal): void {
+    const scope = this.scope.getStore() ?? { ...this.context({}), toolName: "vcs.worktree" };
+    auditVcs(this.audit, {
+      ...scope,
+      outcome: "block",
+      code:
+        refusal.kind === "root" ? "VCS_WORKTREE_ROOT_REFUSED" : "VCS_WORKTREE_RECORD_REFUSED",
+      reason: refusal.runId ? `${refusal.runId}: ${refusal.reason}` : refusal.reason,
+      evidenceSha256: refusal.evidenceSha256,
+    });
   }
 
   private context(input: VcsCallContext): { sessionId: string; agentId: string } {

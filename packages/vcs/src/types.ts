@@ -1,6 +1,18 @@
 export const WORKTREE_ROOT_REL = ".vanta/worktrees";
 export const WORKTREE_INDEX_REL = ".vanta/worktrees.json";
 
+export const WORKTREE_RECORD_REFUSED = "WORKTREE_RECORD_REFUSED";
+export const WORKTREE_ROOT_UNSAFE = "WORKTREE_ROOT_UNSAFE";
+
+/** Emitted when index content or the worktree layout fails validation. */
+export interface WorktreeRefusal {
+  kind: "record" | "root";
+  /** Present only when the refused record carried a well-formed run ID. */
+  runId?: string;
+  reason: string;
+  evidenceSha256?: string;
+}
+
 export type VcsAction =
   | "worktree.create"
   | "worktree.list"

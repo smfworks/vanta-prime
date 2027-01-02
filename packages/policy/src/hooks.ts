@@ -7,6 +7,7 @@ import {
   CAPABILITY_KEYS,
   CAPABILITY_META,
   effectiveMode,
+  isWorktreeControlPath,
   type CapabilityKey,
   type RiskTier,
   type VantaSecuritySettings,
@@ -266,6 +267,13 @@ export function confineToWorkspace(
     ...blockedPatterns,
     ...requiredPatterns.filter((pattern) => !blockedPatterns.includes(pattern)),
   ];
+  if (isWorktreeControlPath(relPosix) || isWorktreeControlPath(resolved)) {
+    return {
+      ok: false,
+      code: "SENSITIVE_FILE_BLOCKED",
+      reason: `Access to protected control path '${relPosix || targetPath}' is blocked by policy.`,
+    };
+  }
   for (const pattern of effectivePatterns) {
     if (globToRegExp(pattern).test(relPosix) || globToRegExp(pattern).test(resolved)) {
       return {
