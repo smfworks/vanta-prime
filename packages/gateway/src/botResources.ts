@@ -17,10 +17,12 @@ import {
   normalizeAgentCapabilities,
 } from "@vanta-prime/agents";
 import { randomUUID } from "node:crypto";
+import { LocalBackend } from "@vanta-prime/backends";
 import path from "node:path";
 import {
   assertAgentWorkspacePath,
   assertDirectPath,
+  canonicalizeExisting,
   BotError,
   evaluateAgentCapability,
   type BotProfile,
@@ -65,6 +67,7 @@ interface Services {
 export class BotResources {
   private memories = new Map<string, ScopedMemory>();
   private workflows = new Map<string, WorkflowRunner>();
+  private fileBackends = new Map<string, LocalBackend>();
   readonly listeners = new Set<(id: string | null) => void>();
   stopActive(botId: string) {
     this.runs.stop(botId);
@@ -112,6 +115,18 @@ export class BotResources {
       this.memories.set(root, memory);
     }
     return memory;
+  }
+  private async fileBackend(botId: string, workspaceRoot: string) {
+    // Refuse a workspace that was swapped for a link since provisioning.
+    assertDirectPath(canonicalizeExisting(this.services.store.workspaceRoot), workspaceRoot);
+    const key = JSON.stringify([this.ownerRoot(botId), botId, workspaceRoot]);
+    let backend = this.fileBackends.get(key);
+    if (!backend) {
+      backend = new LocalBackend();
+      await backend.init(workspaceRoot);
+      this.fileBackends.set(key, backend);
+    }
+    return backend;
   }
   private runner(botId: string) {
     let runner = this.workflows.get(this.ownerRoot(botId));
@@ -234,7 +249,7 @@ export class BotResources {
           ...contextForProfile({
             store,
             profile,
-            backendWorkspaceRoot: store.workspaceRoot,
+            backendWorkspaceRoot: profile.workspaceRoot,
           }),
           botId,
           isolate: true,
@@ -323,7 +338,18 @@ export class BotResources {
             policy,
             isRegulatoryMode: () => settings.regulatory.enabled,
           });
-          registerBotFileTools(turn, runtime);
+          const backend = await this.fileBackend(botId, profile.workspaceRoot);
+          checkCurrent();
+          registerBotFileTools(turn, runtime, {
+            botId,
+            workspaceRoot: profile.workspaceRoot,
+            backend,
+            services: {
+              verifier,
+              policy,
+              isRegulatoryMode: () => policy.getSettings().regulatory.enabled,
+            },
+          });
           registerMemoryTool(turn, {
             memory,
             isRegulatoryMode: () => policy.getSettings().regulatory.enabled,
@@ -713,5 +739,7 @@ export class BotResources {
     await this.runs.close();
     for (const runner of this.workflows.values()) runner.close();
     for (const memory of this.memories.values()) memory.close();
+    for (const backend of this.fileBackends.values()) await backend.teardown();
+    this.fileBackends.clear();
   }
 }

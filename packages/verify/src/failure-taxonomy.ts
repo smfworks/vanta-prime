@@ -82,8 +82,24 @@ const TIMEOUT_CODES = new Set([
   "TIMED_OUT",
   "DEADLINE_EXCEEDED",
   "ETIMEDOUT",
+  "ESOCKETTIMEDOUT",
+  "ERR_SOCKET_CONNECTION_TIMEOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "PLUGIN_HOST_TIMEOUT",
   "ABORT_ERR",
 ]);
+
+const TIMEOUT_ERROR_NAMES = new Set([
+  "aborterror",
+  "timeouterror",
+  "verificationtimeouterror",
+]);
+
+const TIMEOUT_STATUSES = new Set(["TIMEOUT", "TIMED_OUT", "DEADLINE", "DEADLINE_EXCEEDED"]);
+
+const MAX_CAUSE_DEPTH = 5;
 
 const DIRECTIVES: Record<FailureClass, FallbackDirective> = {
   permission_denied: {
@@ -241,18 +257,38 @@ function isMissingCapability(input: ClassifyFailureInput, haystack: string): boo
   );
 }
 
-function isTimeout(input: ClassifyFailureInput, haystack: string): boolean {
-  if (input.exitCode === 124 || input.timedOut === true) return true;
-  if ((input.name ?? "").toLowerCase() === "aborterror") return true;
-  const code = codeOf(input);
-  if (TIMEOUT_CODES.has(code)) return true;
-  return (
-    haystack.includes("timed_out") ||
-    haystack.includes("timed out") ||
-    haystack.includes("aborterror") ||
-    haystack.includes("deadline") ||
-    haystack.includes("this operation was aborted")
-  );
+function hasTimeoutSignal(signal: {
+  code?: unknown;
+  name?: unknown;
+  status?: unknown;
+  exitCode?: unknown;
+  timedOut?: unknown;
+  timed_out?: unknown;
+}): boolean {
+  if (signal.exitCode === 124) return true;
+  if (signal.timedOut === true || signal.timed_out === true) return true;
+  if (typeof signal.name === "string" && TIMEOUT_ERROR_NAMES.has(signal.name.toLowerCase())) {
+    return true;
+  }
+  if (typeof signal.code === "string" && TIMEOUT_CODES.has(signal.code.toUpperCase())) {
+    return true;
+  }
+  return typeof signal.status === "string" && TIMEOUT_STATUSES.has(signal.status.toUpperCase());
+}
+
+/**
+ * Timeouts come only from structured signals: error codes, error names,
+ * exit codes, and flags. Free text often embeds caller-chosen filenames and
+ * is never inspected here.
+ */
+function isTimeout(input: ClassifyFailureInput): boolean {
+  if (hasTimeoutSignal(input)) return true;
+  let current = asRecord(input.error);
+  for (let depth = 0; current && depth < MAX_CAUSE_DEPTH; depth++) {
+    if (hasTimeoutSignal(current)) return true;
+    current = asRecord(current.cause);
+  }
+  return false;
 }
 
 function isUnreadOutput(input: ClassifyFailureInput, haystack: string): boolean {
@@ -294,7 +330,7 @@ export function classifyFailure(input: ClassifyFailureInput | unknown): FailureC
 
   if (isPermissionDenied(normalized, haystack)) return "permission_denied";
   if (isMissingCapability(normalized, haystack)) return "missing_capability";
-  if (isTimeout(normalized, haystack)) return "timeout";
+  if (isTimeout(normalized)) return "timeout";
   if (isUnreadOutput(normalized, haystack)) return "unread_output";
   return "bad_input";
 }

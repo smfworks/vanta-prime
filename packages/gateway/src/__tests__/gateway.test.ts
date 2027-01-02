@@ -183,6 +183,11 @@ function oneRoundProvider(
       if (round++ === 0) {
         return { content: "", toolCalls: calls };
       }
+      // Repair requests end with a user prompt and carry placeholder tool
+      // results that are not part of the final transcript.
+      if (req.messages[req.messages.length - 1]?.role === "user") {
+        return { content: finalContent, toolCalls: [] };
+      }
       for (const message of req.messages) {
         if (message.role === "tool" && !toolMessages.includes(message.content)) {
           toolMessages.push(message.content);
